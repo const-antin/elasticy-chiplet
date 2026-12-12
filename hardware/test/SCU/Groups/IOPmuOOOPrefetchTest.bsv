@@ -51,7 +51,7 @@ module mkIOPmuOOOPrefetchTest(Empty);
         else
             c.start = tagged Self;
         c.base = (zeroExtend(k) + 1) * 2097152;
-        c.bits_per_beat = 4096;
+        c.bits_per_beat = fromInteger(valueOf(SizeOf#(Tile)));
         BufferizeConfig b = unpack(0);
         b.data_input_idx = pmu_port;
         b.data_output_idx = output_port;
@@ -121,7 +121,7 @@ module mkIOPmuOOOPrefetchTest(Empty);
     rule read_memory (started);
         let req <- dut.memory_requests.get;
         UInt#(2) k = truncate((req.address / 2097152) - 1);
-        if (req.write || req.bits != 4096 || k > 2
+        if (req.write || req.bits != fromInteger(valueOf(SizeOf#(Tile))) || k > 2
             || req.address != (zeroExtend(k)+1)*2097152 + zeroExtend(requests[k])*512
             || requests[k] >= lengthFor(k))
             $fatal(1, "wrong/duplicate memory request k=%0d req=%0d", k, requests[k]);

@@ -931,6 +931,8 @@ fn reuse_boundary_pmu_slots(
         // Never consume a different owner's stage or a differently timed host.
         let mut hosts: Vec<_> = (0..count).filter(|&g| !boundary_set.contains(&g)
             && packed.group_ctxs[g] == packed.group_ctxs[source] && owners[g] == owners[source]
+            && !(types[g] == TileType::IO && packed.safe_packed[g].1.iter().any(|&n|
+                crate::compiler::passes::rewrites::io_prefetch::is_prefetched_io_reader(&packed.all_nodes[n])))
             && spans[g].0 == spans[source].0
             && packed.safe_packed[g].2.iter().filter(|&&t| t == NodeType::PMU).count()
                 > packed.safe_packed[g].1.iter().filter(|&&n|

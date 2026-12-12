@@ -200,6 +200,33 @@ fn passthrough_rejects_observed_reference_output() {
 }
 
 #[test]
+fn passthrough_without_token_ports_is_accepted_and_disables_token_ports() {
+    let (mut graph, groups, _) = fixture(0, false, true);
+    let pmu = graph[0].as_any_mut().downcast_mut::<nodes::Bufferize>().unwrap();
+    pmu.token_outputs.clear();
+    pmu.token_requests.clear();
+
+    assert!(internal_pmu_token_channels(&graph, &groups[0].1).is_empty());
+    let ports = port_assignment::assign_ports(&graph, &groups, 4);
+    let in_lane = ports.ch_to_dst.iter().map(|(&ch, &(_, lane))| (ch, lane)).collect();
+    let cfgs = collect_pmu_cfg_for_group(&graph, &groups[0].1, &ports.ch_to_port, &in_lane, 0);
+    let PMUCfg::Bufferize {
+        passthrough,
+        token_input_idx,
+        token_output_idx,
+        ..
+    } = &cfgs[&graph[0].get_id()]
+    else {
+        panic!("expected PMU");
+    };
+    assert!(*passthrough);
+    assert_eq!(
+        (*token_input_idx, *token_output_idx),
+        (DISABLED_PMU_TOKEN_PORT, DISABLED_PMU_TOKEN_PORT)
+    );
+}
+
+#[test]
 fn direct_identity_ref_loop_uses_internal_nonpromoting_replay() {
     for accum in [None, Some(4)] {
         let (mut graph, groups, tokens) = fixture(0, false, false);

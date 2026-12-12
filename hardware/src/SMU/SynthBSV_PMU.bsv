@@ -435,8 +435,10 @@ typedef struct {
 interface SynthBSV_PMU_IFC;
     interface PMUFifoContextIfc fifo_context;
     interface RecvCommit#(ChannelMessageBits) data_in;
+    interface RecvCommit#(ChannelMessageBits) fifo_data_in;
     interface RecvCommit#(ChannelMessageBits) token_in;
     interface SendCommit#(Maybe#(ChannelMessageBits)) data_out;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) fifo_data_out;
     interface SendCommit#(Maybe#(ChannelMessageBits)) token_out;
     interface Vector#(NUM_DIRS, Get#(PMUReqSpaceBits)) out_req_space;
     interface Vector#(NUM_DIRS, Get#(PMURspSpaceBits)) out_rsp_space;
@@ -671,11 +673,10 @@ module mkSynthBSV_PMU#(
     rule present_data (!blocked && !capacity_cfg.exempt
                        &&& w_data_offer.wget matches tagged Valid .bits);
 `else
-    rule present_data (w_data_offer.wget matches tagged Valid .bits);
+    rule present_data (!blocked && !pmu.fifo_replay_active
+                       &&& w_data_offer.wget matches tagged Valid .bits);
 `endif
-        ChannelMessage offered=unpack(bits);
-        Bool fifo=(pmu.fifo_context.input_owner==tagged Valid offered.id.sid);
-        if (fifo || (!pmu.fifo_replay_active && !blocked && (!isTile(bits) || capacityAvailable()))) begin
+        if (!isTile(bits) || capacityAvailable()) begin
             pmu.data_in.datain(bits);
             w_data_presented <= bits;
         end else
@@ -692,8 +693,7 @@ module mkSynthBSV_PMU#(
         reserve(pack(accounting));
     endrule
     rule reserve_accepted (!blocked && !pmu.fifo_replay_active && pmu.data_in.accept());
-        ChannelMessage offered=unpack(w_data_presented);
-        if(!(pmu.fifo_context.input_owner==tagged Valid offered.id.sid)) reserve(w_data_presented);
+        reserve(w_data_presented);
     endrule
     rule present_token (!blocked &&& w_token_offer.wget matches tagged Valid .bits);
         pmu.token_in.datain(bits);
@@ -778,6 +778,7 @@ module mkSynthBSV_PMU#(
         method Action datain(ChannelMessageBits bits) = w_data_offer.wset(bits);
         method Bool accept() = w_data_accepted;
     endinterface
+    interface fifo_data_in = pmu.fifo_data_in;
     interface RecvCommit token_in;
         method Action datain(ChannelMessageBits bits) = w_token_offer.wset(bits);
         method Bool accept() = w_token_accepted;
@@ -786,6 +787,7 @@ module mkSynthBSV_PMU#(
         method Maybe#(ChannelMessageBits) dataout() = w_data_out;
         method Action ack() = pw_data_ack.send();
     endinterface
+    interface fifo_data_out = pmu.fifo_data_out;
     interface SendCommit token_out;
         method Maybe#(ChannelMessageBits) dataout() = w_token_out;
         method Action ack() = pw_token_ack.send();
@@ -803,6 +805,10 @@ module mkSynthBSV_PMU#(
         method Bool output_closed=pmu.fifo_context.output_closed && !fifo_output_configs.notEmpty;
         method Maybe#(StreamID) input_owner=pmu.fifo_context.input_owner;
         method UInt#(32) occupied_and_reserved=pmu.fifo_context.occupied_and_reserved+fifo_pending_count;
+        method Action set_ooo_tail_drop(Bool en); pmu.fifo_context.set_ooo_tail_drop(en); endmethod
+        method Action in_order_demand(Bool needed); pmu.fifo_context.in_order_demand(needed); endmethod
+        method Action ooo_victim(Maybe#(StreamID) victim_sid); pmu.fifo_context.ooo_victim(victim_sid); endmethod
+        method ActionValue#(Tuple2#(StreamID, UInt#(16))) drop_ooo_tail_page() = pmu.fifo_context.drop_ooo_tail_page();
     endinterface
     interface out_req_space = pmu.out_req_space;
     interface out_rsp_space = pmu.out_rsp_space;

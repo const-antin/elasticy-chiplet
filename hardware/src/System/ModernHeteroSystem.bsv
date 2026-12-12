@@ -1608,9 +1608,15 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
 `endif
     for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1) begin
         Integer e = valueOf(NUM_PMU) + 3*valueOf(NUM_MMU) + i;
-        io_units[i] <- `PSG_mkReconfigurableIO_3META_PMU (
-            Location { x: abs_x(to_xloc(io_x(fromInteger(i)))), y: abs_y(to_yloc(io_y(fromInteger(i)))) },
-            Location { x: fromInteger(spill_x(e)), y: fromInteger(spill_y(e)) }, spill_flags(e));
+        if (e < valueOf(NUM_SPILL_ENDPOINTS)) begin
+            io_units[i] <- `PSG_mkReconfigurableIO_3META_PMU (
+                Location { x: abs_x(to_xloc(io_x(fromInteger(i)))), y: abs_y(to_yloc(io_y(fromInteger(i)))) },
+                Location { x: fromInteger(spill_x(e)), y: fromInteger(spill_y(e)) }, spill_flags(e));
+        end else begin
+            io_units[i] <- `PSG_mkReconfigurableIO_3META_PMU (
+                Location { x: abs_x(to_xloc(io_x(fromInteger(i)))), y: abs_y(to_yloc(io_y(fromInteger(i)))) },
+                Location { x: 0, y: 0 }, 4'b0000);
+        end
     end
 `else
     Vector#(NUM_IO, ReconfigurableIO_3META) io_units = newVector;
@@ -1725,8 +1731,11 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         for (Integer b = 0; b < 3; b = b + 1)
             spill_units[valueOf(NUM_PMU) + 3*i + b] = matmul_spill[i][b];
 `ifdef CHIPLET_IO_PMU
-    for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1)
-        spill_units[valueOf(NUM_PMU) + 3*valueOf(NUM_MMU) + i] = io_units[i].spill_port;
+    for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1) begin
+        Integer e = valueOf(NUM_PMU) + 3*valueOf(NUM_MMU) + i;
+        if (e < valueOf(NUM_SPILL_ENDPOINTS))
+            spill_units[e] = io_units[i].spill_port;
+    end
 `endif
 
 `ifdef USE_CACHE_MEMORY

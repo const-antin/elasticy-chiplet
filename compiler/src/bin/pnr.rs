@@ -223,6 +223,10 @@ fn run_pipeline(
         println!("[io-prefetch] enabled bounded IO PMUs in {} reader groups", report.len());
         std::fs::write(format!("{out_dir}/io-prefetch.json"), serde_json::to_string_pretty(&report).unwrap()).unwrap();
     }
+    let reserved = compiler::compiler::passes::rewrites::io_prefetch::reserve_prefetch_pmu_slots(&mut all_nodes, &mut safe_packed);
+    if !reserved.is_empty() {
+        println!("[io-prefetch] explicitly reserved passthrough pmu1 slot in {} prefetched IO reader group(s)", reserved.len());
+    }
     let group_ctxs = compute_group_ctxs(&all_nodes, &safe_packed);
     let output_name = format!("{out_dir}/graph");
     write_packing_dot(&output_name, &all_nodes, &safe_packed);

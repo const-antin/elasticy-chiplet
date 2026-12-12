@@ -997,6 +997,8 @@ module mkMemoryUnitWithPoolPolicy#(
     Reg#(Bool) rg_pmu_config_pending <- mkReg(False);
     Reg#(Maybe#(GlobalPortID)) fifo_input_owner <- mkReg(tagged Invalid);
     Reg#(Bool) fifo_output <- mkReg(False);
+    Reg#(UInt#(TLog#(NUM_PORTS))) rg_fifo_out_idx <- mkReg(0);
+    Reg#(Bool) rg_fifo_end_acked[2] <- mkCReg(2, True);
     Reg#(Bool) fifo_replay_input_pending <- mkReg(False);
     Reg#(Bool) rg_pmu_config_selected <- mkReg(False);
 
@@ -1141,12 +1143,28 @@ module mkMemoryUnitWithPoolPolicy#(
         return !rg_passthrough_mode && rg_self_loop_repeat == 0 && ((rg_shuffle ? isMyTile(cm) : isMyRef(cm)) || isMyEndToken(cm));
     endfunction
 
+    // When a prefetched IO stream in this unit's FIFO context targets the
+    // configured PMU's token/index input port (e.g. Tag_Shuffle index_input_idx),
+    // route pmu.fifo_data_out directly into pmu.token_in instead of bypassing to
+    // output_fifos[rg_fifo_out_idx].
+    Bool fifo_feeds_token_in = fifo_output && configured == CONFIGURED
+        && rg_self_loop_repeat == 0
+        && rg_token_in_idx == tagged Valid rg_fifo_out_idx;
+
     // Read external FIFO contents independently of internal token presentation.
     // This avoids coupling token replay to FIFO forwarding/dequeue scheduling.
     Wire#(Maybe#(ChannelMessageBits)) w_external_token <- mkDWire(tagged Invalid);
+    Wire#(Bool) w_fifo_token_offered <- mkDWire(False);
+    Wire#(Bool) w_fifo_token_is_end <- mkDWire(False);
+    PulseWire pw_fifo_ack_token <- mkPulseWire;
+    PulseWire pw_fifo_ack_pass <- mkPulseWire;
+    rule drive_fifo_data_out_ack (pw_fifo_ack_token || pw_fifo_ack_pass);
+        pmu.fifo_data_out.ack;
+    endrule
     for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
         rule present_external_token (configured == CONFIGURED
                                      && rg_self_loop_repeat == 0
+                                     && !fifo_feeds_token_in
                                      && rg_token_in_idx == tagged Valid fromInteger(i)
                                      && input_fifos[i].notEmpty);
             ChannelMessage cm = unpack(input_fifos[i].first);
@@ -1157,7 +1175,8 @@ module mkMemoryUnitWithPoolPolicy#(
 
     rule attach_token_input (!reconfiguring && configured == CONFIGURED
                              && (rg_self_loop_active[1] || rg_self_loop_end_pending[1]
-                                 || isValid(w_external_token)));
+                                 || isValid(w_external_token)
+                                 || (fifo_feeds_token_in && isValid(pmu.fifo_data_out.dataout))));
         if (rg_self_loop_active[1]) begin
             ChannelMessage cm = unpack(rg_self_loop_token[1]);
             if (cm.body matches tagged Tag_Data {.inner_data, .st, .t_st}
@@ -1175,6 +1194,10 @@ module mkMemoryUnitWithPoolPolicy#(
             }));
         end else if (w_external_token matches tagged Valid .bits) begin
             pmu.token_in.datain(bits);
+        end else if (fifo_feeds_token_in &&& pmu.fifo_data_out.dataout matches tagged Valid .bits) begin
+            pmu.token_in.datain(bits);
+            w_fifo_token_offered <= True;
+            w_fifo_token_is_end <= channel_message_inner_stream_end(unpack(bits));
         end
     endrule
 
@@ -1210,7 +1233,7 @@ module mkMemoryUnitWithPoolPolicy#(
     // FIFO ownership excludes all forwarding/legacy input consumers below.
     // Declare the disjoint dequeue paths so an input ACK cannot acquire an
     // artificial priority edge to the independent PMU output ACK.
-    rule accept_fifo_input(isValid(offered_fifo_lane) && pmu.data_in.accept);
+    rule accept_fifo_input(isValid(offered_fifo_lane) && pmu.fifo_data_in.accept);
         Bool accepted_end=False;
         for(Integer i=0;i<valueOf(NUM_PORTS);i=i+1) if(offered_fifo_lane==tagged Valid fromInteger(i)) begin
             ChannelMessage m=unpack(fromMaybe(?,w_input_head[i]));
@@ -1267,7 +1290,7 @@ module mkMemoryUnitWithPoolPolicy#(
     Bool data_capacity = rg_pt_tile_limit == 0 || rg_pt_live_tiles < rg_pt_tile_limit;
     Bool linked_input_ready = (!reconfiguring && configured == CONFIGURED
                             && isValid(selected_data) && !pt_bypass_now && !external_on_data
-                            && !(pmu.fifo_context.input_owner==tagged Valid data_head.id.sid)
+                            && !w_fifo_input[rg_data_in_idx]
                             && (isMyEndToken(data_head) || (isMyTile(data_head) && data_capacity)));
     Bool fifo_input_ready = False;
     for(Integer i=0;i<valueOf(NUM_PORTS);i=i+1)
@@ -1281,13 +1304,12 @@ module mkMemoryUnitWithPoolPolicy#(
     endrule
     for(Integer i=0;i<valueOf(NUM_PORTS);i=i+1) begin
         rule present_fifo_input(isFifoInput(i)
-            && pmu.fifo_context.input_owner==tagged Valid fromMaybe(?,fifo_input_owner).sid
-            && (!linked_input_ready || prefer_fifo_input));
-            pmu.data_in.datain(fromMaybe(?,w_input_head[i]));
+            && pmu.fifo_context.input_owner==tagged Valid fromMaybe(?,fifo_input_owner).sid);
+            pmu.fifo_data_in.datain(fromMaybe(?,w_input_head[i]));
             offered_fifo_lane<=tagged Valid fromInteger(i);
         endrule
     end
-    rule attach_data_input(linked_input_ready && (!fifo_input_ready || !prefer_fifo_input));
+    rule attach_data_input(linked_input_ready);
         pmu.data_in.datain(fromMaybe(?, selected_data));
         offered_linked_data.send;
     endrule 
@@ -1338,6 +1360,7 @@ module mkMemoryUnitWithPoolPolicy#(
     (* conflict_free = "accept_fifo_input, dequeue_external_token" *)
     rule dequeue_external_token (!reconfiguring && configured == CONFIGURED
                                  && rg_self_loop_repeat == 0
+                                 && !fifo_feeds_token_in
                                  && !rg_self_loop_active[1] && !rg_self_loop_end_pending[1]
                                  && pmu.token_in.accept);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
@@ -1366,6 +1389,20 @@ module mkMemoryUnitWithPoolPolicy#(
         end
     endrule
 
+    (* conflict_free = "dequeue_data_tile, retire_fifo_token_in" *)
+    (* conflict_free = "accept_fifo_input, retire_fifo_token_in" *)
+    rule retire_fifo_token_in (!reconfiguring && configured == CONFIGURED
+                               && fifo_feeds_token_in
+                               && w_fifo_token_offered
+                               && pmu.token_in.accept);
+        pw_fifo_ack_token.send;
+        if (w_fifo_token_is_end) begin
+            rg_fifo_end_acked[1] <= True;
+            rg_token_input_ended[1] <= True;
+            fifo_output <= False;
+        end
+    endrule
+
     // Classify token inputs before either consumer rule runs. Reading the
     // token FIFO's first method inside dequeue_and_pass conflicts with the
     // external-token dequeue on production CReg FIFOs, even when no forwarding
@@ -1374,6 +1411,7 @@ module mkMemoryUnitWithPoolPolicy#(
     for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
         rule classify_external_ref (configured == CONFIGURED
                                     && rg_self_loop_repeat == 0
+                                    && !fifo_feeds_token_in
                                     && rg_token_in_idx == tagged Valid fromInteger(i)
                                     && input_fifos[i].notEmpty);
             ChannelMessage cm = unpack(input_fifos[i].first);
@@ -1432,12 +1470,14 @@ module mkMemoryUnitWithPoolPolicy#(
                 && output_fifos[i].notFull && isValid(pmu.token_out.dataout);
             Bool has_tile_output = fromInteger(i) == rg_data_out_idx
                 && output_fifos[i].notFull && isValid(pmu.data_out.dataout);
+            Bool has_fifo_output = fifo_output && !fifo_feeds_token_in && fromInteger(i) == rg_fifo_out_idx
+                && output_fifos[i].notFull && isValid(pmu.fifo_data_out.dataout);
             Bool has_passthrough = !isFifoInput(i) && !is_data_in_port && !is_ref_input
-                && !has_ref_output && !has_tile_output
+                && !has_ref_output && !has_tile_output && !has_fifo_output
                 && isValid(w_input_head[i]) && output_fifos[i].notFull;
             // Match actions in dequeue_and_pass, not merely pending inputs.
             has_work = has_work || (has_ref_output && can_forward_ref)
-                || has_tile_output || has_passthrough;
+                || has_tile_output || has_fifo_output || has_passthrough;
         end
         return has_work;
     endfunction
@@ -1458,6 +1498,7 @@ module mkMemoryUnitWithPoolPolicy#(
 
             let has_ref_out = (rg_self_loop_repeat == 0 &&& rg_token_out_idx == tagged Valid fromInteger(i) &&& output_fifos[i].notFull &&& isValid(pmu.token_out.dataout));
             let has_tile_out = (fromInteger(i) == rg_data_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.data_out.dataout));
+            let has_fifo_out = (fifo_output && !fifo_feeds_token_in &&& fromInteger(i) == rg_fifo_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.fifo_data_out.dataout));
 
             Bool bypass_input = pt_bypass_now && is_data_in_port;
             Bool bypass_output = pt_bypass_now && fromInteger(i) == rg_data_out_idx;
@@ -1483,7 +1524,7 @@ module mkMemoryUnitWithPoolPolicy#(
                     $display("[%0t] RMU[%0d,%0d] PT_BYPASS: forwarded %0d -> %0d (end=%0d)",
                              $time, x, y, rg_data_in_idx, i,
                              pack(channel_message_inner_stream_end(out_cm)));
-            end else if (is_for_ref_in || has_ref_out || has_tile_out) begin
+            end else if (is_for_ref_in || has_ref_out || has_tile_out || has_fifo_out) begin
 
                 if (has_ref_out && rg_self_loop_repeat == 0) begin
                     pmu.token_out.ack;
@@ -1507,6 +1548,15 @@ module mkMemoryUnitWithPoolPolicy#(
                     end
                     output_fifos[i].enq(pack(tile_cm));
                     if (`DEBUG_RMU != 0) $display("[%0t] RMU[%0d,%0d] DATA_OUT: enqueued tile to output_fifos[%0d]", $time, x, y, i);
+                end else if (has_fifo_out) begin
+                    pw_fifo_ack_pass.send;
+                    ChannelMessage fifo_cm = unpack(pmu.fifo_data_out.dataout.Valid);
+                    fifo_cm.id = fromMaybe(fifo_cm.id, my_id);
+                    if (channel_message_inner_stream_end(fifo_cm)) begin
+                        rg_fifo_end_acked[1] <= True;
+                        fifo_output <= False;
+                    end
+                    output_fifos[i].enq(pack(fifo_cm));
                 end 
 
             end else if (!isFifoInput(i) && !is_data_in_port && isValid(w_input_head[i]) && output_fifos[i].notFull) begin
@@ -1521,7 +1571,6 @@ module mkMemoryUnitWithPoolPolicy#(
     // Configuration methods
     // ================================================================
     method Action set_new_config(Maybe#(ReconfigurableMemoryUnitConfig) new_cfg) if (!rg_pmu_config_pending);
-        fifo_output<=False;
         reconfiguring.send();
         rg_pt_live_tiles <= 0;
         UInt#(16) new_pt_tile_limit = 0;
@@ -1746,19 +1795,22 @@ module mkMemoryUnitWithPoolPolicy#(
             pmu.fifo_context.configure_output(owner,replay);
             fifo_replay_input_pending<=replay;
             if(!replay) begin
-            fifo_output<=True;configured<=NOT_SELECTED;
-            rg_data_out_idx<=truncate(owner.pid);
-            rg_token_in_idx<=tagged Invalid;rg_token_out_idx<=tagged Invalid;
-            rg_passthrough_mode<=False;rg_pt_bypass_armed<=False;rg_pt_tile_limit<=0;
-            rg_self_loop_repeat<=0;rg_self_loop_active[1]<=False;rg_self_loop_end_pending[1]<=False;
-            rg_data_end_token_acked[0]<=False;rg_ref_end_token_acked[0]<=True;
-            rg_data_input_ended[0]<=True;rg_token_input_ended[0]<=True;
+                fifo_output<=True;
+                rg_fifo_out_idx<=truncate(owner.pid);
+                rg_fifo_end_acked[0]<=False;
+            end else begin
+                fifo_output<=False;
+                rg_fifo_end_acked[0]<=True;
             end
         endmethod
         method Bool input_closed=pmu.fifo_context.input_closed;
         method Bool output_closed=pmu.fifo_context.output_closed;
         method Maybe#(StreamID) input_owner=pmu.fifo_context.input_owner;
         method UInt#(32) occupied_and_reserved=pmu.fifo_context.occupied_and_reserved;
+        method Action set_ooo_tail_drop(Bool en); pmu.fifo_context.set_ooo_tail_drop(en); endmethod
+        method Action in_order_demand(Bool needed); pmu.fifo_context.in_order_demand(needed); endmethod
+        method Action ooo_victim(Maybe#(StreamID) victim_sid); pmu.fifo_context.ooo_victim(victim_sid); endmethod
+        method ActionValue#(Tuple2#(StreamID, UInt#(16))) drop_ooo_tail_page() = pmu.fifo_context.drop_ooo_tail_page();
     endinterface
     interface pmu_out_req_space = pmu.out_req_space;
     interface pmu_out_rsp_space = pmu.out_rsp_space;
@@ -1786,7 +1838,8 @@ module mkMemoryUnitWithPoolPolicy#(
     method Bool all_outputs_end_token_dequeued();
         return !rg_pmu_config_pending && pmu.streams_empty()
             && rg_data_end_token_acked[1] && rg_ref_end_token_acked[1]
-            && rg_data_input_ended[1] && rg_token_input_ended[1];
+            && rg_data_input_ended[1] && rg_token_input_ended[1]
+            && !fifo_output && rg_fifo_end_acked[1];
     endmethod
 
     method Bool external_inputs_closed();

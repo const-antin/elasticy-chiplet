@@ -1759,12 +1759,21 @@ module mkCachePMU#(
             method Bool output_closed=True;
             method Maybe#(StreamID) input_owner=tagged Invalid;
             method UInt#(32) occupied_and_reserved=0;
+            method Action set_ooo_tail_drop(Bool en); noAction; endmethod
+            method Action in_order_demand(Bool needed); noAction; endmethod
+            method Action ooo_victim(Maybe#(StreamID) victim_sid); noAction; endmethod
+            method ActionValue#(Tuple2#(StreamID, UInt#(16))) drop_ooo_tail_page() if (False); return ?; endmethod
         endinterface
         interface RecvCommit data_in;
             method Action datain(ChannelMessageBits bits) if (configured == CONFIGURED);
                 w_data_in_msg <= tagged Valid unpack(bits);
             endmethod
             method Bool accept() = w_data_in_accept;
+        endinterface
+
+        interface RecvCommit fifo_data_in;
+            method Action datain(ChannelMessageBits bits); noAction; endmethod
+            method Bool accept() = False;
         endinterface
 
         interface RecvCommit token_in;
@@ -1796,6 +1805,11 @@ module mkCachePMU#(
                 else
                     rg_pending_end_token_data_out <= False;
             endmethod
+        endinterface
+
+        interface SendCommit fifo_data_out;
+            method Maybe#(ChannelMessageBits) dataout() = tagged Invalid;
+            method Action ack(); noAction; endmethod
         endinterface
 
         // Same priority on the token side (BSV_PMU.bsv:3873): a pending real ref

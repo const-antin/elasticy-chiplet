@@ -21,6 +21,10 @@ interface PMUFifoContextIfc;
     method Bool output_closed();
     method Maybe#(StreamID) input_owner();
     method UInt#(32) occupied_and_reserved();
+    method Action set_ooo_tail_drop(Bool en);
+    method Action in_order_demand(Bool needed);
+    method Action ooo_victim(Maybe#(StreamID) victim_sid);
+    method ActionValue#(Tuple2#(StreamID, UInt#(16))) drop_ooo_tail_page();
 endinterface
 
 interface MemoryBackendIfc;
@@ -33,8 +37,10 @@ interface MemoryBackendIfc;
     method Maybe#(Tuple2#(Bool,StopToken)) fifo_replay_commit();
     interface PMUFifoContextIfc fifo_context;
     interface RecvCommit#(ChannelMessageBits) data_in;
+    interface RecvCommit#(ChannelMessageBits) fifo_data_in;
     interface RecvCommit#(ChannelMessageBits) token_in;
     interface SendCommit#(Maybe#(ChannelMessageBits)) data_out;
+    interface SendCommit#(Maybe#(ChannelMessageBits)) fifo_data_out;
     interface SendCommit#(Maybe#(ChannelMessageBits)) token_out;
 
     interface Vector#(NUM_DIRS, Get#(PMUReqSpaceBits)) out_req_space;

@@ -17,6 +17,7 @@ typedef struct {
     StreamID sid;
     Bit#(8) phase;
     UInt#(16) quota;
+    Maybe#(UInt#(16)) ooo_quota;
 } PrefetchDescriptor deriving (Bits,Eq,FShow);
 typedef struct {
     PrefetchOrder order;
@@ -56,6 +57,7 @@ interface IOPrefetchIssue;
     method Maybe#(LocalPortID) trigger_port1();
     method Action storage_space(UInt#(32) available);
     method UInt#(16) request_quota();
+    method Maybe#(UInt#(16)) request_ooo_quota();
     method PrefetchOrder request_order();
     method Bool request_ready();
     method Bool request_headroom(UInt#(4) inFlightDemands);
@@ -68,6 +70,10 @@ interface IOPrefetchIssue;
     method Bool issued(PrefetchOrder order);
     method Bool has_unissued();
     method Bool request_is_ooo();
+    method Bool in_order_ready();
+    method Maybe#(StreamID) last_ooo_sid();
+    method Bool can_rewind();
+    method Action rewind_sid(StreamID sid, UInt#(16) count);
     method Bool done();
     method UInt#(32) reserved_slots();
     method Int#(32) request_file_id();
@@ -170,9 +176,19 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
     let ext = addressStreamExtents(cfg,index,suffixes);
     Bool empty = addressStreamEmpty(cfg,index,suffixes);
     match {.st,.lt,.last} = addressStreamStops(ext,index);
+    Reg#(UInt#(16)) rewindRem <- mkReg(0);
+    Reg#(PrefetchOrder) rewindOrder <- mkReg(0);
+    Reg#(PrefetchOrder) lastOooOrder <- mkReg(0);
+    Reg#(StreamID) lastOooSid <- mkReg(unpack(0));
+    Reg#(Bool) hasLastOooOrder <- mkReg(False);
     Bool selfStart = selfStartMask[order] == 1;
     UInt#(32) needed = (selfStart && last) ? 2 : 1; // reserve the End slot as well as its data
-    Bool ready = running && hasReady && !empty && available != 0 && slots + needed <= fromInteger(readWindow);
+    Bool trigPair = case(trigCfg.start) matches tagged IndexedRange .*: True; default: False; endcase;
+    Bool trigPendingControl = !trigSelfStart && walkActiveMask[triggerOrder] == 0 && trigMetadataReady
+        && control[0].notEmpty && (!trigPair || control[1].notEmpty);
+    Bool ready = running && rewindRem == 0 && hasReady && !empty && available != 0
+        && slots + needed <= fromInteger(readWindow)
+        && !(order != triggerOrder && trigPendingControl);
 
     // A trigger starts a whole address walk for the earliest pending order.
     // It is not consumed per Tile. End is an ordered response descriptor,
@@ -302,6 +318,30 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
         end
     endrule
 
+    rule do_rewind (rewindRem != 0);
+        AddressStreamCfg scfg = descriptors.sub(rewindOrder).stream;
+        Vector#(8, UInt#(32)) cur = indexTable.sub(rewindOrder);
+        if (pending[rewindOrder] == 0) begin
+            for (Integer d = 0; d < 8; d = d + 1)
+                cur[d] = (scfg.shape[d] > 0) ? (scfg.shape[d] - 1) : 0;
+            Bit#(MAX_STREAM_IDS_PER_TYPE) pbits = pending; pbits[rewindOrder] = 1; pending <= pbits;
+        end else begin
+            Bool borrow = True;
+            for (Integer d = 7; d >= 0; d = d - 1) begin
+                if (borrow && scfg.shape[d] > 0) begin
+                    if (cur[d] > 0) begin
+                        cur[d] = cur[d] - 1;
+                        borrow = False;
+                    end else begin
+                        cur[d] = scfg.shape[d] - 1;
+                    end
+                end
+            end
+        end
+        indexTable.upd(rewindOrder, cur);
+        rewindRem <= rewindRem - 1;
+    endrule
+
     Vector#(2,Put#(ChannelMessageBits)) triggerPorts;
     for(Integer i=0;i<2;i=i+1) triggerPorts[i]=interface Put;
         method Action put(ChannelMessageBits bits);control[i].enq(compactTrigger(bits));endmethod
@@ -415,6 +455,11 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
                 storeOrders.enq(order);
                 lastStoreOrder <= tagged Valid order;
             end
+            if(order != triggerOrder) begin
+                lastOooOrder <= order;
+                lastOooSid <= descriptor.sid;
+                hasLastOooOrder <= True;
+            end
             slots_added<=needed;
             responsesPending[1]<=responsesPending[1]+1;
             Vector#(8,UInt#(32)) next=index;
@@ -486,7 +531,16 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
     method Bool issued(PrefetchOrder n)=running && present[n]==1 && pending[n]==0;
     method Bool has_unissued=pending!=0;
     method Bool request_is_ooo=hasReady && order!=triggerOrder;
-    method Bool done=running && pending==0 && slots==0 && !storeOrders.notEmpty;
+    method Bool in_order_ready=hasReady && order==triggerOrder;
+    method Maybe#(StreamID) last_ooo_sid=(running && hasLastOooOrder && selfStartMask[lastOooOrder]==1) ? tagged Valid lastOooSid : tagged Invalid;
+    method Bool can_rewind=running && rewindRem==0 && hasLastOooOrder && slots==0 && responsesPending[0]==0 && !storeOrders.notEmpty;
+    method Action rewind_sid(StreamID sid, UInt#(16) count) if (running && rewindRem==0 && hasLastOooOrder && slots==0 && responsesPending[0]==0 && !storeOrders.notEmpty);
+        if (count != 0 && lastOooSid == sid && selfStartMask[lastOooOrder] == 1) begin
+            rewindOrder <= lastOooOrder;
+            rewindRem <= count;
+        end
+    endmethod
+    method Bool done=running && rewindRem==0 && pending==0 && slots==0 && !storeOrders.notEmpty;
     interface triggers=triggerPorts;
     method Maybe#(StreamID) trigger_owner=running && pending!=0 && !trigSelfStart ? tagged Valid trigDescriptor.sid : tagged Invalid;
     method Maybe#(LocalPortID) trigger_port0;
@@ -507,6 +561,7 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
     endmethod
     method Action storage_space(UInt#(32) freeSlots);available<=freeSlots;endmethod
     method UInt#(16) request_quota=descriptor.quota;
+    method Maybe#(UInt#(16)) request_ooo_quota=descriptor.ooo_quota;
     method UInt#(32) reserved_slots=slots;
     method Int#(32) request_file_id=cfg.file_path_id;
     method Bool request_scalar_metadata=cfg.scalar_metadata;

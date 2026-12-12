@@ -141,6 +141,9 @@ pub fn internal_pmu_token_channels(
     for &idx in node_ids {
         let Some(b) = nodes[idx].as_any().downcast_ref::<nodes::Bufferize>() else { continue; };
         if b.passthrough {
+            if b.token_outputs.is_empty() && b.token_requests.is_empty() {
+                continue;
+            }
             // Passthrough is a data-only, self-draining FIFO in BSV: it emits
             // neither references nor a reference End. A physical target would
             // eagerly open a hybrid connection that can never close.
@@ -1168,18 +1171,18 @@ pub fn collect_pmu_cfg_for_group(
             m.insert(id, PMUCfg::Shuffle { data_input_idx: input(s.input), index_input_idx: input(s.index), data_output_idx: output(s.output), index_output_idx: output(s.index_output), rank: s.rank as u32, logical_rank: s.logical_rank as u32, num_buckets: s.num_buckets as u32 });
         }
         if let Some(b) = n.as_any().downcast_ref::<nodes::Bufferize>() {
-            let di = in_lane.get(&b.get_inputs()[0]).copied().unwrap_or(reserved_neighbor_port as u32) as i32;
-            let do_ = ch_k.get(&b.get_outputs()[1]).copied().unwrap_or(reserved_neighbor_port as u32) as i32;
+            let di = in_lane.get(&b.data_inputs[0]).copied().unwrap_or(reserved_neighbor_port as u32) as i32;
+            let do_ = ch_k.get(&b.data_outputs[0]).copied().unwrap_or(reserved_neighbor_port as u32) as i32;
 
-            let ti = if internal_tokens.contains(&b.token_requests[0]) {
-                DISABLED_PMU_TOKEN_PORT
-            } else {
-                in_lane.get(&b.token_requests[0]).copied().unwrap_or(reserved_neighbor_port as u32) as i32
+            let ti = match b.token_requests.first() {
+                None => DISABLED_PMU_TOKEN_PORT,
+                Some(ch) if internal_tokens.contains(ch) => DISABLED_PMU_TOKEN_PORT,
+                Some(ch) => in_lane.get(ch).copied().unwrap_or(reserved_neighbor_port as u32) as i32,
             };
-            let to = if internal_tokens.contains(&b.token_outputs[0]) {
-                DISABLED_PMU_TOKEN_PORT
-            } else {
-                ch_k.get(&b.token_outputs[0]).copied().unwrap_or(reserved_neighbor_port as u32) as i32
+            let to = match b.token_outputs.first() {
+                None => DISABLED_PMU_TOKEN_PORT,
+                Some(ch) if internal_tokens.contains(ch) => DISABLED_PMU_TOKEN_PORT,
+                Some(ch) => ch_k.get(ch).copied().unwrap_or(reserved_neighbor_port as u32) as i32,
             };
             let rk = b.rank as u32;
             let ep = b.evict_priority.unwrap_or(b.rank as u8);
@@ -1357,7 +1360,7 @@ pub fn collect_pmu_cfg_for_group(
 
 
             eprintln!("Group {} Bufferize node {}: data_in={:?}->port {}, data_out={:?}->port {}, token_in={:?}->port {}, token_out={:?}->port {}, evict_priority={}, storage_limit={}, accum_rank={:?}, repeat_count={} (token_repeat_static={}), accum_reduces_t_st={}, token_promotes_t_st={}, parallel={:?}",
-                sid, id, b.get_inputs()[0], di, b.get_outputs()[1], do_, b.get_inputs()[1], ti, b.get_outputs()[0], to, ep, storage_limit, accum_rank, repeat_count, token_repeat, b.accum_reduces_t_st_level, b.token_promotes_t_st_level, parallel);
+                sid, id, b.data_inputs.first(), di, b.data_outputs.first(), do_, b.token_requests.first(), ti, b.token_outputs.first(), to, ep, storage_limit, accum_rank, repeat_count, token_repeat, b.accum_reduces_t_st_level, b.token_promotes_t_st_level, parallel);
 
             m.insert(id, PMUCfg::Bufferize{
                 data_input_idx: di,

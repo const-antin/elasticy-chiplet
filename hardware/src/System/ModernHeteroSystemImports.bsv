@@ -26,7 +26,11 @@ typedef TMul#(NUM_PMUS_X, NUM_PMUS_Y) NUM_PMU;
 `endif
 // Off-chip bandwidth (credits): tune refill + bucket caps; SMU batching via burst/tile costs.
 `ifdef CHIPLET_IO_PMU
+`ifndef NODE_LAYOUT
 typedef TAdd#(NUM_IO, TAdd#(NUM_PMU, TMul#(3, NUM_MMU))) NUM_SPILL_ENDPOINTS;
+`else
+typedef LAYOUT_NUM_NEIGHBOR_ENDPOINTS NUM_SPILL_ENDPOINTS;
+`endif
 `else
 typedef TAdd#(NUM_PMU, TMul#(3, NUM_MMU)) NUM_SPILL_ENDPOINTS;
 `endif

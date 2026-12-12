@@ -17,14 +17,20 @@ interface QueuedIOPrefetch;
     interface Get#(PrefetchDescriptor) store_context;
     method Bool has_unissued();
     method Bool request_is_ooo();
+    method Bool in_order_ready();
+    method Maybe#(StreamID) last_ooo_sid();
+    method Bool can_rewind();
+    method Action rewind_sid(StreamID sid, UInt#(16) count);
     interface Vector#(2,Put#(ChannelMessageBits)) triggers;
     method Maybe#(StreamID) trigger_owner();
     method Maybe#(LocalPortID) trigger_port0();
     method Maybe#(LocalPortID) trigger_port1();
     method Action storage_space(UInt#(32) available);
     method UInt#(16) request_quota();
+    method Maybe#(UInt#(16)) request_ooo_quota();
     method PrefetchOrder request_order();
     method Bool issued(PrefetchOrder order);
+    interface Get#(Bool) local_issued;
 endinterface
 
 // RAM/DAM candidate adapter. It replaces, rather than supplements, io1's
@@ -78,6 +84,16 @@ module mkQueuedIOPrefetch#(Vector#(NUM_OUTPUTS,FIFOF#(ChannelMessageBits)) outpu
 `endif
     endrule
 `endif
+`ifdef SYNTHESIS
+`define QUEUED_IO_EXTERNAL
+`elsif ADDRESS_STREAM_EXTERNAL_MEMORY
+`define QUEUED_IO_EXTERNAL
+`elsif RAMULATOR_IO
+`define QUEUED_IO_EXTERNAL
+`endif
+`ifndef QUEUED_IO_EXTERNAL
+    FIFOF#(Bool) local_issued_q <- mkSizedFIFOF(4);
+`endif
     Get#(AddressRequest) requests=interface Get;
         method ActionValue#(AddressRequest) get;
             let req <- engine.request.get;
@@ -86,16 +102,12 @@ module mkQueuedIOPrefetch#(Vector#(NUM_OUTPUTS,FIFOF#(ChannelMessageBits)) outpu
             spent.send;
 `endif
 `endif
+`ifndef QUEUED_IO_EXTERNAL
+            local_issued_q.enq(True);
+`endif
             return req;
         endmethod
     endinterface;
-`ifdef SYNTHESIS
-`define QUEUED_IO_EXTERNAL
-`elsif ADDRESS_STREAM_EXTERNAL_MEMORY
-`define QUEUED_IO_EXTERNAL
-`elsif RAMULATOR_IO
-`define QUEUED_IO_EXTERNAL
-`endif
 `ifndef QUEUED_IO_EXTERNAL
     let memory <- mkAddressStreamFileWithIdentity(requests,engine.response,True,
         engine.request_file_id,engine.request_scalar_metadata);
@@ -146,6 +158,10 @@ module mkQueuedIOPrefetch#(Vector#(NUM_OUTPUTS,FIFOF#(ChannelMessageBits)) outpu
     interface store_context=engine.store_context;
     method Bool has_unissued=engine.has_unissued;
     method Bool request_is_ooo=engine.request_is_ooo;
+    method Bool in_order_ready=engine.in_order_ready;
+    method Maybe#(StreamID) last_ooo_sid=engine.last_ooo_sid;
+    method Bool can_rewind=engine.can_rewind;
+    method Action rewind_sid(StreamID sid, UInt#(16) count); engine.rewind_sid(sid, count); endmethod
     interface triggers=engine.triggers;
     method Maybe#(StreamID) trigger_owner=engine.trigger_owner;
     method Maybe#(LocalPortID) trigger_port0=engine.trigger_port0;
@@ -153,7 +169,15 @@ module mkQueuedIOPrefetch#(Vector#(NUM_OUTPUTS,FIFOF#(ChannelMessageBits)) outpu
     method Action storage_space(UInt#(32) available);engine.storage_space(available);endmethod
     method PrefetchOrder request_order=engine.request_order;
     method UInt#(16) request_quota=engine.request_quota;
+    method Maybe#(UInt#(16)) request_ooo_quota=engine.request_ooo_quota;
     method Bool issued(PrefetchOrder order)=engine.issued(order);
+`ifndef QUEUED_IO_EXTERNAL
+    interface local_issued=toGet(local_issued_q);
+`else
+    interface Get local_issued;
+        method ActionValue#(Bool) get if(False);return False;endmethod
+    endinterface
+`endif
 `ifdef QUEUED_IO_EXTERNAL
 `undef QUEUED_IO_EXTERNAL
 `endif

@@ -143,7 +143,7 @@ pub(crate) fn pick_min_len_template_starting(
     templates
         .iter()
         .filter(|t| t.types.first().copied() == Some(want0))
-        .min_by_key(|t| t.types.len())
+        .min_by_key(|t| (t.types.contains(&NodeType::Matmul), t.types.len()))
         .cloned()
 }
 

@@ -6533,7 +6533,8 @@ typedef TMul#(SETS, FRAMES_PER_SET) ON_TOTAL_ENTRIES;
 typedef TLog#(ON_TOTAL_ENTRIES) ON_ADDR_W;
 typedef TLog#(FIFO_PAGE_SLOTS) SharedPageBits;
 typedef TLog#(FIFO_MAX_ENTRIES) SharedAddrBits;
-typedef UInt#(TAdd#(SharedAddrBits, 1)) SharedSeq;
+// Per-context tile counters must not wrap on large weight streams (>= 16384 tiles).
+typedef UInt#(32) SharedSeq;
 typedef 16 MAX_FIFO_CONTEXTS;
 typedef TLog#(MAX_FIFO_CONTEXTS) FifoCtxIdxBits;
 typedef UInt#(FifoCtxIdxBits) FifoCtxIdx;
@@ -7054,10 +7055,18 @@ module mkBSV_PMU#(
     endrule
 
     PMUFreeList#(SETS) freelist <- mkPMUOnChipFreeList;
+    // On IO+PMU units (fifo_reservations == True), keep 8 on-chip sets (64 tiles)
+    // reserved for the active in-order IO stream (which cannot spill to oc_freelist);
+    // regular PMU Bufferize/Shuffle seamlessly spills to oc_freelist instead.
+    Bool regular_pmu_can_alloc_local = !freelist.is_empty()
+        && (!fifo_reservations || freelist.num_free() > 8);
     // Logical ring pages lease physical sets from the same allocator as linked
     // data and remote spill. Never assume an address is free across modes.
     RegFile#(Bit#(SharedPageBits), PMUSetId) shared_pages <- mkRegFileFull;
     RegFile#(Bit#(SharedPageBits), Bit#(SharedPageBits)) shared_next_page <- mkRegFileFull;
+    RegFile#(Bit#(SharedPageBits), Bit#(SharedPageBits)) shared_prev_page <- mkRegFileFull;
+    Reg#(Bool) ooo_tail_drop_en <- mkConfigReg(False);
+    FIFOF#(Tuple2#(StreamID, UInt#(16))) fifo_ooo_dropped <- mkFIFOF1;
     Reg#(Bit#(FIFO_PAGE_SLOTS)) shared_mapped[2] <- mkCReg(2, 0);
     Reg#(Bit#(SharedPageBits)) shared_alloc_ptr <- mkReg(0);
     FIFOF#(Bit#(SharedPageBits)) ready_pages <- mkSizedFIFOF(4);
@@ -7108,9 +7117,20 @@ module mkBSV_PMU#(
     endrule
     // A linked small-pool setup has checked capacity for its whole reservation.
     // Wait until that bounded transaction has finished before leasing FIFO sets.
+    // Leave a 25% local-set reserve for the regular PMU (replay/Bufferize/reload
+    // headroom) during future prefetching, while allowing the active in-order
+    // execution stream (input_owner == output_owner) to draw from its reserved
+    // on-chip sets without deadlocking against a concurrent local Bufferize.
+    Wire#(Bool) fifo_in_order_demand <- mkDWire(False);
+    Wire#(Maybe#(StreamID)) fifo_ooo_victim_sid <- mkDWire(tagged Invalid);
+    Bool fifo_active_exec_input = !fifo_replay
+        && (fifo_in_order_demand
+            || (isValid(fifo_output_owner) && !shared_closed && isValid(fifo_input_owner)
+                && fromMaybe(?, fifo_input_owner).sid == fromMaybe(?, fifo_output_owner).sid));
     rule reserve_shared_page ((!shared_closed || fifo_reservation_demand) && !rg_small_setup
                               && !shared_alloc_remote && shared_mapped[0][shared_alloc_ptr] == 0
-                              && ready_pages.notFull && !freelist.is_empty);
+                              && ready_pages.notFull && !freelist.is_empty
+                              && (fifo_active_exec_input || freelist.num_free() > fromInteger(valueOf(SETS) / 4)));
         let phys <- freelist.alloc;
         if (phys matches tagged Valid .set_id) begin
             shared_pages.upd(shared_alloc_ptr,set_id);
@@ -7766,6 +7786,7 @@ module mkBSV_PMU#(
                 ctx_has_page[active_write_ctx] <= True;
             end else begin
                 shared_next_page.upd(ctx_tail_page[active_write_ctx], wpage);
+                shared_prev_page.upd(wpage, ctx_tail_page[active_write_ctx]);
             end
             ctx_tail_page[active_write_ctx] <= wpage;
         end
@@ -7785,6 +7806,46 @@ module mkBSV_PMU#(
         ctx_closed[active_write_ctx][1] <= True;
         fifo_input_owner <= tagged Invalid;
         shared_closed<=True;w_fifo_data_accept<=True;
+    endrule
+    rule do_ooo_tail_drop (ooo_tail_drop_en && fifo_in_order_demand && freelist.num_free() <= 8 && shared_closed
+                           && !fifo_ooo_dropped.notEmpty && fifo_pending_remote_dealloc.notFull
+                           &&& fifo_ooo_victim_sid matches tagged Valid .vsid);
+        Maybe#(FifoCtxIdx) victim = tagged Invalid;
+        for (Integer i = valueOf(MAX_FIFO_CONTEXTS) - 1; i >= 0; i = i - 1) begin
+            if (!isValid(victim) && ctx_valid[i][0] && ctx_sid[i] == vsid
+                && (!isValid(fifo_output_owner) || fromInteger(i) != active_read_ctx)
+                && ctx_has_page[i] && ctx_tiles[i] > 0)
+                victim = tagged Valid fromInteger(i);
+        end
+        if (victim matches tagged Valid .c) begin
+            Bit#(SharedPageBits) wpage = ctx_tail_page[c];
+            UInt#(16) drop_tiles = (ctx_tail_off[c] == 0)
+                ? fromInteger(valueOf(FRAMES_PER_SET))
+                : zeroExtend(ctx_tail_off[c]);
+            Bit#(FIFO_PAGE_SLOTS) r = shared_remote[1];
+            if (r[wpage] == 1)
+                fifo_pending_remote_dealloc.enq(shared_remote_pages.sub(wpage));
+            else
+                freelist.free_safe(shared_pages.sub(wpage));
+            Bit#(FIFO_PAGE_SLOTS) m = shared_mapped[1]; m[wpage] = 0; shared_mapped[1] <= m;
+            r[wpage] = 0; shared_remote[1] <= r;
+            if (ctx_tiles[c] <= zeroExtend(drop_tiles)) begin
+                ctx_has_page[c] <= False;
+                ctx_tiles[c] <= 0;
+            end else begin
+                ctx_tail_page[c] <= shared_prev_page.sub(wpage);
+                ctx_tiles[c] <= ctx_tiles[c] - zeroExtend(drop_tiles);
+            end
+            ctx_tail_off[c] <= 0;
+            ctx_closed[c][1] <= False;
+            shared_release[1] <= shared_release[1] + zeroExtend(drop_tiles);
+            fifo_ooo_dropped.enq(tuple2(ctx_sid[c], drop_tiles));
+`ifndef SYNTHESIS
+            let t <- $time;
+            $display("[OOO_TAIL_DROP] cc=%0d pmu=(%0d,%0d) ctx=%0d sid=%0d wpage=%0d drop=%0d free=%0d",
+                     t/10, px, py, c, ctx_sid[c].id, wpage, drop_tiles, freelist.num_free());
+`endif
+        end
     endrule
 
     Wire#(Maybe#(ChannelMessage)) w_token_in_msg   <- mkDWire(tagged Invalid);
@@ -11710,6 +11771,7 @@ module mkBSV_PMU#(
                         rg_next_free <= tagged Valid makeVPLoc(px, py, v, 0);
                         rg_current_vp_ref <= tagged Valid makeVPRef(px, py, v);
                         rg_space_found_dir <= tagged Invalid;
+                        rg_repoll_timer <= 16;
                         cnt_oc_sets_allocated <= cnt_oc_sets_allocated + 1;
                     end
                 end
@@ -11744,12 +11806,12 @@ module mkBSV_PMU#(
     // An unsuccessful attempt must not starve the VP-free rule it preempts.
     // Remote allocation can still proceed without a free local VP.
     rule phase6_alloc ((shared_closed || linkedAppendDemand()) &&& (!rg_small_requested || (rg_small_ready
-                            && !freelist.is_empty() && !vp_freelist.is_empty())) &&& (!rg_shuffle || (rg_shuffle_mask != 0 && !rg_shuffle_draining))
+                            && regular_pmu_can_alloc_local && !vp_freelist.is_empty())) &&& (!rg_shuffle || (rg_shuffle_mask != 0 && !rg_shuffle_draining))
                       &&& !isValid(rg_next_free) &&& !rg_space_req_in_flight
                       &&& !w_restoring &&& !rg_evicting &&& allocationCanProgress());
         Bool have_vp = !vp_freelist.is_empty();
         Maybe#(PMUSetId) alloc_set = tagged Invalid;
-        if (have_vp)
+        if (have_vp && regular_pmu_can_alloc_local)
             alloc_set <- freelist.alloc();
         if (alloc_set matches tagged Valid .s) begin
             Maybe#(VirtualPointer) alloc_vp <- vp_freelist.alloc();
@@ -11787,6 +11849,7 @@ module mkBSV_PMU#(
                         rg_next_free <= tagged Valid makeVPLoc(px, py, v, 0);
                         rg_current_vp_ref <= tagged Valid makeVPRef(px, py, v);
                         rg_space_found_dir <= tagged Invalid;
+                        rg_repoll_timer <= 16;
                         cnt_oc_sets_allocated <= cnt_oc_sets_allocated + 1;
                     end
                 end
@@ -11801,6 +11864,7 @@ module mkBSV_PMU#(
                     rg_next_free <= tagged Valid makeVPLoc(px, py, v, 0);
                     rg_current_vp_ref <= tagged Valid makeVPRef(px, py, v);
                     rg_space_found_dir <= tagged Invalid;
+                    rg_repoll_timer <= 16;
                     cnt_oc_sets_allocated <= cnt_oc_sets_allocated + 1;
                 end
             end
@@ -11852,7 +11916,10 @@ module mkBSV_PMU#(
     // Periodic re-poll neighbors when storing off-chip or non-local
     // ================================================================
 
-    rule tick_repoll_timer (rg_repoll_timer > 0);
+    // Hold timer during in-flight space requests so a >16-cycle cross-node BFS
+    // cannot expire the timer before a newly allocated LOC_OFFCHIP page has a
+    // chance to receive an off-chip write credit.
+    rule tick_repoll_timer (rg_repoll_timer > 0 && !rg_space_req_in_flight && isValid(rg_next_free));
         rg_repoll_timer <= rg_repoll_timer - 1;
     endrule
 
@@ -12792,15 +12859,25 @@ module mkBSV_PMU#(
 
 
     interface RecvCommit data_in;
-        method Action datain(ChannelMessageBits bits) if (configured == CONFIGURED || isValid(fifo_input_owner));
+        method Action datain(ChannelMessageBits bits) if (configured == CONFIGURED);
             ChannelMessage cm_din = unpack(bits);
             external_data_offered.send;
-            if(isValid(fifo_input_owner) && cm_din.id.sid==fromMaybe(?,fifo_input_owner).sid)
-                w_fifo_data_in<=tagged Valid cm_din;
-            else w_data_in_msg <= tagged Valid cm_din;
+            w_data_in_msg <= tagged Valid cm_din;
         endmethod
         method Bool accept();
-            return external_data_offered && (isValid(w_fifo_data_in) ? w_fifo_data_accept : w_data_in_accept);
+            return external_data_offered && w_data_in_accept;
+        endmethod
+    endinterface
+
+    // Dedicated ingress for FIFO prefetch writes so a stalled future prefetch
+    // never contends on w_data_in_msg with present_fifo_replay.
+    interface RecvCommit fifo_data_in;
+        method Action datain(ChannelMessageBits bits);
+            if (isValid(fifo_input_owner))
+                w_fifo_data_in <= tagged Valid unpack(bits);
+        endmethod
+        method Bool accept();
+            return w_fifo_data_accept;
         endmethod
     endinterface
 
@@ -12827,20 +12904,28 @@ module mkBSV_PMU#(
                     body: tagged Tag_EndToken,
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
                 });
-            if(!fifo_replay &&& fifo_output_owner matches tagged Valid .owner) begin
-                result=tagged Invalid;
-                if(fifo_at_end)
-                    result=tagged Valid pack(ChannelMessage{id:owner,body:tagged Tag_EndToken});
-                else if(shared_response.notEmpty) begin
-                    let t=shared_response.first;
-                    result=tagged Valid pack(ChannelMessage{id:owner,body:tagged Tag_Data tuple3(tagged Tag_Tile t.t,t.st,t.t_st)});
+            return result;
+        endmethod
+        method Action ack();
+            ack_data_out.send();
+        endmethod
+    endinterface
+
+    interface SendCommit fifo_data_out;
+        method Maybe#(ChannelMessageBits) dataout();
+            Maybe#(ChannelMessageBits) result = tagged Invalid;
+            if (!fifo_replay &&& fifo_output_owner matches tagged Valid .owner) begin
+                if (fifo_at_end)
+                    result = tagged Valid pack(ChannelMessage{id:owner, body:tagged Tag_EndToken});
+                else if (shared_response.notEmpty) begin
+                    let t = shared_response.first;
+                    result = tagged Valid pack(ChannelMessage{id:owner, body:tagged Tag_Data tuple3(tagged Tag_Tile t.t, t.st, t.t_st)});
                 end
             end
             return result;
         endmethod
         method Action ack();
-            if(!fifo_replay && isValid(fifo_output_owner)) fifo_output_ack.send();
-            else ack_data_out.send();
+            if (!fifo_replay && isValid(fifo_output_owner)) fifo_output_ack.send();
         endmethod
     endinterface
 
@@ -12981,6 +13066,20 @@ module mkBSV_PMU#(
         method Bool output_closed=!isValid(fifo_output_owner);
         method Maybe#(StreamID) input_owner=isValid(fifo_input_owner) ? tagged Valid fromMaybe(?,fifo_input_owner).sid : tagged Invalid;
         method UInt#(32) occupied_and_reserved=zeroExtend(shared_reserved-shared_release[0]);
+        method Action set_ooo_tail_drop(Bool en);
+            ooo_tail_drop_en <= en;
+        endmethod
+        method Action in_order_demand(Bool needed);
+            fifo_in_order_demand <= needed;
+        endmethod
+        method Action ooo_victim(Maybe#(StreamID) victim_sid);
+            fifo_ooo_victim_sid <= victim_sid;
+        endmethod
+        method ActionValue#(Tuple2#(StreamID, UInt#(16))) drop_ooo_tail_page();
+            let x = fifo_ooo_dropped.first;
+            fifo_ooo_dropped.deq;
+            return x;
+        endmethod
     endinterface
 
 

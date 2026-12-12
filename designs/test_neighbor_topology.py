@@ -13,9 +13,10 @@ class NeighborTopologyTests(unittest.TestCase):
         grid = topology(design)
         self.assertEqual((grid.width, grid.height), (12,9))
         self.assertEqual((len(grid.standalone),len(grid.embedded)), (36,48))
-        self.assertEqual(len(set(grid.endpoints)),84)
-        self.assertEqual(sum(i >= 0 for i in grid.slots),84)
-        self.assertEqual(sum(i < 0 for i in grid.slots),24)
+        self.assertEqual(len(grid.io), 11)
+        self.assertEqual(len(set(grid.endpoints)), 84 + len(grid.io))
+        self.assertEqual(sum(i >= 0 for i in grid.slots), 84 + len(grid.io))
+        self.assertEqual(sum(i < 0 for i in grid.slots), grid.width * grid.height - len(grid.endpoints))
         self.assertEqual(design.counts()['PMU'],36)
         # Occupied endpoints alone connect through the standalone backbones.
         occupied = set(grid.endpoints)
@@ -33,7 +34,10 @@ class NeighborTopologyTests(unittest.TestCase):
         for design in (build('non-chiplet',1,4,4),build('chiplet',2,2,2)):
             for node in design.nodes():
                 grid=topology(design,node)
-                self.assertEqual(len(grid.endpoints),len(node.units('PMU'))+3*len(node.units('MMU'))+(len(node.units('IO')) if design.mode == 'chiplet' else 0))
+                self.assertEqual(len(grid.endpoints),len(node.units('PMU'))+3*len(node.units('MMU'))+len(grid.io))
+                self.assertLessEqual(len(grid.io), len(node.units('IO')))
+                if design.mode == 'chiplet':
+                    self.assertEqual(len(grid.io), len(node.units('IO')))
                 occupied=set(grid.endpoints)
                 for i,(x,y) in enumerate(grid.endpoints):
                     self.assertEqual(grid.slots[y*grid.width+x],i)

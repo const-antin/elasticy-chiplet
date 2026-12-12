@@ -579,10 +579,16 @@ def main():
             '-I'+str(ramulator_root/'src'),'-I'+str(ramulator_root/'ext/fmt/include'),
             '-c',str(ELASTICY/'sim/ramulator_io/ramulator_io.cpp'),'-o',str(memory_obj)],check=True)
         memory_link=['-L',str(ramulator_root),'-l','ramulator','-Xl','-Wl,-rpath,'+str(ramulator_root),str(memory_obj)]
-    env = dict(os.environ, CXX=str(ELASTICY / 'sim/dam/build/cxx_wrapper.py'),
+    cxx_wrapper = ELASTICY / 'sim/dam/build/cxx_wrapper.py'
+    if ' ' in str(cxx_wrapper):
+        link = Path(tempfile.gettempdir()) / f'dam_cxx_wrapper_{os.getpid()}.py'
+        link.unlink(missing_ok=True)
+        link.symlink_to(cxx_wrapper)
+        cxx_wrapper = link
+    env = dict(os.environ, CXX=str(cxx_wrapper),
                DAM_CXX=compiler, DAM_BUILD_JOBS=str(args.jobs), DAM_LINK_MODE=args.link_mode)
-    subprocess.run([bsc, *common, '-e', top, '-o', str(build / 'node'),
-                    '-parallel-sim-link', str(args.jobs), '-Xc++', f'-O{args.opt_level}', *memory_link, str(obj)],
+    subprocess.run([bsc, *common, '-e', top, '-o', 'node',
+                    '-parallel-sim-link', str(args.jobs), '-Xc++', f'-O{args.opt_level}', *memory_link, 'node_bridge.o'],
                    cwd=build, env=env, check=True)
     # Verify selection against compiled packages, before accepting the model.
     # A misspelled/ignored flag must never qualify a PMU as a cache model.
