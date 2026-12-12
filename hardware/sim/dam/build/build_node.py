@@ -587,6 +587,15 @@ def main():
     subprocess.run([bsc, *common, '-e', top, '-o', 'node',
                     '-parallel-sim-link', str(args.jobs), '-Xc++', f'-O{args.opt_level}', *memory_link, 'node_bridge.o'],
                    cwd=build, env=env, check=True)
+    # BSC's generated shell launcher leaves $0.so and `basename $0` unquoted,
+    # which breaks when the repository path contains spaces.
+    launcher = build / 'node'
+    launcher_text = launcher.read_text()
+    launcher_text = (launcher_text
+                     .replace('$BLUESPECDIR/tcllib/bluespec/bluesim.tcl', '"$BLUESPECDIR/tcllib/bluespec/bluesim.tcl"')
+                     .replace(' $0.so ', ' "$0.so" ')
+                     .replace('`basename $0`', '"$(basename "$0")"'))
+    launcher.write_text(launcher_text)
     # Verify selection against compiled packages, before accepting the model.
     # A misspelled/ignored flag must never qualify a PMU as a cache model.
     if args.l2_node:
