@@ -188,7 +188,7 @@ module mkSelect#(
 
     // First invocation of each context starts ReadyForTrigger (nothing to
     // discard yet); every subsequent one starts AwaitingDiscard.
-    Reg#(Vector#(MAX_SCAN_CONTEXTS, SelectPhase)) phase[2] <- mkCReg(2, replicate(ReadyForTrigger));
+    Reg#(Vector#(MAX_SCAN_CONTEXTS, SelectPhase)) phase[3] <- mkCReg(3, replicate(ReadyForTrigger));
     Wire#(SelectPhase) next_phase <- mkDWire(ReadyForTrigger);
     PulseWire discard_committed <- mkPulseWire;
 
@@ -209,7 +209,7 @@ module mkSelect#(
     // num_contexts == 1 both stay 0 and everything reduces to the original
     // single-context behaviour.
     Reg#(UInt#(TLog#(MAX_SCAN_CONTEXTS))) out_ctx[2] <- mkCReg(2, 0);
-    Reg#(UInt#(TLog#(MAX_SCAN_CONTEXTS))) fb_ctx[2] <- mkCReg(2, 0);
+    Reg#(UInt#(TLog#(MAX_SCAN_CONTEXTS))) fb_ctx[3] <- mkCReg(3, 0);
     Reg#(UInt#(TLog#(TAdd#(MAX_SCAN_CONTEXTS, 1)))) num_contexts <- mkReg(1);
 
     Reg#(Scalar) init_data <- mkReg(0);
@@ -313,12 +313,22 @@ module mkSelect#(
     // and emit in the same cycle this becomes a live bug, in whichever
     // direction bsc happens to pick.
     rule commit_discard if (discard_committed);
-        `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d sid=%0d] commit_discard: discard completed for ctx=%0d, phase -> ReadyForTrigger", $time, rg_dbg_sid, fb_ctx[1]));
-        // Port-1 reads here (not port 0): a CReg's port-0 read can't pair
-        // with a port-1 write inside one rule, and port 1 sees the same
-        // value anyway (no port-0 write can intervene mid-cycle).
-        phase[1] <= update(phase[1], fb_ctx[1], ReadyForTrigger);
-        fb_ctx[1] <= ctx_incr(fb_ctx[1]);
+        `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d sid=%0d] commit_discard: discard completed for ctx=%0d, phase -> ReadyForTrigger", $time, rg_dbg_sid, fb_ctx[2]));
+        // Port-2 reads/writes here so commit_discard can fire in the same
+        // cycle as commit_emission (port 1) for a different context (out_ctx != fb_ctx).
+        phase[2] <= update(phase[2], fb_ctx[2], ReadyForTrigger);
+        fb_ctx[2] <= ctx_incr(fb_ctx[2]);
+    endrule
+
+    // Separate rule for discarding stale feedback of an AwaitingDiscard context.
+    // Keeping this out of `compute` prevents an AwaitingDiscard context waiting on
+    // pipeline feedback latency from stalling other ReadyForTrigger contexts (II=1!).
+    rule discard_feedback if (!reconfiguring &&& configured == CONFIGURED
+                              &&& phase[0][fb_ctx[0]] == AwaitingDiscard
+                              &&& feedback_message.body matches tagged Tag_Data .*);
+        `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d sid=%0d] AwaitingDiscard (ctx=%0d): feedback present, discarding", $time, rg_dbg_sid, fb_ctx[0]));
+        may_dequeue_feedback_discard <= True;
+        discard_committed.send();
     endrule
 
     // The trigger stream's end: authoritative "no more invocations".
@@ -417,8 +427,7 @@ module mkSelect#(
     Reg#(SelectPhase) rg_last_logged_phase <- mkReg(ReadyForTrigger);
 
     rule compute if (!reconfiguring &&& configured == CONFIGURED
-                     &&& (phase[0][fb_ctx[0]] == AwaitingDiscard
-                          || phase[0][out_ctx[0]] == ReadyForTrigger));
+                     &&& phase[0][out_ctx[0]] == ReadyForTrigger);
         let fbc = fb_ctx[0];
         let outc = out_ctx[0];
         UInt#(16) i = rg_step[0];
@@ -431,24 +440,7 @@ module mkSelect#(
         GlobalPortID gen_id = isValid(my_id) ? my_id.Valid :
             GlobalPortID{sid: StreamID{id: 0, compute_type: ComputeType_MU}, pid: 0};
 
-        if (phase[0][fbc] == AwaitingDiscard) begin
-            `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d sid=%0d] AwaitingDiscard (ctx=%0d)", $time, rg_dbg_sid, fbc));
-            // Discard exactly one stale feedback tile (the extra fold from
-            // the invocation context `fbc` just finished -- by the schedule
-            // its own fold is at the feedback head exactly now) before
-            // anything else touches feedback. No output; cur_idx stays 0.
-            // Takes priority over emissions: an emission at step >= 1
-            // would want the feedback head for itself, and one at step 0
-            // is merely delayed a cycle (same as the single-context
-            // behaviour, where AwaitingDiscard blocked step 0 too).
-            if (feedback_message.body matches tagged Tag_Data .*) begin
-                `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d sid=%0d] AwaitingDiscard: feedback present, discarding", $time, rg_dbg_sid));
-                may_dequeue_feedback_discard <= True;
-                discard_committed.send();
-            end else begin
-                `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d sid=%0d] AwaitingDiscard: feedback NOT present this cycle", $time, rg_dbg_sid));
-            end
-        end else if (i == 0) begin
+        if (i == 0) begin
             // Step 0 of context `outc`: consume the trigger AND `ctr_max`
             // together (a joint two-port dequeue, mirroring BinaryMap's
             // own pairwise dequeue) -- neither is meaningful alone for
