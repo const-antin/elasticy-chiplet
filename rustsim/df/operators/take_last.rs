@@ -12,17 +12,17 @@
 //! same absolute test every other boundary-detecting operator uses.
 //! `t_st` closes LOGICAL tile levels and is unaffected by physical churn
 //! (downtiling, scatter, lane merges), so it is constant across all the
-//! physical sub-tiles of one logical tile -- which is exactly the set
-//! that must survive, since downtiling makes each sub-tile an
+//! physical tiles of one logical tile -- which is exactly the set
+//! that must survive, since downtiling makes each physical tile an
 //! independent loop carry (one control context each).
 //!
 //! `st` cannot express this. It counts how many innermost physical dims
 //! roll over together, so for a downtiled `(1,3,2,2)` Scan output it
-//! repeats 0,1,0,2 within every step and the final step's sub-tiles read
+//! repeats 0,1,0,2 within every step and the final step's physical tiles read
 //! 0,1,0,4 -- the leading three indistinguishable from earlier steps'.
 //! An earlier version held one tile and emitted it when its successor
 //! arrived with a strictly smaller `st`, which both mis-fired on the
-//! interior boundaries of a multi-sub-tile payload and could not emit a
+//! interior boundaries of a multi-physical tile payload and could not emit a
 //! whole logical tile without holding one tile per context (a `Tile` is
 //! 256 bits and `MAX_SCAN_CONTEXTS` is 64).
 //!
@@ -237,17 +237,17 @@ mod tests {
 
     /// A downtiled multi-context Scan output: `out_shape (1,3,2,2)`, so each
     /// of the 3 steps carries a 2x2 logical tile as 4 interleaved physical
-    /// sub-tiles, one per control context. `st` counts physical dim
+    /// physical tiles, one per control context. `st` counts physical dim
     /// rollovers, so it repeats 0,1,0,2 within every step; `t_st` closes
     /// logical levels only and is therefore CONSTANT across a step's four
-    /// sub-tiles, 0 for the first two steps and 2 for the last.
+    /// physical tiles, 0 for the first two steps and 2 for the last.
     ///
-    /// The whole final logical tile must come out -- all four sub-tiles,
+    /// The whole final logical tile must come out -- all four physical tiles,
     /// since each is an independent loop carry. Judging by `st` cannot do
-    /// this: the last step's sub-tiles carry 0,1,0,4 and the leading three
+    /// this: the last step's physical tiles carry 0,1,0,4 and the leading three
     /// are indistinguishable from earlier steps'.
     #[test]
-    fn keeps_every_sub_tile_of_the_final_logical_tile() {
+    fn keeps_every_physical_tile_of_the_final_logical_tile() {
         let v = run_take_last_full(
             vec![
                 (10, 0, 0), (11, 1, 0), (12, 0, 0), (13, 2, 0),
@@ -259,7 +259,7 @@ mod tests {
         assert_eq!(
             tiles_of(&v),
             vec![30, 31, 32, 33],
-            "expected the final logical tile's 4 sub-tiles, got {v:?}"
+            "expected the final logical tile's 4 physical tiles, got {v:?}"
         );
         assert!(matches!(v.last(), Some(Message::End)));
     }
@@ -284,7 +284,7 @@ mod tests {
         assert_eq!(tiles.len(), 4, "st-driven over-emission is back: {tiles:?}");
         assert!(
             !tiles.contains(&11) && !tiles.contains(&21),
-            "interior sub-tiles leaked out: {tiles:?}"
+            "interior physical tiles leaked out: {tiles:?}"
         );
     }
 }

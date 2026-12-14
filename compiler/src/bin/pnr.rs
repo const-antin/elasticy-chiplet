@@ -67,7 +67,7 @@ fn run_pipeline(
 
     std::env::set_var("HWSIM_PACK_SOURCE_PB",pb_file);
     placer::validate_trace_volume_graph(pb_file);
-    let hardware_tile_size = 16;
+    let physical_tile_size = 16;
     let declared_phases = read_phases_from_pb(pb_file);
 
     std::fs::create_dir_all(out_dir).expect("failed to create output directory");
@@ -133,7 +133,7 @@ fn run_pipeline(
         // working path is the packed-level fresh-group splice behind
         // HWSIM_BUFFER_SCAN_FOLD (see phased_pnr.rs). Kept for comparison.
 
-        nodes = Downtiler::downtile(nodes, hardware_tile_size);
+        nodes = Downtiler::downtile(nodes, physical_tile_size);
         nodes = compiler::compiler::passes::rewrites::fold_static_token_loops::fold_static_token_loops(nodes);
 
         nodes = SiluToExpPass::run(nodes);
@@ -179,7 +179,7 @@ fn run_pipeline(
             // with SIGABRT ("Cannot start new unlicensed Symbolica instance").
             // That is why the dfsim stage produced no trace: the flag was never
             // set (fixed in args.rs), and once set, the child could not start.
-            dfsim::run_dfsim_only(pb_file, &nodes, hardware_tile_size);
+            dfsim::run_dfsim_only(pb_file, &nodes, physical_tile_size);
             None
         } else {
             None

@@ -11,7 +11,7 @@ import GetPut::*;
 import Parameters::*;
 import Configs::*;
 
-`include "src/SCU/Operators/AccumBigTile.bsv"
+`include "src/SCU/Operators/AccumLogicalTile.bsv"
 `include "src/SCU/elements/ReconfigurableScalarUnit.bsv"
 
 function StopToken state_to_st(Int#(32) i);
@@ -44,7 +44,7 @@ function StopToken state_to_output_st(Int#(32) i);
     return t;
 endfunction
 
-module mkAccumBigTileTest(Test);
+module mkAccumLogicalTileTest(Test);
     let accum_rank = 3;
     let alu <- mkALU();
 
@@ -84,7 +84,7 @@ module mkAccumBigTileTest(Test);
     Reg#(Bool) set_state <- mkReg(False);
 
     rule configure if (!configured);
-        Maybe#(ReconfigurableComputeUnitConfig) cfg = tagged Valid tagged Tag_AccumBigTile AccumulateBigTileConfig {
+        Maybe#(ReconfigurableComputeUnitConfig) cfg = tagged Valid tagged Tag_AccumLogicalTile AccumulateLogicalTileConfig {
             rank: accum_rank,
             opc: ADD_BF16,
             input_idx: 0,

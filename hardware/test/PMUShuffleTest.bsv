@@ -15,7 +15,7 @@ import PMUShuffleWrapper::*;
 
 // File-driven checks let one hardware build run many independent fixtures.
 // Records are {t_st[3:0], st[3:0], payload[127:0]}; payloads are zero-extended
-// to the hardware Tile. Config words: inputs, masks, outputs, ranks/buckets
+// to the physical Tile. Config words: inputs, masks, outputs, ranks/buckets
 // (logical rank bits 7:0, physical rank 23:16, bucket count 31:24),
 // input-gap period, output-gap period, spill flags, expected mask count, index offset.
 // Mask records are {t_st[3:0], st[3:0], global_mask[511:0]}.

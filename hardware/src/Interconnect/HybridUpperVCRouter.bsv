@@ -577,7 +577,10 @@ module mkHybridVCRouterCoreImpl#(Bool bypassInputs, Location initial_location)(H
                     valid = valid && isValid(binding) && fromMaybe(?, binding).owner == hybridTransaction(f.key,f.setup_id);
                 end
                 if (!valid) begin
-                    $display("HYBRID_ROUTER_INVALID owner_or_epoch direction=%0d vc=%0d", d, v);
+                    $display("HYBRID_ROUTER_INVALID owner_or_epoch direction=%0d vc=%0d location=(%0d,%0d)", d, v, location.x, location.y);
+                    $display("HYBRID_ROUTER_FLIT setup_id=%0d mode_epoch=%0d kind=%0d sequence=%0d key=", f.setup_id, f.mode_epoch, pack(f.kind), f.sequence_number, fshow(f.key));
+                    if (v < valueOf(HybridPrivateVCs))
+                        $display("HYBRID_ROUTER_BINDING ", fshow(bindings[d][v]));
                     $finish(1);
                 end else begin
                     banks[d][v].enq(f);

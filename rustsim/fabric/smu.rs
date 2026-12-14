@@ -25,7 +25,7 @@
 
 use super::configs::{BufferizeConfig, ParallelConfig, ParallelMode};
 use super::types::{
-    add_tile, sat_sub_tile_st, ChannelMessage, ChannelMessageBody, Data, GlobalPortID, StopToken,
+    add_tile, sat_physical_tile_st, ChannelMessage, ChannelMessageBody, Data, GlobalPortID, StopToken,
     Tile, TileSt,
 };
 use bsv_runtime::{Fifo, Module};
@@ -48,9 +48,9 @@ fn drain_tile_st(
     token_st: StopToken,
     t_st_in: TileSt,
 ) -> TileSt {
-    let thr = sat_sub_tile_st(rank, 2);
+    let thr = sat_physical_tile_st(rank, 2);
     if promotes && dealloc && t_st_in >= thr {
-        sat_sub_tile_st(rank + token_st, 2)
+        sat_physical_tile_st(rank + token_st, 2)
     } else if promotes && t_st_in >= thr {
         thr
     } else {
@@ -808,7 +808,7 @@ impl Module for Pmu {
                             last.1 = stp.saturating_sub(1);
                             last.2 = end;
                             last.3 = if cfg.accum_reduces_t_st_level {
-                                sat_sub_tile_st(t_st_in, 1)
+                                sat_physical_tile_st(t_st_in, 1)
                             } else {
                                 t_st_in
                             };
@@ -905,7 +905,7 @@ impl Module for Pmu {
                                     last.1 = stp.saturating_sub(1);
                                     last.2 = end;
                                     last.3 = if cfg.accum_reduces_t_st_level {
-                                        sat_sub_tile_st(t_st_in, 1)
+                                        sat_physical_tile_st(t_st_in, 1)
                                     } else {
                                         t_st_in
                                     };

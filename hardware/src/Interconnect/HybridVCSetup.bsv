@@ -69,7 +69,11 @@ module mkHybridSetupNodeWithPending#(Location initial_location,
     Vector#(2, FIFOF#(HybridSetupUpdate)) updates <- replicateM(mkSizedFIFOF(1));
     Vector#(2, Reg#(Bool)) applied <- replicateM(mkReg(False));
     Vector#(2, RWire#(HybridSetupUpdate)) update_heads <- replicateM(mkRWire);
-    PulseWire binding_acked <- mkPulseWire;
+    // Capture the class selected by the public handshake. Re-evaluating
+    // reverse_update in the acknowledgement rule can select a different
+    // class when an already-applied reverse continuation departs while a
+    // forward cleanup is acknowledged in the same cycle.
+    RWire#(Bool) binding_acked <- mkRWire;
     for (Integer cls = 0; cls < 2; cls = cls + 1)
         rule snapshot_update;
             update_heads[cls].wset(updates[cls].first);
@@ -81,8 +85,8 @@ module mkHybridSetupNodeWithPending#(Location initial_location,
     // work in a rule, avoiding a method/rule scheduling cycle with allocation
     // readers. These assertions require every accepted pulse to be serviced.
     (* fire_when_enabled, no_implicit_conditions *)
-    rule acknowledge_binding (binding_acked && (reverse_update || forward_update));
-        if (reverse_update) begin
+    rule acknowledge_binding (binding_acked.wget matches tagged Valid .reverse_class);
+        if (reverse_class) begin
             let op = fromMaybe(?, update_heads[1].wget);
             for (Integer d = 0; d < valueOf(HybridMeshPorts); d = d + 1)
                 if (op.update.incoming == unpack(fromInteger(d))) begin
@@ -92,7 +96,7 @@ module mkHybridSetupNodeWithPending#(Location initial_location,
                     else banks[d].cleanup(op.continuation.key, op.continuation.setup_id);
                 end
             applied[1] <= True;
-        end else if (forward_update) begin
+        end else begin
             let op = fromMaybe(?, update_heads[0].wget);
             for (Integer d = 0; d < valueOf(HybridMeshPorts); d = d + 1)
                 if (op.update.incoming == unpack(fromInteger(d)))
@@ -194,7 +198,10 @@ module mkHybridSetupNodeWithPending#(Location initial_location,
                     update: HybridBindingUpdate {incoming: unpack(fromInteger(d)), vc: r.vc,
                         change: tagged Install HybridBinding {owner:hybridTransaction(c.key,c.setup_id),next_vc:c.vc}},
                     continuation: reply });
-            end else outputs[1].enq(reply);
+            end else begin
+                $display("HYBRID_SETUP_COMMIT_WITHOUT_RESERVATION loc=(%0d,%0d) d=%0d setup_id=%0d key=", here.x, here.y, d, c.setup_id, fshow(c.key));
+                outputs[1].enq(reply);
+            end
             inputs[1].deq;
         endrule
 
@@ -299,7 +306,8 @@ module mkHybridSetupNodeWithPending#(Location initial_location,
             else return fromMaybe(?, update_heads[0].wget).update;
         endmethod
         method Action ack;
-            binding_acked.send;
+            if (reverse_update || forward_update)
+                binding_acked.wset(reverse_update);
         endmethod
     endinterface
 endmodule

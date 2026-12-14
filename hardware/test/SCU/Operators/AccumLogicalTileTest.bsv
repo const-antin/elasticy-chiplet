@@ -11,7 +11,7 @@ import GetPut::*;
 import Parameters::*;
 import Configs::*;
 
-`include "src/SCU/Operators/AccumBigTile.bsv"
+`include "src/SCU/Operators/AccumLogicalTile.bsv"
 
 function StopToken state_to_st(Int#(32) i);
     StopToken t;
@@ -43,7 +43,7 @@ function StopToken state_to_output_st(Int#(32) i);
     return t;
 endfunction
 
-module mkAccumBigTileTest(Test);
+module mkAccumLogicalTileTest(Test);
     let accum_rank = 3;
     let alu <- mkALU();
 
@@ -53,7 +53,7 @@ module mkAccumBigTileTest(Test);
     FIFOF#(ChannelMessageBits) output_ext <- mkFIFOF();
     FIFOF#(ChannelMessageBits) output_pmu <- mkFIFOF();
 
-    let accum <- mkAccumBigTile(alu.compute_binary, accum_rank);
+    let accum <- mkAccumLogicalTile(alu.compute_binary, accum_rank);
     FIFO#(ChannelMessageBits) sized_fifo <- mkSizedFIFO(128);
 
     Reg#(Int#(32)) state <- mkReg(0);
@@ -76,7 +76,7 @@ module mkAccumBigTileTest(Test);
     Reg#(Bool) set_state <- mkReg(False);
 
     rule configure if (!configured);
-        Maybe#(ReconfigurableComputeUnitConfig) cfg = tagged Valid tagged Tag_AccumBigTile AccumulateBigTileConfig {
+        Maybe#(ReconfigurableComputeUnitConfig) cfg = tagged Valid tagged Tag_AccumLogicalTile AccumulateLogicalTileConfig {
             rank: accum_rank,
             opc: ADD_BF16,
             input_idx: 0,
@@ -148,7 +148,7 @@ typedef 8  TL2_TILES_PER_ROW;
 typedef 8  TL2_ROWS;
 typedef 4  TL2_GROUPS;
 
-module mkAccumBigTileTinyLinearTwoTest(Test);
+module mkAccumLogicalTileTinyLinearTwoTest(Test);
     let accum_rank = 3;
     let alu <- mkALU();
 
@@ -157,7 +157,7 @@ module mkAccumBigTileTinyLinearTwoTest(Test);
     FIFOF#(ChannelMessageBits) output_ext <- mkFIFOF();
     FIFOF#(ChannelMessageBits) output_pmu <- mkFIFOF();
 
-    let accum <- mkAccumBigTile(alu.compute_binary, accum_rank);
+    let accum <- mkAccumLogicalTile(alu.compute_binary, accum_rank);
     // Stands in for the scratch PMU that holds the running partials.
     FIFO#(ChannelMessageBits) sized_fifo <- mkSizedFIFO(128);
 
@@ -187,7 +187,7 @@ module mkAccumBigTileTinyLinearTwoTest(Test);
     endrule
 
     rule configure if (!configured);
-        Maybe#(ReconfigurableComputeUnitConfig) cfg = tagged Valid tagged Tag_AccumBigTile AccumulateBigTileConfig {
+        Maybe#(ReconfigurableComputeUnitConfig) cfg = tagged Valid tagged Tag_AccumLogicalTile AccumulateLogicalTileConfig {
             rank: accum_rank,
             opc: ADD_BF16,
             input_idx: 0,

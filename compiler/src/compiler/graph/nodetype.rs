@@ -121,7 +121,7 @@ impl NodeVisitor for NodeTypeVisitor {
         Box::new(NodeTypeVisitor::operation_to_node_type(op))
     }
 
-    fn visit_accum_big_tile(&mut self, _node: &nodes::AccumBigTile) -> Box<dyn Any> {
+    fn visit_accum_logical_tile(&mut self, _node: &nodes::AccumLogicalTile) -> Box<dyn Any> {
         Box::new(NodeType::ElementWise)
     }
 
@@ -129,7 +129,7 @@ impl NodeVisitor for NodeTypeVisitor {
         Box::new(NodeType::ElementWise)
     }
 
-    fn visit_big_accum_retile(&mut self, _node: &nodes::BigAccumRetile) -> Box<dyn Any> {
+    fn visit_logical_tile_accum_retile(&mut self, _node: &nodes::LogicalTileAccumRetile) -> Box<dyn Any> {
         Box::new(NodeType::ElementWise)
     }
 

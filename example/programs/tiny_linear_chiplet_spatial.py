@@ -9,7 +9,7 @@ K shards must be multiples of 16; N shards must also be multiples of 16
 for hardware lowering. Each spatial cell has its own chiplet owner.
 Each column computes one full-width logical N shard. This keeps shared
 activation broadcasts independent of column-major output draining; physical
-hardware tiles remain 16x16 after lowering.
+physical tiles remain 16x16 after lowering.
 """
 import os
 

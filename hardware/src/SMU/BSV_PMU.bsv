@@ -3304,7 +3304,7 @@ module mkBSV_PMU#(
     // guarded by !oc_read_active, and phase9_offchip_bram_issue only fires at
     // lat_rem == 1, so after the first response lat_rem parks at 0 with
     // oc_read_active still True and the reader wedges forever (GH issue #2:
-    // the AccumBigTile scratch PMU froze mid-echo the moment its backlog
+    // the AccumLogicalTile scratch PMU froze mid-echo the moment its backlog
     // spilled past the 1024-tile on-chip capacity).
     PulseWire pw_ofc_chain_next_frame <- mkPulseWire;
 
@@ -9898,7 +9898,7 @@ module mkBSV_PMU#(
     // guarded by !oc_read_active, and phase9_offchip_bram_issue only fires at
     // lat_rem == 1, so after the first response lat_rem parks at 0 with
     // oc_read_active still True and the reader wedges forever (GH issue #2:
-    // the AccumBigTile scratch PMU froze mid-echo the moment its backlog
+    // the AccumLogicalTile scratch PMU froze mid-echo the moment its backlog
     // spilled past the 1024-tile on-chip capacity).
     PulseWire pw_ofc_chain_next_frame <- mkPulseWire;
 

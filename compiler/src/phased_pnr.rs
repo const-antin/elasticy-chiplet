@@ -1020,7 +1020,7 @@ fn reuse_boundary_pmu_slots(
 /// fabric (no interconnect change needed).
 ///
 /// `rank: 1` = one LOGICAL tile, which after downtiling is exactly the
-/// `hidden_dim/16` physical sub-tiles the reconvergence needs. Bounded by
+/// `hidden_dim/16` physical tiles the reconvergence needs. Bounded by
 /// `hidden_dim`, independent of sequence length and batch.
 pub fn buffer_reconvergent_fast_paths(nodes: &mut Vec<Box<dyn Node>>) -> usize {
     use crate::compiler::graph::nodes::Bufferize;
@@ -2284,7 +2284,7 @@ pub fn place_packed_phases(
     out_dir: &str,
 ) {
     assert!(!phases.is_empty(), "place_packed_phases called with empty phases");
-    let hardware_tile_size = 16;
+    let physical_tile_size = 16;
     let output_name = format!("{out_dir}/graph");
     std::fs::create_dir_all(out_dir).expect("failed to create output directory");
 
@@ -2589,7 +2589,7 @@ pub fn place_packed_phases(
     for (gid, (_, ids, _)) in safe_packed.iter().enumerate() {
         for &nid in ids { all_nodes[nid].get_meta_mut().context = Some(group_phase[gid]); }
     }
-    run_bluespec_codegen(&output_name, hardware_tile_size, &all_nodes,
+    run_bluespec_codegen(&output_name, physical_tile_size, &all_nodes,
         &safe_packed, Some(&placed_positions));
     println!("Codegen: PackedConfigs.bsv written to {out_dir}/");
 }
@@ -2597,7 +2597,7 @@ pub fn place_packed_phases(
 
 fn run_bluespec_codegen(
     file_name: &str,
-    hardware_tile_size: usize,
+    physical_tile_size: usize,
     nodes: &NodeVec,
     packed_groups: &PackedGroups,
     placement: Option<&std::collections::HashMap<usize, (usize, usize)>>,
@@ -2608,7 +2608,7 @@ fn run_bluespec_codegen(
     // Templates (Reconfigurable_*.bsv) are hand-maintained; only PackedConfigs.bsv
     // is generated here.
     let mut packed_pass = ConvertPackedToDynamicBluespecPass::new(
-        hardware_tile_size,
+        physical_tile_size,
         file_name.replace(".pb", "").to_string() + "/",
     );
     packed_pass.convert_to_bluespec(nodes, packed_groups, placement);
