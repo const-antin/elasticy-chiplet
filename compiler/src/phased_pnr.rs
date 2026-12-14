@@ -942,7 +942,18 @@ fn reuse_boundary_pmu_slots(
         for host in hosts {
             let mut candidate = packed.safe_packed[host].1.clone();
             candidate.push(buffer);
-            if !checker.fits(&candidate, &packed.safe_packed[host].2, 4) || !convex(&candidate) { continue; }
+            if !checker.fits(&candidate, &packed.safe_packed[host].2, 4)
+                || !convex(&candidate)
+                || !crate::compiler::passes::rewrites::io_prefetch::is_forward_pipeline_order(
+                    &packed.all_nodes,
+                    &candidate,
+                    &packed.safe_packed[host].0,
+                    &packed.safe_packed[host].2,
+                    &consumers,
+                )
+            {
+                continue;
+            }
             let end = spans[host].1.max(spans[source].1);
             let fits = (spans[host].1 + 1..=end).all(|p| {
                 let removal = usize::from(p >= spans[source].0 && p <= spans[source].1

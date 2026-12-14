@@ -862,7 +862,7 @@ typedef struct {
     Maybe#(StopToken) write_advance_rank;
     // 0 = no explicit quota (only avoid off-chip spill; neighbor spill ok); >0 = exact N tiles.
     UInt#(16) prefetch_quota;
-    // Invalid = OOO prefetch off; Valid 0 = same no-offchip-spill policy; Valid N = exact N tiles.
+    // Invalid = OOO prefetch off; Valid 0 = inherit prefetch_quota policy (uncapped if prefetch_quota == 0); Valid N (N > 0) = exact N-tile OOO cap.
     Maybe#(UInt#(16)) ooo_prefetch_quota;
 } AddressStreamCfg deriving (Bits, FShow, Eq);
 
@@ -1094,7 +1094,7 @@ typedef struct {
     // target as fast as the output accepts, using the unbounded spill hierarchy only
     // as overflow so it never backpressures its producer (credit-less cross-chip use).
     // storage_limit is ignored except the opt-in encoding 0x8000_NNNN:
-    // NNNN (1..512) caps stored tiles, refunding on data drain. This bounded
+    // NNNN (1..FIFO_MAX_ENTRIES, i.e. 1..8192) caps stored tiles, refunding on data drain. This bounded
     // mode backpressures instead of overflowing into the spill hierarchy.
     // Original stop levels are preserved;
     // repeat/parallel/accum transforms are disabled in this mode.

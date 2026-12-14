@@ -73,7 +73,7 @@ interface IOPrefetchIssue;
     method Bool in_order_ready();
     method Maybe#(StreamID) last_ooo_sid();
     method Bool can_rewind();
-    method Action rewind_sid(StreamID sid, UInt#(16) count);
+    method ActionValue#(Maybe#(PrefetchOrder)) rewind_sid(StreamID sid, UInt#(16) count);
     method Bool done();
     method UInt#(32) reserved_slots();
     method Int#(32) request_file_id();
@@ -82,6 +82,7 @@ endinterface
 
 module mkIOPrefetchIssue(IOPrefetchIssue);
     RegFile#(PrefetchOrder,PrefetchDescriptor) descriptors <- mkRegFileFull;
+    Vector#(MAX_STREAM_IDS_PER_TYPE, Reg#(StreamID)) orderSids <- replicateM(mkReg(unpack(0)));
     Reg#(Bit#(MAX_STREAM_IDS_PER_TYPE)) present <- mkReg(0);
     Reg#(Bit#(MAX_STREAM_IDS_PER_TYPE)) pending <- mkReg(0);
     Reg#(Bit#(MAX_STREAM_IDS_PER_TYPE)) selfStartMask <- mkReg(0);
@@ -156,6 +157,12 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
             if(mask[i]==1) n=fromInteger(i);
         return n;
     endfunction
+    function PrefetchOrder latest(Bit#(MAX_STREAM_IDS_PER_TYPE) mask);
+        PrefetchOrder n=0;
+        for(Integer i=0;i<valueOf(MAX_STREAM_IDS_PER_TYPE);i=i+1)
+            if(mask[i]==1) n=fromInteger(i);
+        return n;
+    endfunction
     Bit#(MAX_STREAM_IDS_PER_TYPE) readyMask = pending & (~raggedMask | prepared) & (selfStartMask | walkActiveMask);
     Bool hasReady = readyMask != 0;
     let triggerOrder = earliest(pending);
@@ -178,9 +185,14 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
     match {.st,.lt,.last} = addressStreamStops(ext,index);
     Reg#(UInt#(16)) rewindRem <- mkReg(0);
     Reg#(PrefetchOrder) rewindOrder <- mkReg(0);
-    Reg#(PrefetchOrder) lastOooOrder <- mkReg(0);
-    Reg#(StreamID) lastOooSid <- mkReg(unpack(0));
-    Reg#(Bool) hasLastOooOrder <- mkReg(False);
+    Reg#(Bit#(MAX_STREAM_IDS_PER_TYPE)) oooPrefetchedMask <- mkReg(0);
+    Bit#(MAX_STREAM_IDS_PER_TYPE) activeOooMask = 0;
+    if (pending != 0) begin
+        for (Integer i = 0; i < valueOf(MAX_STREAM_IDS_PER_TYPE); i = i + 1)
+            if (oooPrefetchedMask[i] == 1 && fromInteger(i) > triggerOrder
+                && selfStartMask[i] == 1 && raggedMask[i] == 0)
+                activeOooMask[i] = 1;
+    end
     Bool selfStart = selfStartMask[order] == 1;
     UInt#(32) needed = (selfStart && last) ? 2 : 1; // reserve the End slot as well as its data
     Bool trigPair = case(trigCfg.start) matches tagged IndexedRange .*: True; default: False; endcase;
@@ -188,6 +200,7 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
         && control[0].notEmpty && (!trigPair || control[1].notEmpty);
     Bool ready = running && rewindRem == 0 && hasReady && !empty && available != 0
         && slots + needed <= fromInteger(readWindow)
+        && (storeOrders.notFull || lastStoreOrder == tagged Valid order)
         && !(order != triggerOrder && trigPendingControl);
 
     // A trigger starts a whole address walk for the earliest pending order.
@@ -208,8 +221,8 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
                     transposed:trigCfg.transposed,st:0,lt:0,last:True,emptyEnd:True});
                 if(lastStoreOrder != tagged Valid triggerOrder) begin
                     storeOrders.enq(triggerOrder);
-                    lastStoreOrder <= tagged Valid triggerOrder;
                 end
+                lastStoreOrder <= tagged Invalid;
                 slots_added<=1;
                 Bit#(MAX_STREAM_IDS_PER_TYPE) bits=pending;bits[triggerOrder]=0;pending<=bits;
                 Bit#(MAX_STREAM_IDS_PER_TYPE) fbits=firstMask;fbits[triggerOrder]=1;firstMask<=fbits;
@@ -300,8 +313,8 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
                 transposed:cfg.transposed,st:0,lt:0,last:True,emptyEnd:True});
             if(lastStoreOrder != tagged Valid order) begin
                 storeOrders.enq(order);
-                lastStoreOrder <= tagged Valid order;
             end
+            lastStoreOrder <= tagged Invalid;
             slots_added<=1;
             Bit#(MAX_STREAM_IDS_PER_TYPE) bits=pending;bits[order]=0;pending<=bits;
             Bit#(MAX_STREAM_IDS_PER_TYPE) fbits=firstMask;fbits[order]=1;firstMask<=fbits;
@@ -339,6 +352,14 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
             end
         end
         indexTable.upd(rewindOrder, cur);
+        if (rewindRem == 1 && cur == replicate(0)) begin
+            Bit#(MAX_STREAM_IDS_PER_TYPE) obits = oooPrefetchedMask;
+            obits[rewindOrder] = 0;
+            oooPrefetchedMask <= obits;
+            Bit#(MAX_STREAM_IDS_PER_TYPE) fbits = firstMask;
+            fbits[rewindOrder] = 1;
+            firstMask <= fbits;
+        end
         rewindRem <= rewindRem - 1;
     endrule
 
@@ -357,6 +378,7 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
         if(d.stream.transposed && d.stream.bits_per_beat!=fromInteger(valueOf(SizeOf#(Tile))))
             $fatal(1,"prefetch transpose requires full tile");
         descriptors.upd(d.order,d);
+        orderSids[d.order] <= d.sid;
         indexTable.upd(d.order,replicate(0));
         Bit#(MAX_STREAM_IDS_PER_TYPE) bits=present; bits[d.order]=1;
         Bit#(MAX_STREAM_IDS_PER_TYPE) sbits=selfStartMask; sbits[d.order]=(d.stream.start==tagged Self) ? 1 : 0;
@@ -453,12 +475,12 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
                 transposed:cfg.transposed,st:st,lt:cfg.scalar_metadata ? 0 : lt,last:selfStart && last,emptyEnd:False});
             if(lastStoreOrder != tagged Valid order) begin
                 storeOrders.enq(order);
-                lastStoreOrder <= tagged Valid order;
             end
-            if(order != triggerOrder) begin
-                lastOooOrder <= order;
-                lastOooSid <= descriptor.sid;
-                hasLastOooOrder <= True;
+            lastStoreOrder <= (last && selfStart) ? tagged Invalid : tagged Valid order;
+            if(order != triggerOrder && selfStart && raggedMask[order] == 0) begin
+                Bit#(MAX_STREAM_IDS_PER_TYPE) obits = oooPrefetchedMask;
+                obits[order] = 1;
+                oooPrefetchedMask <= obits;
             end
             slots_added<=needed;
             responsesPending[1]<=responsesPending[1]+1;
@@ -532,12 +554,19 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
     method Bool has_unissued=pending!=0;
     method Bool request_is_ooo=hasReady && order!=triggerOrder;
     method Bool in_order_ready=hasReady && order==triggerOrder;
-    method Maybe#(StreamID) last_ooo_sid=(running && hasLastOooOrder && selfStartMask[lastOooOrder]==1) ? tagged Valid lastOooSid : tagged Invalid;
-    method Bool can_rewind=running && rewindRem==0 && hasLastOooOrder && slots==0 && responsesPending[0]==0 && !storeOrders.notEmpty;
-    method Action rewind_sid(StreamID sid, UInt#(16) count) if (running && rewindRem==0 && hasLastOooOrder && slots==0 && responsesPending[0]==0 && !storeOrders.notEmpty);
-        if (count != 0 && lastOooSid == sid && selfStartMask[lastOooOrder] == 1) begin
-            rewindOrder <= lastOooOrder;
+    method Maybe#(StreamID) last_ooo_sid=(running && activeOooMask!=0) ? tagged Valid orderSids[latest(activeOooMask)] : tagged Invalid;
+    method Bool can_rewind=running && rewindRem==0 && slots==0 && responsesPending[0]==0 && !storeOrders.notEmpty;
+    method ActionValue#(Maybe#(PrefetchOrder)) rewind_sid(StreamID sid, UInt#(16) count) if (running && rewindRem==0 && slots==0 && responsesPending[0]==0 && !storeOrders.notEmpty);
+        Maybe#(PrefetchOrder) matchedOrder = tagged Invalid;
+        for (Integer i = 0; i < valueOf(MAX_STREAM_IDS_PER_TYPE); i = i + 1)
+            if (present[i] == 1 && orderSids[i] == sid)
+                matchedOrder = tagged Valid fromInteger(i);
+        if (count != 0 &&& matchedOrder matches tagged Valid .mo) begin
+            rewindOrder <= mo;
             rewindRem <= count;
+            return tagged Valid mo;
+        end else begin
+            return tagged Invalid;
         end
     endmethod
     method Bool done=running && rewindRem==0 && pending==0 && slots==0 && !storeOrders.notEmpty;

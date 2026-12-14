@@ -521,10 +521,11 @@ module mkSynthBSV_PMU#(
     rule apply_fifo_enable(fifo_enable_pending);
         pmu.fifo_context.enable_reservations;fifo_enable_pending<=False;
     endrule
-    rule apply_fifo_input;
+    (* descending_urgency = "apply_fifo_input, apply_fifo_output" *)
+    rule apply_fifo_input (pmu.fifo_context.can_configure_input(fifo_input_configs.first.sid));
         pmu.fifo_context.configure_input(fifo_input_configs.first);fifo_input_configs.deq;
     endrule
-    rule apply_fifo_output;
+    rule apply_fifo_output (!fifo_input_configs.notEmpty);
         match {.owner,.replay}=fifo_output_configs.first;
         pmu.fifo_context.configure_output(owner,replay);fifo_output_configs.deq;
     endrule
@@ -800,13 +801,16 @@ module mkSynthBSV_PMU#(
             fifo_reservation_enqueued.send;
         endmethod
         method Action configure_input(GlobalPortID owner);fifo_input_configs.enq(owner);endmethod
+        method Bool can_configure_input(StreamID sid)=pmu.fifo_context.can_configure_input(sid);
         method Action configure_output(GlobalPortID owner,Bool replay);fifo_output_configs.enq(tuple2(owner,replay));endmethod
         method Bool input_closed=pmu.fifo_context.input_closed && !fifo_input_configs.notEmpty;
         method Bool output_closed=pmu.fifo_context.output_closed && !fifo_output_configs.notEmpty;
         method Maybe#(StreamID) input_owner=pmu.fifo_context.input_owner;
         method UInt#(32) occupied_and_reserved=pmu.fifo_context.occupied_and_reserved+fifo_pending_count;
+        method UInt#(32) output_released=pmu.fifo_context.output_released;
         method Action set_ooo_tail_drop(Bool en); pmu.fifo_context.set_ooo_tail_drop(en); endmethod
         method Action in_order_demand(Bool needed); pmu.fifo_context.in_order_demand(needed); endmethod
+        method Action set_can_rewind(Bool ok); pmu.fifo_context.set_can_rewind(ok); endmethod
         method Action ooo_victim(Maybe#(StreamID) victim_sid); pmu.fifo_context.ooo_victim(victim_sid); endmethod
         method ActionValue#(Tuple2#(StreamID, UInt#(16))) drop_ooo_tail_page() = pmu.fifo_context.drop_ooo_tail_page();
     endinterface

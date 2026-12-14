@@ -1292,16 +1292,6 @@ module mkMemoryUnitWithPoolPolicy#(
                             && isValid(selected_data) && !pt_bypass_now && !external_on_data
                             && !w_fifo_input[rg_data_in_idx]
                             && (isMyEndToken(data_head) || (isMyTile(data_head) && data_capacity)));
-    Bool fifo_input_ready = False;
-    for(Integer i=0;i<valueOf(NUM_PORTS);i=i+1)
-        if(isFifoInput(i) && pmu.fifo_context.input_owner==tagged Valid fromMaybe(?,fifo_input_owner).sid)
-            fifo_input_ready=True;
-    Reg#(Bool) prefer_fifo_input <- mkReg(True);
-    // Rotate on offers, including rejected offers: a full future FIFO must
-    // not starve the old linked context that can release shared SRAM space.
-    rule rotate_input_priority(linked_input_ready && fifo_input_ready);
-        prefer_fifo_input<=!prefer_fifo_input;
-    endrule
     for(Integer i=0;i<valueOf(NUM_PORTS);i=i+1) begin
         rule present_fifo_input(isFifoInput(i)
             && pmu.fifo_context.input_owner==tagged Valid fromMaybe(?,fifo_input_owner).sid);
@@ -1791,6 +1781,7 @@ module mkMemoryUnitWithPoolPolicy#(
         method Action configure_input(GlobalPortID owner);
             pmu.fifo_context.configure_input(owner);fifo_input_owner<=tagged Valid owner;
         endmethod
+        method Bool can_configure_input(StreamID sid)=pmu.fifo_context.can_configure_input(sid);
         method Action configure_output(GlobalPortID owner, Bool replay) if(!rg_pmu_config_pending);
             pmu.fifo_context.configure_output(owner,replay);
             fifo_replay_input_pending<=replay;
@@ -1807,8 +1798,10 @@ module mkMemoryUnitWithPoolPolicy#(
         method Bool output_closed=pmu.fifo_context.output_closed;
         method Maybe#(StreamID) input_owner=pmu.fifo_context.input_owner;
         method UInt#(32) occupied_and_reserved=pmu.fifo_context.occupied_and_reserved;
+        method UInt#(32) output_released=pmu.fifo_context.output_released;
         method Action set_ooo_tail_drop(Bool en); pmu.fifo_context.set_ooo_tail_drop(en); endmethod
         method Action in_order_demand(Bool needed); pmu.fifo_context.in_order_demand(needed); endmethod
+        method Action set_can_rewind(Bool ok); pmu.fifo_context.set_can_rewind(ok); endmethod
         method Action ooo_victim(Maybe#(StreamID) victim_sid); pmu.fifo_context.ooo_victim(victim_sid); endmethod
         method ActionValue#(Tuple2#(StreamID, UInt#(16))) drop_ooo_tail_page() = pmu.fifo_context.drop_ooo_tail_page();
     endinterface

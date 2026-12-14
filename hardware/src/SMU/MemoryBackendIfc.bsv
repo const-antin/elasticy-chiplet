@@ -10,19 +10,24 @@ import Configs::*;
 // Control only: FIFO contexts use the ordinary data_in/data_out methods.
 // Reserve a physical frame before launching an external read. No payload
 // storage is added by this interface.
+typedef 16 MAX_FIFO_CONTEXTS;
+
 interface PMUFifoContextIfc;
     method Action enable_reservations();
     method Action reservation_demand(Bool needed);
     method UInt#(32) available();
     method Action reserve();
     method Action configure_input(GlobalPortID owner);
+    method Bool can_configure_input(StreamID sid);
     method Action configure_output(GlobalPortID owner, Bool replay);
     method Bool input_closed();
     method Bool output_closed();
     method Maybe#(StreamID) input_owner();
     method UInt#(32) occupied_and_reserved();
+    method UInt#(32) output_released();
     method Action set_ooo_tail_drop(Bool en);
     method Action in_order_demand(Bool needed);
+    method Action set_can_rewind(Bool ok);
     method Action ooo_victim(Maybe#(StreamID) victim_sid);
     method ActionValue#(Tuple2#(StreamID, UInt#(16))) drop_ooo_tail_page();
 endinterface

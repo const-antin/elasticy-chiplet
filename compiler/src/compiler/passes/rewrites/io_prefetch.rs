@@ -6,7 +6,7 @@
 //! Storage is returned by replay retirement, never just by token acceptance.
 use std::collections::{HashMap, HashSet};
 use dam::channel::ChannelID;
-use crate::compiler::graph::{nodes::{self, AddressReader, Bufferize, Node}, tile::SymTileDim};
+use crate::compiler::graph::{nodes::{self, AddressReader, Bufferize, Node}, nodetype::NodeType, tile::SymTileDim};
 use crate::step_perf_parser::{NodeVec, PackedGroups};
 
 /// Matches `prefetchIORead(cfg.io1)` in `Reconfigurable_IO_3META_PMU.bsv`:
@@ -18,6 +18,210 @@ pub fn is_prefetched_io_reader(node: &Box<dyn Node>) -> bool {
         || node.as_any().is::<nodes::RandomAddressReader>()
         || node.as_any().is::<nodes::SelectGen>()
         || node.as_any().is::<nodes::IndexedRangeReader>()
+}
+
+/// Returns `true` iff `pmu_node` is a PMU (`Bufferize` or `Shuffle`) whose
+/// *data* input directly consumes `channel`, matching hardware
+/// `pmu_consumes_io` (`data_input_idx == ring_out`) in
+/// `Reconfigurable_IO_3META_PMU.bsv`. Control/index inputs
+/// (`Bufferize.token_requests`, `Shuffle.index`) do not qualify.
+pub fn pmu_consumes_data_channel(pmu_node: &Box<dyn Node>, channel: ChannelID) -> bool {
+    if let Some(b) = pmu_node.as_any().downcast_ref::<Bufferize>() {
+        b.data_inputs.contains(&channel)
+    } else if let Some(s) = pmu_node.as_any().downcast_ref::<nodes::Shuffle>() {
+        s.input == channel
+    } else {
+        false
+    }
+}
+
+/// Checks that every non-folded internal edge in `ids` moves forward through
+/// the physical pipeline stages of `(tpl_name, tpl_types)`, mirroring the
+/// forward-pipeline constraint in `annealer::valid_layouts`.
+pub(crate) fn is_forward_pipeline_order(
+    nodes: &[Box<dyn Node>],
+    ids: &[usize],
+    tpl_name: &str,
+    tpl_types: &[NodeType],
+    consumers: &HashMap<ChannelID, usize>,
+) -> bool {
+    if tpl_name == "COMM" || tpl_name == "PMU_SCAN" {
+        return true;
+    }
+    let ordered = crate::compiler::passes::port_assignment::canonical_stage_order(nodes, ids, tpl_types);
+    let tokens = crate::compiler::passes::config_gen::config::internal_pmu_token_channels(nodes, &ordered);
+    ordered.iter().enumerate().all(|(stage, &n)| {
+        nodes[n].get_outputs().iter().all(|ch| {
+            tokens.contains(ch)
+                || consumers
+                    .get(ch)
+                    .and_then(|c| ordered.iter().position(|x| x == c))
+                    .is_none_or(|consumer| consumer >= stage)
+        })
+    })
+}
+
+/// Rehome any unrelated network-fed PMU nodes (along with any same-group
+/// `RepeatStatic` closing a `Bufferize` token loop) out of `groups[gid]` so
+/// `pmu1` is free for `io1`'s prefetch buffer.
+///
+/// Returns `None` if `groups[gid]` already contains a PMU directly fed by
+/// `reader_output` (e.g. a model `Bufferize`/`Shuffle` or an already-inserted
+/// prefetch buffer), signaling the caller to leave `groups[gid]` untouched.
+fn rehome_unrelated_pmus(
+    nodes: &NodeVec,
+    groups: &mut PackedGroups,
+    gid: usize,
+    reader_output: ChannelID,
+    owner: Option<nodes::ChipletPlacement>,
+    context: Option<usize>,
+) -> Option<Vec<serde_json::Value>> {
+    use crate::compiler::passes::{
+        packing::{hardware_groups, node_to_nodetype},
+        port_assignment::group_fits_ports,
+    };
+
+    let pmu_nodes: Vec<usize> = groups[gid]
+        .1
+        .iter()
+        .copied()
+        .filter(|&i| node_to_nodetype(&nodes[i]) == NodeType::PMU)
+        .collect();
+
+    if pmu_nodes
+        .iter()
+        .any(|&p| pmu_consumes_data_channel(&nodes[p], reader_output))
+    {
+        return None;
+    }
+
+    let mut relocations = Vec::new();
+    if pmu_nodes.is_empty() {
+        return Some(relocations);
+    }
+
+    let feedback: HashSet<_> = nodes
+        .iter()
+        .filter_map(|n| n.as_any().downcast_ref::<nodes::Select>().map(|s| s.feedback_input))
+        .collect();
+    let consumers: HashMap<_, _> = nodes
+        .iter()
+        .enumerate()
+        .flat_map(|(i, n)| n.get_inputs().into_iter().map(move |ch| (ch, i)))
+        .collect();
+    let forward: Vec<Vec<usize>> = nodes
+        .iter()
+        .map(|n| {
+            n.get_outputs()
+                .into_iter()
+                .filter(|ch| !feedback.contains(ch))
+                .filter_map(|ch| consumers.get(&ch).copied())
+                .collect()
+        })
+        .collect();
+    let convex = |ids: &[usize]| {
+        for &start in ids {
+            let mut seen = HashSet::new();
+            let mut stack: Vec<_> = forward[start]
+                .iter()
+                .copied()
+                .filter(|n| !ids.contains(n))
+                .collect();
+            while let Some(n) = stack.pop() {
+                if ids.contains(&n) {
+                    if n != start {
+                        return false;
+                    }
+                    continue;
+                }
+                if seen.insert(n) {
+                    stack.extend(forward[n].iter().copied());
+                }
+            }
+        }
+        true
+    };
+
+    for buffer in pmu_nodes {
+        if !groups[gid].1.contains(&buffer) {
+            continue;
+        }
+        // Keep any same-group RepeatStatic that closes this Bufferize's token
+        // loop attached to it so relocating does not split a folded loop and
+        // externalize two token ports.
+        let mut moving = vec![buffer];
+        if let Some(b) = nodes[buffer].as_any().downcast_ref::<Bufferize>() {
+            if b.token_outputs.len() == 1 && b.token_requests.len() == 1 {
+                let t_out = b.token_outputs[0];
+                let t_in = b.token_requests[0];
+                if let Some(&rs_idx) = groups[gid].1.iter().find(|&&i| {
+                    nodes[i]
+                        .as_any()
+                        .downcast_ref::<nodes::RepeatStatic>()
+                        .is_some_and(|rs| rs.input == t_out && rs.output == t_in)
+                }) {
+                    moving.push(rs_idx);
+                }
+            }
+        }
+        let mut needed: HashMap<NodeType, usize> = HashMap::new();
+        for &m in &moving {
+            *needed.entry(node_to_nodetype(&nodes[m])).or_default() += 1;
+        }
+
+        let moving_pg = moving
+            .iter()
+            .find_map(|&m| nodes[m].get_meta().placement_group);
+        let mut candidates: Vec<_> = (0..groups.len())
+            .filter(|&g| {
+                g != gid
+                    && !(groups[g].2.contains(&NodeType::IO)
+                        && groups[g].1.iter().any(|&i| is_prefetched_io_reader(&nodes[i])))
+                    && groups[g].1.iter().all(|&i| {
+                        let meta = nodes[i].get_meta();
+                        meta.context == context
+                            && meta.chiplet_placement == owner
+                            && meta.placement_group == moving_pg
+                    })
+                    && needed.iter().all(|(nt, &need)| {
+                        let cap = groups[g].2.iter().filter(|&&t| t == *nt).count();
+                        let used = groups[g]
+                            .1
+                            .iter()
+                            .filter(|&&i| node_to_nodetype(&nodes[i]) == *nt)
+                            .count();
+                        cap >= used + need
+                    })
+            })
+            .collect();
+        candidates.sort_by_key(|&g| (groups[g].1.len(), g));
+        let host = candidates.into_iter().find(|&g| {
+            let mut ids = groups[g].1.clone();
+            ids.extend(moving.iter().copied());
+            convex(&ids)
+                && is_forward_pipeline_order(nodes, &ids, &groups[g].0, &groups[g].2, &consumers)
+                && group_fits_ports(nodes, &ids, &groups[g].2, 4)
+        });
+        groups[gid].1.retain(|i| !moving.contains(i));
+        let dst_gid = if let Some(h) = host {
+            groups[h].1.extend(moving.iter().copied());
+            h
+        } else {
+            let pmu_tpl = hardware_groups()
+                .into_iter()
+                .find(|t| t.name == "PMU_SCAN")
+                .expect("PMU_SCAN template must exist");
+            let new_gid = groups.len();
+            groups.push((pmu_tpl.name, moving.clone(), pmu_tpl.types));
+            new_gid
+        };
+        for &m in &moving {
+            relocations.push(serde_json::json!({
+                "node": nodes[m].get_id(), "from": gid, "to": dst_gid
+            }));
+        }
+    }
+    Some(relocations)
 }
 
 /// Make `pmu1` occupancy explicit in the IR and ISA for every prefetched IO
@@ -32,14 +236,8 @@ pub fn is_prefetched_io_reader(node: &Box<dyn Node>) -> bool {
 ///   so hardware streams directly out of `fifo_context` at 1.0 tile/cc with zero
 ///   double-buffering, while `pmu1` is explicitly reserved in both IR and ISA.
 pub fn reserve_prefetch_pmu_slots(nodes: &mut NodeVec, groups: &mut PackedGroups) -> Vec<serde_json::Value> {
-    use crate::compiler::graph::nodetype::NodeType;
-    use crate::compiler::passes::{
-        packing::{hardware_groups, node_to_nodetype},
-        port_assignment::group_fits_ports,
-    };
+    use crate::compiler::passes::port_assignment::group_fits_ports;
 
-    let feedback: HashSet<_> = nodes.iter().filter_map(|n|
-        n.as_any().downcast_ref::<nodes::Select>().map(|s| s.feedback_input)).collect();
     let mut report = Vec::new();
 
     for gid in 0..groups.len() {
@@ -60,83 +258,12 @@ pub fn reserve_prefetch_pmu_slots(nodes: &mut NodeVec, groups: &mut PackedGroups
             continue;
         }
         let reader_output = outputs[0];
+        let owner = nodes[ri].get_meta().chiplet_placement;
+        let context = nodes[ri].get_meta().context;
 
-        let pmu_nodes: Vec<usize> = groups[gid].1.iter().copied()
-            .filter(|&i| node_to_nodetype(&nodes[i]) == NodeType::PMU)
-            .collect();
-
-        // Already explicitly occupied by a PMU directly fed by io1 (e.g. model
-        // Bufferize/Shuffle or HWSIM_IO_PREFETCH_TILES buffer).
-        if pmu_nodes.iter().any(|&p| nodes[p].get_inputs().contains(&reader_output)) {
+        let Some(relocations) = rehome_unrelated_pmus(nodes, groups, gid, reader_output, owner, context) else {
             continue;
-        }
-
-        // Rehome any unrelated network-fed PMU opportunistically packed into
-        // this IO_3META_PMU group.
-        let mut relocations = Vec::new();
-        if !pmu_nodes.is_empty() {
-            let consumers: HashMap<_, _> = nodes.iter().enumerate()
-                .flat_map(|(i, n)| n.get_inputs().into_iter().map(move |ch| (ch, i)))
-                .collect();
-            let forward: Vec<Vec<usize>> = nodes.iter().map(|n| {
-                n.get_outputs().into_iter()
-                    .filter(|ch| !feedback.contains(ch))
-                    .filter_map(|ch| consumers.get(&ch).copied())
-                    .collect()
-            }).collect();
-            let convex = |ids: &[usize]| {
-                for &start in ids {
-                    let mut seen = HashSet::new();
-                    let mut stack: Vec<_> = forward[start].iter().copied()
-                        .filter(|n| !ids.contains(n)).collect();
-                    while let Some(n) = stack.pop() {
-                        if ids.contains(&n) {
-                            if n != start { return false; }
-                            continue;
-                        }
-                        if seen.insert(n) {
-                            stack.extend(forward[n].iter().copied());
-                        }
-                    }
-                }
-                true
-            };
-            let owner = nodes[ri].get_meta().chiplet_placement;
-            let context = nodes[ri].get_meta().context;
-            for buffer in pmu_nodes {
-                let mut candidates: Vec<_> = (0..groups.len()).filter(|&g| {
-                    g != gid
-                        && !(groups[g].2.contains(&NodeType::IO)
-                            && groups[g].1.iter().any(|&i| is_prefetched_io_reader(&nodes[i])))
-                        && groups[g].1.iter().all(|&i|
-                            nodes[i].get_meta().context == context
-                            && nodes[i].get_meta().chiplet_placement == owner)
-                        && groups[g].2.iter().filter(|&&t| t == NodeType::PMU).count()
-                            > groups[g].1.iter().filter(|&&i| node_to_nodetype(&nodes[i]) == NodeType::PMU).count()
-                }).collect();
-                candidates.sort_by_key(|&g| (groups[g].1.len(), g));
-                let host = candidates.into_iter().find(|&g| {
-                    let mut ids = groups[g].1.clone();
-                    ids.push(buffer);
-                    convex(&ids) && group_fits_ports(nodes, &ids, &groups[g].2, 4)
-                });
-                groups[gid].1.retain(|&i| i != buffer);
-                let dst_gid = if let Some(h) = host {
-                    groups[h].1.push(buffer);
-                    h
-                } else {
-                    let pmu_tpl = hardware_groups().into_iter()
-                        .find(|t| t.name == "PMU_SCAN")
-                        .expect("PMU_SCAN template must exist");
-                    let new_gid = groups.len();
-                    groups.push((pmu_tpl.name, vec![buffer], pmu_tpl.types));
-                    new_gid
-                };
-                relocations.push(serde_json::json!({
-                    "node": nodes[buffer].get_id(), "from": gid, "to": dst_gid
-                }));
-            }
-        }
+        };
 
         let data = ChannelID::new();
         let token = ChannelID::new();
@@ -147,8 +274,11 @@ pub fn reserve_prefetch_pmu_slots(nodes: &mut NodeVec, groups: &mut PackedGroups
         );
         buffer.meta = nodes[ri].get_meta().clone();
         buffer.passthrough = true;
-        // storage_limit = 0 (no legacy 0x8000_xxxx cap): hardware uses
-        // AddressStreamCfg.{prefetch_quota, ooo_prefetch_quota} directly.
+        // Sentinel `Some(0)` marks an explicit prefetch-slot reservation:
+        // `config.rs` lowers it to `STOP_TOKEN_MAX_STORAGE_LIMIT` (bit 31 = 0,
+        // no legacy 0x8000_xxxx cap) and exempts it from
+        // `HWSIM_PASSTHROUGH_PHASE_TILES`, so hardware uses
+        // `AddressStreamCfg.{prefetch_quota, ooo_prefetch_quota}` directly.
         buffer.storage_limit = Some(0);
         buffer.size_hint = Some(1);
         assert!(nodes[ri].rewrite_target(reader_output, vec![data]));
@@ -165,6 +295,97 @@ pub fn reserve_prefetch_pmu_slots(nodes: &mut NodeVec, groups: &mut PackedGroups
             "buffer_id": nodes[bi].get_id(),
             "passthrough": true,
             "explicit_prefetch_slot": true,
+            "relocations": relocations,
+        }));
+    }
+    report
+}
+
+/// Insert bounded passthrough prefetch buffers (`passthrough = true`,
+/// `storage_limit = Some(0x8000_0000 | tile_budget)`) for every prefetched IO
+/// reader in an `IO_3META_PMU` group whose `pmu1` slot is not already fed by
+/// `io1`. Unrelated PMUs are rehomed via `rehome_unrelated_pmus`.
+pub fn insert_bounded_fifos(
+    nodes: &mut NodeVec,
+    groups: &mut PackedGroups,
+    tile_budget: usize,
+) -> Vec<serde_json::Value> {
+    use crate::compiler::passes::port_assignment::group_fits_ports;
+
+    let capacity = crate::compiler::elasticy::params::MAX_ENTRIES;
+    assert!(
+        (1..=capacity).contains(&tile_budget),
+        "IO prefetch budget exceeds physical PMU capacity"
+    );
+    let mut report = Vec::new();
+    for gid in 0..groups.len() {
+        let has_io_slot = groups[gid].2.contains(&NodeType::IO);
+        let has_pmu_slot = groups[gid].2.contains(&NodeType::PMU);
+        if !(has_io_slot && has_pmu_slot) {
+            continue;
+        }
+        let readers: Vec<usize> = groups[gid]
+            .1
+            .iter()
+            .copied()
+            .filter(|&i| is_prefetched_io_reader(&nodes[i]))
+            .collect();
+        if readers.len() != 1 {
+            continue;
+        }
+        let ri = readers[0];
+        let outputs = nodes[ri].get_outputs();
+        if outputs.len() != 1 {
+            continue;
+        }
+        let reader_output = outputs[0];
+        let owner = nodes[ri].get_meta().chiplet_placement;
+        let context = nodes[ri].get_meta().context;
+
+        let Some(relocations) = rehome_unrelated_pmus(nodes, groups, gid, reader_output, owner, context) else {
+            continue;
+        };
+
+        let data = ChannelID::new();
+        let token = ChannelID::new();
+        let encoded = 0x8000_0000u32 | tile_budget as u32;
+        let mut buffer = Bufferize::new_inlined_streamify_with_tile_size(
+            vec![data],
+            vec![token],
+            vec![token],
+            vec![reader_output],
+            1,
+            vec![],
+            false,
+            None,
+            nodes::next_id(),
+            [SymTileDim::Static(16), SymTileDim::Static(16)],
+        );
+        buffer.meta = nodes[ri].get_meta().clone();
+        buffer.passthrough = true;
+        buffer.storage_limit = Some(encoded);
+        buffer.size_hint = Some(1);
+        assert!(nodes[ri].rewrite_target(reader_output, vec![data]));
+        let bi = nodes.len();
+        nodes.push(Box::new(buffer));
+        groups[gid].1.push(bi);
+        assert!(
+            group_fits_ports(nodes, &groups[gid].1, &groups[gid].2, 4),
+            "bounded IO prefetch passthrough exceeded physical ports in group {gid}"
+        );
+        report.push(serde_json::json!({
+            "group": gid,
+            "reader_id": nodes[ri].get_id(),
+            "buffer_id": nodes[bi].get_id(),
+            "context": context,
+            "tile_budget": tile_budget,
+            "chunk_tiles": 1,
+            "storage_limit": tile_budget,
+            "prefetch_tiles": tile_budget,
+            "backend": "regular PMU",
+            "internal_identity_replay": false,
+            "bounded_fifo": true,
+            "encoded_storage_limit": encoded,
             "relocations": relocations,
         }));
     }
@@ -199,9 +420,9 @@ pub fn insert_with_fifo_modes(nodes: &mut NodeVec, groups: &mut PackedGroups,
     assert!((1..=capacity).contains(&tile_budget), "IO prefetch budget exceeds physical PMU capacity");
     assert!(context_budgets.values().all(|v| (1..=capacity).contains(v)), "context IO prefetch budget exceeds physical PMU capacity");
     let mut report = Vec::new();
-    for (gid, group) in groups.iter_mut().enumerate() {
-        if group.0 != "IO_3META_PMU" || group.1.iter().any(|&i| nodes[i].as_any().is::<Bufferize>()) { continue; }
-        let readers: Vec<_> = group.1.iter().copied().filter(|&i|
+    for gid in 0..groups.len() {
+        if groups[gid].0 != "IO_3META_PMU" { continue; }
+        let readers: Vec<_> = groups[gid].1.iter().copied().filter(|&i|
             nodes[i].as_any().is::<AddressReader>() ||
             nodes[i].as_any().downcast_ref::<nodes::AddressReaderRef>()
                 .is_some_and(|r| r.bsv_random_base_byte.is_some())).collect();
@@ -245,6 +466,11 @@ pub fn insert_with_fifo_modes(nodes: &mut NodeVec, groups: &mut PackedGroups,
             *last
         };
         if chunk_tiles == 0 || chunk_tiles > tile_budget { continue; }
+        // Check for any existing PMU (Bufferize, Shuffle, etc.): skip if already
+        // fed by io1, or rehome any unrelated PMU using the shared rehoming pass.
+        if rehome_unrelated_pmus(nodes, groups, gid, output, meta.chiplet_placement, meta.context).is_none() {
+            continue;
+        }
         // Explicit phase budgets specify SRAM capacity in physical tiles,
         // not descriptor FIFO depth. The compact reference queue retains its
         // own backpressure; enlarging storage does not enlarge that queue or
@@ -275,8 +501,8 @@ pub fn insert_with_fifo_modes(nodes: &mut NodeVec, groups: &mut PackedGroups,
         assert!(nodes[producer].rewrite_target(output, vec![data]));
         let index = nodes.len();
         nodes.push(Box::new(buffer));
-        group.1.push(index);
-        assert!(crate::compiler::passes::port_assignment::group_fits_ports(nodes, &group.1, &group.2, 4),
+        groups[gid].1.push(index);
+        assert!(crate::compiler::passes::port_assignment::group_fits_ports(nodes, &groups[gid].1, &groups[gid].2, 4),
             "IO prefetch changed physical port requirements for group {gid}");
         report.push(serde_json::json!({"group":gid,"reader_id":reader_id,"file_path_id":file_id,
             "buffer_id":nodes[index].get_id(),"context":nodes[index].get_meta().context,
@@ -292,41 +518,28 @@ pub fn insert_with_fifo_modes(nodes: &mut NodeVec, groups: &mut PackedGroups,
 /// disable buffering. Never infer FIFO capacity from a logical tensor shape.
 pub fn insert_required_fifos(nodes: &mut NodeVec, groups: &mut PackedGroups,
     required: &HashSet<usize>, budget: usize) -> Vec<serde_json::Value> {
-    use crate::compiler::{graph::nodetype::NodeType, passes::{packing::node_to_nodetype,
-        port_assignment::group_fits_ports}};
+    use crate::compiler::passes::port_assignment::group_fits_ports;
     assert!((1..=crate::compiler::elasticy::params::MAX_ENTRIES).contains(&budget),
         "required FIFO budget exceeds physical PMU capacity");
-    // Moving an unrelated PMU must not fold an external dependency path
-    // back into its new PSG. Ignore existing recurrence feedback edges.
-    let feedback: HashSet<_> = nodes.iter().filter_map(|n|
-        n.as_any().downcast_ref::<nodes::Select>().map(|s|s.feedback_input)).collect();
-    let consumers: std::collections::HashMap<_,_> = nodes.iter().enumerate()
-        .flat_map(|(i,n)|n.get_inputs().into_iter().map(move |ch|(ch,i))).collect();
-    let forward: Vec<Vec<usize>> = nodes.iter().map(|n|n.get_outputs().into_iter()
-        .filter(|ch|!feedback.contains(ch)).filter_map(|ch|consumers.get(&ch).copied()).collect()).collect();
-    let convex = |ids:&[usize]| {
-        for &start in ids {
-            let mut seen=HashSet::new();
-            let mut stack:Vec<_>=forward[start].iter().copied().filter(|n|!ids.contains(n)).collect();
-            while let Some(n)=stack.pop() {
-                if ids.contains(&n) {if n!=start {return false;} continue;}
-                if seen.insert(n) {stack.extend(forward[n].iter().copied());}
-            }
-        }
-        true
-    };
     let mut found = HashSet::new();
     let mut report = Vec::new();
     for gid in 0..groups.len() {
-        let reader_info = |i:usize| {
-            if let Some(r)=nodes[i].as_any().downcast_ref::<AddressReader>() {
-                Some((r.file_path_id,r.id,r.output))
-            } else if let Some(r)=nodes[i].as_any().downcast_ref::<nodes::RandomAddressReader>() {
-                Some((r.file_path_id,r.id,r.output))
+        let reader_info = |i: usize| {
+            if !is_prefetched_io_reader(&nodes[i]) {
+                return None;
+            }
+            if let Some(r) = nodes[i].as_any().downcast_ref::<AddressReader>() {
+                Some((r.file_path_id, r.id, r.output))
+            } else if let Some(r) = nodes[i].as_any().downcast_ref::<nodes::AddressReaderRef>() {
+                Some((r.file_path_id, r.id, r.output))
+            } else if let Some(r) = nodes[i].as_any().downcast_ref::<nodes::RandomAddressReader>() {
+                Some((r.file_path_id, r.id, r.output))
+            } else if let Some(r) = nodes[i].as_any().downcast_ref::<nodes::SelectGen>() {
+                Some((r.file_path_id, r.id, r.output))
+            } else if let Some(r) = nodes[i].as_any().downcast_ref::<nodes::IndexedRangeReader>() {
+                Some((r.file_path_id, r.id, r.output))
             } else {
-                nodes[i].as_any().downcast_ref::<nodes::AddressReaderRef>()
-                    .filter(|r|r.bsv_random_base_byte.is_some())
-                    .map(|r|(r.file_path_id,r.id,r.output))
+                None
             }
         };
         let readers: Vec<_> = groups[gid].1.iter().copied().filter_map(|i|
@@ -340,26 +553,11 @@ pub fn insert_required_fifos(nodes: &mut NodeVec, groups: &mut PackedGroups,
             // The physical PMU precedes every metadata stage, including
             // single-input Promote/Retile stages. Do not walk past them.
             let producer=ri; let output=reader_output;
-            // An unrelated PMU may have been opportunistically packed here.
-            // Rehome it into a compatible spare slot on the SAME owner/phase.
-            let occupied:Vec<_>=groups[gid].1.iter().copied()
-                .filter(|&i|node_to_nodetype(&nodes[i])==NodeType::PMU).collect();
-            let mut relocations=Vec::new();
-            for buffer in occupied {
-                let mut candidates:Vec<_>=(0..groups.len()).filter(|&g|g!=gid
-                    && groups[g].0!="IO_3META_PMU"
-                    && groups[g].1.iter().all(|&i|nodes[i].get_meta().context==context
-                        && nodes[i].get_meta().chiplet_placement==owner)
-                    && groups[g].2.iter().filter(|&&t|t==NodeType::PMU).count()
-                        > groups[g].1.iter().filter(|&&i|node_to_nodetype(&nodes[i])==NodeType::PMU).count()).collect();
-                candidates.sort_by_key(|&g|(groups[g].1.len(),g));
-                let host=candidates.into_iter().find(|&g|{
-                    let mut ids=groups[g].1.clone();ids.push(buffer);
-                    convex(&ids) && group_fits_ports(nodes,&ids,&groups[g].2,4)
-                }).unwrap_or_else(||panic!("required reader {fid}: cannot rehome unrelated PMU node {}",nodes[buffer].get_id()));
-                groups[gid].1.retain(|&i|i!=buffer);groups[host].1.push(buffer);
-                relocations.push(serde_json::json!({"node":nodes[buffer].get_id(),"from":gid,"to":host}));
-            }
+            // Skip if pmu1 is already occupied by an io1-fed PMU; otherwise
+            // rehome any unrelated PMU (falling back to a standalone PMU_SCAN).
+            let Some(relocations) = rehome_unrelated_pmus(nodes, groups, gid, output, owner, context) else {
+                continue;
+            };
             let data=ChannelID::new();let token=ChannelID::new();
             let mut buffer=Bufferize::new_inlined_streamify_with_tile_size(
                 vec![data],vec![token],vec![token],vec![output],1,vec![],false,None,

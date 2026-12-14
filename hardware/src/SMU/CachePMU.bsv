@@ -1754,13 +1754,16 @@ module mkCachePMU#(
             method UInt#(32) available=0;
             method Action reserve() if(False);noAction;endmethod
             method Action configure_input(GlobalPortID owner) if(False);noAction;endmethod
+            method Bool can_configure_input(StreamID sid)=False;
             method Action configure_output(GlobalPortID owner, Bool replay) if(False);noAction;endmethod
             method Bool input_closed=True;
             method Bool output_closed=True;
             method Maybe#(StreamID) input_owner=tagged Invalid;
             method UInt#(32) occupied_and_reserved=0;
+            method UInt#(32) output_released=0;
             method Action set_ooo_tail_drop(Bool en); noAction; endmethod
             method Action in_order_demand(Bool needed); noAction; endmethod
+            method Action set_can_rewind(Bool ok); noAction; endmethod
             method Action ooo_victim(Maybe#(StreamID) victim_sid); noAction; endmethod
             method ActionValue#(Tuple2#(StreamID, UInt#(16))) drop_ooo_tail_page() if (False); return ?; endmethod
         endinterface
