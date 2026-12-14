@@ -25,17 +25,19 @@ module mkPMURetileTransposeTest(Empty);
     Reg#(UInt#(32)) long_gaps_gt1 <- mkReg(0);
     Reg#(UInt#(32)) unblock_cycles <- mkReg(0);
     Reg#(UInt#(32)) unblock_gaps_gt1 <- mkReg(0);
+    Reg#(UInt#(3)) test_phase <- mkReg(0);
+    Reg#(Bool) phase_active <- mkReg(False);
 
     GlobalPortID gid = GlobalPortID { sid: StreamID { id: 1, compute_type: ComputeType_PMU }, pid: 0 };
 
     rule tick;
         cycle <= cycle + 1;
-        if (cycle == 10000) $fatal(1, "PMURetileTransposeTest timeout");
+        if (cycle == 25000) $fatal(1, "PMURetileTransposeTest timeout");
     endrule
 
     rule credits;
-        dut.offchip_read_credit_grant(False);
-        dut.offchip_write_credit_grant(False);
+        dut.offchip_read_credit_grant(test_phase == 7);
+        dut.offchip_write_credit_grant(test_phase == 7);
     endrule
 
     function Tile makeFullTile(UInt#(32) t);
@@ -148,9 +150,6 @@ module mkPMURetileTransposeTest(Empty);
     function SynthPMUConfig mkRtCfg(RetileOpMode mode, UInt#(5) g_in, UInt#(5) g_out, StopToken rank, UInt#(5) blk);
         return mkRtCfgRep(mode, g_in, g_out, rank, blk, 1);
     endfunction
-
-    Reg#(UInt#(3)) test_phase <- mkReg(0);
-    Reg#(Bool) phase_active <- mkReg(False);
 
     // Drive inputs & check outputs per phase
     rule feed_reblock (phase_active && test_phase == 0 && in_idx <= 32);
@@ -406,6 +405,39 @@ module mkPMURetileTransposeTest(Empty);
         endcase
     endrule
 
+    // Phase 7: Elastic off-chip spillover backpressure (1280 tiles = 160 pages = 128 on-chip + 32 off-chip oc_bram pages)
+    // Read-side stays completely stalled until all 1280 tiles + EndToken are accepted.
+    rule feed_bp_oc (phase_active && test_phase == 7 && in_idx <= 1280);
+        if (in_idx < 1280) begin
+            StopToken st = ((in_idx % 16) == 15) ? 1 : 0;
+            dut.data_in.datain(pack(ChannelMessage {
+                id: gid, body: tagged Tag_Data tuple3(tagged Tag_Tile makeFullTile(in_idx), st, 0)
+            }));
+        end else begin
+            dut.data_in.datain(pack(ChannelMessage { id: gid, body: tagged Tag_EndToken }));
+        end
+    endrule
+    rule acc_bp_oc (phase_active && test_phase == 7 && in_idx <= 1280 && dut.data_in.accept);
+        in_idx <= in_idx + 1;
+    endrule
+    rule drain_bp_oc (phase_active && test_phase == 7 && in_idx > 1280 && !end_seen &&& dut.data_out.dataout matches tagged Valid .raw);
+        ChannelMessage cm = unpack(raw);
+        dut.data_out.ack;
+        case (cm.body) matches
+            tagged Tag_Data {.d, .st, .lt}: begin
+                Tile exp = expectedReblockTile(out_idx);
+                StopToken exp_st = ((out_idx % 16) == 15) ? 1 : 0;
+                if (d != tagged Tag_Tile exp || st != exp_st)
+                    $fatal(1, "BP_OC mismatch at %0d st=%0d", out_idx, st);
+                out_idx <= out_idx + 1;
+            end
+            tagged Tag_EndToken: begin
+                if (out_idx != 1280) $fatal(1, "BP_OC early End at %0d", out_idx);
+                end_seen <= True;
+            end
+        endcase
+    endrule
+
     mkAutoFSM(seq
         // Phase 0: Retile_Reblock (32 tiles, II=1 Tile/cycle)
         dut.configure(mkRtCfg(Retile_Reblock, 16, 16, 1, 16));
@@ -456,8 +488,15 @@ module mkPMURetileTransposeTest(Empty);
         await(end_seen);
         action phase_active <= False; endaction
 
+        // Phase 7: Elastic off-chip spillover backpressure (1280 tiles = 128 on-chip + 32 off-chip oc_bram pages)
+        dut.configure(mkRtCfg(Retile_Reblock, 16, 16, 1, 16));
+        dut.configuration_applied();
+        action phase_start <= cycle; in_idx <= 0; out_idx <= 0; end_seen <= False; test_phase <= 7; phase_active <= True; endaction
+        await(end_seen);
+        action phase_active <= False; endaction
+
         action
-            $display("PASS RETILE_TRANSPOSE reblock_32tiles_cycles=%0d gaps_gt1=%0d accum4_cycles=%0d split8_cycles=%0d long2048_512tiles_cycles=%0d long_gaps_gt1=%0d unblock2048_128tiles_cycles=%0d unblock_gaps_gt1=%0d bp1d_128tiles_ok=1 bp2d_4batches_ok=1",
+            $display("PASS RETILE_TRANSPOSE reblock_32tiles_cycles=%0d gaps_gt1=%0d accum4_cycles=%0d split8_cycles=%0d long2048_512tiles_cycles=%0d long_gaps_gt1=%0d unblock2048_128tiles_cycles=%0d unblock_gaps_gt1=%0d bp1d_128tiles_ok=1 bp2d_4batches_ok=1 bp_oc_1280tiles_ok=1",
                 reblock_cycles, reblock_gaps_gt1, accum4_cycles, split8_cycles, long_reblock_cycles, long_gaps_gt1, unblock_cycles, unblock_gaps_gt1);
             $finish(0);
         endaction
