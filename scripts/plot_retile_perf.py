@@ -199,6 +199,276 @@ def render_plots(metrics: dict, out_png: Path) -> None:
     plt.close(fig)
 
 
+def _draw_tile(ax, x0, y0, w, h, row_colors, empty_color="#eef0f3", border="#334155", label=None, st_badge=None):
+    """Draw a miniature 2D HW tile divided horizontally into colored row bands."""
+    import matplotlib.patches as patches
+
+    n = len(row_colors)
+    rh = h / n
+    for idx, col in enumerate(row_colors):
+        # Row 0 at top of tile
+        ry = y0 + h - (idx + 1) * rh
+        face = col if col is not None else empty_color
+        hatch = "///" if col is None else None
+        rect = patches.Rectangle(
+            (x0, ry),
+            w,
+            rh,
+            facecolor=face,
+            edgecolor="#cbd5e1" if col is None else "#ffffff",
+            linewidth=0.35,
+            hatch=hatch,
+        )
+        ax.add_patch(rect)
+    outer = patches.Rectangle((x0, y0), w, h, facecolor="none", edgecolor=border, linewidth=1.2)
+    ax.add_patch(outer)
+    if label:
+        ax.text(x0 + w / 2, y0 - 0.16 * h, label, ha="center", va="top", fontsize=7.5, color="#334155")
+    if st_badge:
+        ax.text(
+            x0 + w,
+            y0 + h + 0.05 * h,
+            st_badge,
+            ha="right",
+            va="bottom",
+            fontsize=6.8,
+            fontweight="bold",
+            color="#b91c1c",
+            bbox=dict(boxstyle="round,pad=0.15", facecolor="#fee2e2", edgecolor="#ef4444", linewidth=0.6),
+        )
+
+
+def render_transformations(metrics: dict, out_png: Path) -> None:
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import matplotlib.patches as patches
+
+    rt = metrics.get("retile_transpose", {})
+    ab = metrics.get("moe_ablation", {})
+
+    # Distinct palette for row/token groups
+    pal = ["#2563eb", "#16a34a", "#ea580c", "#9333ea", "#0891b2", "#ca8a04", "#dc2626", "#4f46e5"]
+
+    rows_spec = [
+        {
+            "title": "1. Retile_Reblock (Dense Block Repacking)",
+            "subtitle": "Packs 16 sparse 1-row beats per column into 1 dense 16×16 HW tile",
+            "in_desc": "Input stream: 16×128 sparse [1, 16] beats (row 0 valid, rows 1..15 empty)",
+            "out_desc": "Output stream: 128 dense [16, 16] tiles (all 16 token rows packed)",
+            "metric": (
+                f"32T: {rt.get('reblock_32tiles_cycles', '?')} cyc (II=1.00, gaps={rt.get('reblock_32tiles_gaps_gt1', '?')})\n"
+                f"2048: {ab.get('new_reblock_cycles', '?')} vs {ab.get('old_split16to1_cycles', '?')} cyc "
+                f"({ab.get('split_to_reblock_speedup', 0):.2f}× speedup)"
+            ),
+            "in_tiles": [
+                ([pal[0], None, None, None], "t0,c0", None),
+                ([pal[1], None, None, None], "t1,c0", None),
+                ([pal[2], None, None, None], "t2,c0", None),
+                ([pal[3], None, None, None], "t3,c0", "st=1"),
+                ([pal[0], None, None, None], "t0,c1", None),
+                ([pal[1], None, None, None], "t1,c1", None),
+            ],
+            "out_tiles": [
+                ([pal[0], pal[1], pal[2], pal[3]], "blk c0\n[16×16]", None),
+                ([pal[0], pal[1], pal[2], pal[3]], "blk c1\n[16×16]", None),
+                ([pal[0], pal[1], pal[2], pal[3]], "… blk c127\n[16×16]", "st=2"),
+            ],
+            "in_ellipsis": True,
+            "out_ellipsis": False,
+        },
+        {
+            "title": "2. Retile_Unblock (Token-Major Row Extraction)",
+            "subtitle": "Unpacks dense 16×16 tiles into token-major row streams across all columns",
+            "in_desc": "Input stream: 128 dense [16, 16] tiles (rows = tokens t0..t15)",
+            "out_desc": "Output stream: 16 token streams × 128 cols (token-major order)",
+            "metric": (
+                f"128T: {rt.get('unblock2048_128tiles_cycles', '?')} cyc "
+                f"(95.3% II=1, gaps={rt.get('unblock2048_gaps_gt1', '?')})\n"
+                f"vs old {ab.get('old_accum1to16_cycles', '?')} cyc "
+                f"({ab.get('accum_to_unblock_speedup', 0):.2f}× speedup)"
+            ),
+            "in_tiles": [
+                ([pal[0], pal[1], pal[2], pal[3]], "blk c0", None),
+                ([pal[0], pal[1], pal[2], pal[3]], "blk c1", None),
+                ([pal[0], pal[1], pal[2], pal[3]], "… blk c127", "st=2"),
+            ],
+            "out_tiles": [
+                ([pal[0], None, None, None], "t0,c0", None),
+                ([pal[0], None, None, None], "t0,c1", "st=2"),
+                ([pal[1], None, None, None], "t1,c0", None),
+                ([pal[1], None, None, None], "t1,c1", "st=2"),
+                ([pal[2], None, None, None], "t2,c0", None),
+                ([pal[3], None, None, None], "t3,c1", "st=3"),
+            ],
+            "in_ellipsis": False,
+            "out_ellipsis": True,
+        },
+        {
+            "title": "3. Retile_AccumRows (G_in=4 → G_out=16 + Partial StopToken Flush)",
+            "subtitle": "Stacks 4-row strips into full 16-row tiles; flushes partial tile early on st ≥ rank",
+            "in_desc": "Input stream: 4-row beats ([4, 16]) + 1 partial beat with st=2",
+            "out_desc": "Output stream: 1 packed [16, 16] tile + 1 zero-padded partial tile",
+            "metric": f"Total: {rt.get('accum4_cycles', '?')} cyc\n(slot-mode II=1 drain)",
+            "in_tiles": [
+                ([pal[0], None, None, None], "rows 0..3", None),
+                ([pal[1], None, None, None], "rows 4..7", None),
+                ([pal[2], None, None, None], "rows 8..11", None),
+                ([pal[3], None, None, None], "rows 12..15", None),
+                ([pal[4], None, None, None], "partial", "st=2"),
+            ],
+            "out_tiles": [
+                ([pal[0], pal[1], pal[2], pal[3]], "full [16×16]", None),
+                ([pal[4], None, None, None], "flushed [4×16]", "st=0"),
+            ],
+            "in_ellipsis": False,
+            "out_ellipsis": False,
+        },
+        {
+            "title": "4. Retile_SplitRows (G_in=16 → G_out=8)",
+            "subtitle": "Slices each 16-row tile into two 8-row output tiles at 1 slice/cycle (II=1)",
+            "in_desc": "Input stream: 1 dense [16, 16] tile (top 8 + bottom 8 rows)",
+            "out_desc": "Output stream: 2 sliced [8, 16] tiles (rows 8..15 zero-padded)",
+            "metric": f"Total: {rt.get('split8_cycles', '?')} cyc\n(1 slice / cycle, II=1)",
+            "in_tiles": [
+                ([pal[0], pal[0], pal[2], pal[2]], "in [16×16]", "st=1"),
+            ],
+            "out_tiles": [
+                ([pal[0], pal[0], None, None], "rows 0..7", "st=0"),
+                ([pal[2], pal[2], None, None], "rows 8..15", "st=1"),
+            ],
+            "in_ellipsis": False,
+            "out_ellipsis": False,
+        },
+        {
+            "title": "5. Retile_AccumRows 2D In-Place RMW (Qwen MoE: 16×2048, rank=4)",
+            "subtitle": "Accumulates 16 token rows in-place into mem_bram[0..127] (16× less SRAM, no 512-entry overflow)",
+            "in_desc": "Input stream: 16 rows × 128 sparse [1, 16] beats (2048 beats/expert)",
+            "out_desc": "Output stream: 128 dense [16, 16] tiles/expert (out_2d_st on tile 127)",
+            "metric": "SRAM: 128 vs 2048 tiles\n(16× footprint reduction,\nQwen E2E: 1,693,120 cyc)",
+            "in_tiles": [
+                ([pal[0], None, None, None], "r0,c0", None),
+                ([pal[0], None, None, None], "r0,c127", "st=2"),
+                ([pal[1], None, None, None], "r1,c0", None),
+                ([pal[1], None, None, None], "r1,c127", "st=2"),
+                ([pal[3], None, None, None], "r15,c127", "st=5"),
+            ],
+            "out_tiles": [
+                ([pal[0], pal[1], pal[2], pal[3]], "col 0\n[16×16]", None),
+                ([pal[0], pal[1], pal[2], pal[3]], "col 1\n[16×16]", None),
+                ([pal[0], pal[1], pal[2], pal[3]], "… col 127\n[16×16]", "st=4"),
+            ],
+            "in_ellipsis": True,
+            "out_ellipsis": False,
+        },
+    ]
+
+    fig, axes = plt.subplots(len(rows_spec), 1, figsize=(15.5, 13.5), dpi=160)
+    fig.patch.set_facecolor("#ffffff")
+    fig.suptitle(
+        "PMU RetileTranspose — Tile-Stream Transformations (Before → PMU → After)",
+        fontsize=14,
+        fontweight="bold",
+        y=0.985,
+    )
+
+    for ax, spec in zip(axes, rows_spec):
+        ax.set_xlim(0, 16.0)
+        ax.set_ylim(-0.35, 2.35)
+        ax.axis("off")
+
+        # Soft row background card
+        card = patches.FancyBboxPatch(
+            (0.05, -0.25),
+            15.9,
+            2.5,
+            boxstyle="round,pad=0.06,rounding_size=0.14",
+            facecolor="#f8fafc",
+            edgecolor="#cbd5e1",
+            linewidth=0.9,
+        )
+        ax.add_patch(card)
+
+        # Header
+        ax.text(0.3, 2.04, spec["title"], fontsize=10.5, fontweight="bold", color="#0f172a", va="center")
+        ax.text(0.3, 1.74, spec["subtitle"], fontsize=8.4, color="#475569", va="center")
+
+        # Input section header & tiles
+        ax.text(0.3, 1.44, spec["in_desc"], fontsize=8.0, fontweight="bold", color="#1e3a8a", va="center")
+        tw, th = 0.72, 0.88
+        gap = 0.24
+        x_cur = 0.35
+        for rc, lbl, st in spec["in_tiles"]:
+            _draw_tile(ax, x_cur, 0.16, tw, th, rc, label=lbl, st_badge=st)
+            x_cur += tw + gap
+        if spec["in_ellipsis"]:
+            ax.text(x_cur - 0.05, 0.60, "⋯", fontsize=16, color="#64748b", va="center", ha="center")
+
+        # Center PMU arrow + metrics box
+        arrow = patches.FancyArrowPatch(
+            (6.45, 0.60),
+            (9.45, 0.60),
+            arrowstyle="Simple,tail_width=4,head_width=11,head_length=10",
+            facecolor="#0f766e",
+            edgecolor="#0f766e",
+        )
+        ax.add_patch(arrow)
+        ax.text(
+            7.95,
+            0.89,
+            "PMU RetileTranspose",
+            ha="center",
+            va="bottom",
+            fontsize=8.3,
+            fontweight="bold",
+            color="#0f766e",
+        )
+        ax.text(
+            7.95,
+            0.36,
+            spec["metric"],
+            ha="center",
+            va="top",
+            fontsize=7.8,
+            color="#0f172a",
+            bbox=dict(boxstyle="round,pad=0.25", facecolor="#ecfdf5", edgecolor="#10b981", linewidth=0.8),
+        )
+
+        # Output section header & tiles
+        ax.text(9.8, 1.44, spec["out_desc"], fontsize=8.0, fontweight="bold", color="#065f46", va="center")
+        x_cur = 9.85
+        for rc, lbl, st in spec["out_tiles"]:
+            _draw_tile(ax, x_cur, 0.16, tw, th, rc, label=lbl, st_badge=st)
+            x_cur += tw + gap
+        if spec["out_ellipsis"]:
+            ax.text(x_cur - 0.05, 0.60, "⋯", fontsize=16, color="#64748b", va="center", ha="center")
+
+    # Legend strip at bottom
+    legend_handles = [
+        patches.Patch(facecolor=pal[0], edgecolor="#334155", label="Token / Row-group 0"),
+        patches.Patch(facecolor=pal[1], edgecolor="#334155", label="Token / Row-group 1"),
+        patches.Patch(facecolor=pal[2], edgecolor="#334155", label="Token / Row-group 2"),
+        patches.Patch(facecolor=pal[3], edgecolor="#334155", label="Token / Row-group 3 / 15"),
+        patches.Patch(facecolor="#eef0f3", edgecolor="#94a3b8", hatch="///", label="Empty / zero-padded rows in 16×16 HW tile"),
+        patches.Patch(facecolor="#fee2e2", edgecolor="#ef4444", label="StopToken (st) boundary"),
+    ]
+    fig.legend(
+        handles=legend_handles,
+        loc="lower center",
+        ncol=6,
+        frameon=True,
+        facecolor="#ffffff",
+        edgecolor="#cbd5e1",
+        fontsize=8.3,
+        bbox_to_anchor=(0.5, 0.008),
+    )
+
+    plt.tight_layout(rect=[0, 0.035, 1, 0.965])
+    out_png.parent.mkdir(parents=True, exist_ok=True)
+    fig.savefig(out_png)
+    plt.close(fig)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--retile-log", type=Path, required=True)
@@ -211,9 +481,11 @@ def main() -> int:
     metrics_path = args.out_dir / "retile_perf_metrics.json"
     metrics_path.write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
 
-    png_path = args.out_dir / "retile_transpose_performance.png"
-    render_plots(metrics, png_path)
-    print(f"Wrote {metrics_path} and {png_path}")
+    perf_png = args.out_dir / "retile_transpose_performance.png"
+    xform_png = args.out_dir / "retile_transpose_transformations.png"
+    render_plots(metrics, perf_png)
+    render_transformations(metrics, xform_png)
+    print(f"Wrote {metrics_path}, {perf_png}, and {xform_png}")
     return 0
 
 

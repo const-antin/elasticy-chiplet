@@ -62,6 +62,7 @@ jobs:
           name: retile-transpose-perf-plots
           path: |
             ci-out/retile-perf/retile_transpose_performance.png
+            ci-out/retile-perf/retile_transpose_transformations.png
             ci-out/retile-perf/retile_perf_metrics.json
             ci-out/retile-perf/retile_transpose.log
             ci-out/retile-perf/moe_ablation.log
