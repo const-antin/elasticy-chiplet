@@ -484,6 +484,7 @@ fn operation_label(op: &Operation) -> &'static str {
         Operation::Negate(_) => "Negate",
         Operation::ScaleAdd(_, _, _) => "ScaleAdd",
         Operation::Exp(_) => "Exp",
+        Operation::Log(_) => "Log",
         Operation::Square(_) => "Square",
         Operation::Pow(_, _) => "Pow",
         Operation::Sin(_) => "Sin",
@@ -504,6 +505,7 @@ fn operation_label(op: &Operation) -> &'static str {
         Operation::Rsqrt(_) => "Rsqrt",
         Operation::IsEqual(_, _) => "IsEqual",
         Operation::MaskRow(_) => "MaskRow",
+        Operation::MaskCol(_) => "MaskCol",
         Operation::RepeatStatic(_) => "RepeatStatic",
         Operation::ExpandStatic(_, _) => "ExpandStatic",
         Operation::Permute { .. } => "Permute",
@@ -1221,10 +1223,12 @@ pub fn attach_prepack_df_simulation<'a>(
                     }));
                     let rcv = take_recv(&mut slots, m.inputs[0])?;
                     let snd = take_send(&mut slots, m.output)?;
-                    if let Some(Operation::TopKMultihot { k, width, columns, lanes, mock_file }) = m.func.operations.first().map(|(op, _)| op) {
-                        program_builder.add_child(crate::compiler::df::operators::TopKMultihot::new(
-                            *k, *width, *columns, *lanes, rcv, snd).with_mock_file(mock_file.map(|id| cfg.reader_hex_base_dir.clone().unwrap_or_default().join(format!("{id}.hex")))));
-                        continue;
+                    if let Some(Operation::TopKMultihot { k, width, columns, lanes, serial_stream, mock_file, .. }) = m.func.operations.first().map(|(op, _)| op) {
+                        if !*serial_stream {
+                            program_builder.add_child(crate::compiler::df::operators::TopKMultihot::new(
+                                *k, *width, *columns, *lanes, rcv, snd).with_mock_file(mock_file.map(|id| cfg.reader_hex_base_dir.clone().unwrap_or_default().join(format!("{id}.hex")))));
+                            continue;
+                        }
                     }
                     let f = match m.func.operations.first().map(|(op, _)| op) {
                         // Structural simulation only: preserve one tile and both

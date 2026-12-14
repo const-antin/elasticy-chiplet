@@ -3419,7 +3419,8 @@ module mkBSV_PMU#(
         Maybe#(VPStorageLoc) issue_lookahead_loc = rg_token_lookahead_loc;
         Bool issue_lookahead_dealloc = rg_token_lookahead_dealloc;
         StopToken issue_lookahead_st = rg_token_lookahead_st;
-        if (!isValid(issue_lookahead_loc) && rg_internal_repeat_max == 0
+        if (!isValid(issue_lookahead_loc)
+            && (rg_internal_repeat_max == 0 || rg_loads_initiated == rg_internal_repeat_max)
             && !rg_parallel_active && !isValid(rg_accum_rank) && !rg_passthrough
             &&& w_accepted_lookahead matches tagged Valid .fresh) begin
             issue_lookahead_loc = tagged Valid makeVPLoc(fresh.x, fresh.y, fresh.vp, fresh.idx);
@@ -3569,15 +3570,24 @@ module mkBSV_PMU#(
                         rg_loads_initiated <= rg_loads_initiated + 1;
                         cnt_local_lines_read <= cnt_local_lines_read + 1;
                         cnt_lines_read <= cnt_lines_read + 1;
-                    end else if (nk_val == NEXT_NONE && rg_internal_repeat_max == 0
+                    end else if (nk_val == NEXT_NONE
+                                 && (rg_internal_repeat_max == 0 || rg_loads_initiated == rg_internal_repeat_max)
                                  && !rg_passthrough && isValid(issue_lookahead_loc)
                                  && rg_chained_chunks < maxBound) begin
                         VPStorageLoc la = fromMaybe(?, issue_lookahead_loc);
                         if (rg_small_ready) rg_small_read_iteration <= 1;
+                        Bool la_dealloc = issue_lookahead_dealloc;
+                        if (rg_internal_repeat_max > 1) begin
+                            rg_repeat_base <= la;
+                            rg_repeat_st <= issue_lookahead_st;
+                            rg_repeat_dealloc <= issue_lookahead_dealloc;
+                            rg_loads_initiated <= 1;
+                            la_dealloc = False;
+                        end
                         rg_next_pending_load <= tagged Valid la;
                         rg_chained_issue_context <= tagged Valid PMUReadReq {
                             x: la.x, y: la.y, vp: la.vp, idx: la.idx,
-                            dealloc: issue_lookahead_dealloc,
+                            dealloc: la_dealloc,
                             st: issue_lookahead_st };
                         pw_lookahead_consumed.send();
                         pw_chunk_chained.send();
@@ -3705,6 +3715,7 @@ module mkBSV_PMU#(
     rule phase8_internal_repeat_restart (!isValid(rg_next_to_dequeue)
                                          && repeat_in_progress
                                          && !rg_parallel_active
+                                         && rg_chained_chunks == 0
                                          && rg_loads_initiated <= rg_internal_repeat_ctr
                                          && !w_reconfiguring);
         Bool is_last = (rg_internal_repeat_ctr + 1 == rg_internal_repeat_max);
@@ -3811,7 +3822,7 @@ module mkBSV_PMU#(
 
     (* preempts = "phase8_accept_token, phase8_accept_token_lookahead" *)
     rule phase8_accept_token_lookahead (
-            (isValid(rg_next_to_dequeue) || repeat_in_progress)
+            (isValid(rg_next_to_dequeue) || repeat_in_progress || rg_chained_chunks > 0)
             && !isValid(rg_token_lookahead_loc)
             && !rg_accum_reducing
             && !rg_passthrough
@@ -5741,9 +5752,16 @@ module mkBSV_PMU#(
             // The issue side has already started a later chunk. Retiring this
             // older chunk must neither reissue it nor consume another token.
             if (!isValid(e.next)) begin
-                pw_chained_chunk_retired.send();
-                if (rg_chained_chunks == 1)
-                    rg_next_to_dequeue <= rg_chained_issue_context;
+                if (rg_internal_repeat_max > 0
+                    && rg_internal_repeat_ctr + 1 < rg_internal_repeat_max) begin
+                    rg_internal_repeat_ctr <= rg_internal_repeat_ctr + 1;
+                end else begin
+                    if (rg_internal_repeat_max > 0)
+                        rg_internal_repeat_ctr <= 0;
+                    pw_chained_chunk_retired.send();
+                    if (rg_chained_chunks == 1)
+                        rg_next_to_dequeue <= rg_chained_issue_context;
+                end
             end
         end else if (e.next matches tagged Valid .nloc) begin
             Bool cont_dealloc = isValid(rg_next_to_dequeue) ? rg_next_to_dequeue.Valid.dealloc : False;
@@ -10193,7 +10211,8 @@ module mkBSV_PMU#(
         Maybe#(VPStorageLoc) issue_lookahead_loc = rg_token_lookahead_loc;
         Bool issue_lookahead_dealloc = rg_token_lookahead_dealloc;
         StopToken issue_lookahead_st = rg_token_lookahead_st;
-        if (!isValid(issue_lookahead_loc) && rg_internal_repeat_max == 0
+        if (!isValid(issue_lookahead_loc)
+            && (rg_internal_repeat_max == 0 || rg_loads_initiated == rg_internal_repeat_max)
             && !rg_parallel_active && !isValid(rg_accum_rank) && !rg_passthrough
             &&& w_accepted_lookahead matches tagged Valid .fresh) begin
             issue_lookahead_loc = tagged Valid makeVPLoc(fresh.x, fresh.y, fresh.vp, fresh.idx);
@@ -10343,15 +10362,24 @@ module mkBSV_PMU#(
                         rg_loads_initiated <= rg_loads_initiated + 1;
                         cnt_local_lines_read <= cnt_local_lines_read + 1;
                         cnt_lines_read <= cnt_lines_read + 1;
-                    end else if (nk_val == NEXT_NONE && rg_internal_repeat_max == 0
+                    end else if (nk_val == NEXT_NONE
+                                 && (rg_internal_repeat_max == 0 || rg_loads_initiated == rg_internal_repeat_max)
                                  && !rg_passthrough && isValid(issue_lookahead_loc)
                                  && rg_chained_chunks < maxBound) begin
                         VPStorageLoc la = fromMaybe(?, issue_lookahead_loc);
                         if (rg_small_ready) rg_small_read_iteration <= 1;
+                        Bool la_dealloc = issue_lookahead_dealloc;
+                        if (rg_internal_repeat_max > 1) begin
+                            rg_repeat_base <= la;
+                            rg_repeat_st <= issue_lookahead_st;
+                            rg_repeat_dealloc <= issue_lookahead_dealloc;
+                            rg_loads_initiated <= 1;
+                            la_dealloc = False;
+                        end
                         rg_next_pending_load <= tagged Valid la;
                         rg_chained_issue_context <= tagged Valid PMUReadReq {
                             x: la.x, y: la.y, vp: la.vp, idx: la.idx,
-                            dealloc: issue_lookahead_dealloc,
+                            dealloc: la_dealloc,
                             st: issue_lookahead_st };
                         pw_lookahead_consumed.send();
                         pw_chunk_chained.send();
@@ -10495,6 +10523,7 @@ module mkBSV_PMU#(
     rule phase8_internal_repeat_restart (!isValid(rg_next_to_dequeue)
                                          && repeat_in_progress
                                          && !rg_parallel_active
+                                         && rg_chained_chunks == 0
                                          && rg_loads_initiated <= rg_internal_repeat_ctr
                                          && !w_reconfiguring);
         Bool is_last = (rg_internal_repeat_ctr + 1 == rg_internal_repeat_max);
@@ -10601,7 +10630,7 @@ module mkBSV_PMU#(
 
     (* preempts = "phase8_accept_token, phase8_accept_token_lookahead" *)
     rule phase8_accept_token_lookahead (
-            (isValid(rg_next_to_dequeue) || repeat_in_progress)
+            (isValid(rg_next_to_dequeue) || repeat_in_progress || rg_chained_chunks > 0)
             && !isValid(rg_token_lookahead_loc)
             && !rg_accum_reducing
             && !rg_passthrough
@@ -12562,9 +12591,16 @@ module mkBSV_PMU#(
             // The issue side has already started a later chunk. Retiring this
             // older chunk must neither reissue it nor consume another token.
             if (!isValid(e.next)) begin
-                pw_chained_chunk_retired.send();
-                if (rg_chained_chunks == 1)
-                    rg_next_to_dequeue <= rg_chained_issue_context;
+                if (rg_internal_repeat_max > 0
+                    && rg_internal_repeat_ctr + 1 < rg_internal_repeat_max) begin
+                    rg_internal_repeat_ctr <= rg_internal_repeat_ctr + 1;
+                end else begin
+                    if (rg_internal_repeat_max > 0)
+                        rg_internal_repeat_ctr <= 0;
+                    pw_chained_chunk_retired.send();
+                    if (rg_chained_chunks == 1)
+                        rg_next_to_dequeue <= rg_chained_issue_context;
+                end
             end
         end else if (e.next matches tagged Valid .nloc) begin
             Bool cont_dealloc = isValid(rg_next_to_dequeue) ? rg_next_to_dequeue.Valid.dealloc : False;

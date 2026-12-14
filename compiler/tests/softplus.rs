@@ -65,12 +65,11 @@ fn parsed_softplus_downtiles_and_completes_structural_dfsim() {
 }
 
 #[test]
-#[should_panic(expected = "Softplus hardware lowering is not implemented")]
-fn softplus_cannot_silently_codegen_as_unknown_opcode() {
+fn softplus_lowers_to_softplus_bf16_opcode() {
     use compiler::compiler::{graph::nodes::Map, passes::config_gen::config::opcode_tok};
     let graph = compiler::step_perf_parser::parse_to_nodes_graph(&softplus_program());
     let map = graph.iter().find_map(|n| n.as_any().downcast_ref::<Map>()).unwrap();
-    opcode_tok(&map.func.operations[0].0);
+    assert_eq!(opcode_tok(&map.func.operations[0].0), "SOFTPLUS_BF16");
 }
 
 #[test]
