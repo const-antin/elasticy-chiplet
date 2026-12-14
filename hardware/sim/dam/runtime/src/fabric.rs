@@ -946,8 +946,48 @@ pub fn run(path: &Path) -> Result<()> {
             config.offchip_write_refill.max(1),config.offchip_refill_period)));
         for (local,&worker) in members.iter().enumerate() {pool_assignment[worker]=Some((pi,local));}
     }
+    // Partition instructions per owning chiplet/node so all nodes program in parallel
+    // (1 instruction per node per cycle) instead of broadcasting all configs serially.
+    let mut per_node_configs: Vec<Vec<Vec<u32>>> = vec![Vec::new(); node_total];
+    let parallel_program = !composed && !has_l2;
+    let node_boxes: Vec<(usize, usize, usize, usize)> = (0..count)
+        .map(|index| {
+            let g = geometries[index];
+            let (nx, ny) = if planned {
+                (config.nodes[index].x, config.nodes[index].y)
+            } else {
+                ((index % config.grid_x) * g.width, (index / config.grid_x) * g.height)
+            };
+            (nx, ny, g.width, g.height)
+        })
+        .collect();
+    for words in &configs {
+        let mut target: Option<usize> = None;
+        if parallel_program && !words.is_empty() {
+            let low = words[0];
+            let valid = ((low >> 21) & 1) != 0;
+            if valid {
+                let cx = ((low >> 14) & 0x7f) as usize;
+                let cy = ((low >> 7) & 0x7f) as usize;
+                for (idx, &(nx, ny, nw, nh)) in node_boxes.iter().enumerate() {
+                    if cx >= nx && cx < nx + nw && cy >= ny && cy < ny + nh {
+                        target = Some(idx);
+                        break;
+                    }
+                }
+            }
+        }
+        if let Some(idx) = target {
+            per_node_configs[idx].push(words.clone());
+        } else {
+            for slot in &mut per_node_configs {
+                slot.push(words.clone());
+            }
+        }
+    }
+    let max_per_node_configs = per_node_configs.iter().map(|v| v.len()).max().unwrap_or(0);
     let bandwidth_start = 8 * count as u64;
-    let start_cycle = (9 + configs.len() as u64).max(bandwidth_start + 1);
+    let start_cycle = (9 + max_per_node_configs as u64).max(bandwidth_start + 1);
     ensure!(
         config.max_cycles < u64::MAX / clock_scale - config.epoch_cycles
             && config.max_cycles > start_cycle
@@ -1100,7 +1140,7 @@ pub fn run(path: &Path) -> Result<()> {
         };
         let group = epochs.clone();
         let reports = summaries.clone();
-        let instruction_count = configs.len();
+        let instruction_count = per_node_configs[index].len();
         let data_words = model.data_words;
         let config_words = model.config_words;
         let expected_model = node_models[index].clone();
@@ -1492,18 +1532,20 @@ pub fn run(path: &Path) -> Result<()> {
             }
             writer_group.check()?;
             time.advance(Time::new(8*clock_scale));
-            for words in configs {
-                for tx in &broadcasts {
-                    tx.enqueue(
-                        time,
-                        ChannelElement::new(
-                            time.tick() + clock_scale,
-                            Control {
-                                opcode: 1,
-                                config: words.clone(),
-                            },
-                        ),
-                    )?;
+            for step in 0..max_per_node_configs {
+                for (idx, tx) in broadcasts.iter().enumerate() {
+                    if let Some(words) = per_node_configs[idx].get(step) {
+                        tx.enqueue(
+                            time,
+                            ChannelElement::new(
+                                time.tick() + clock_scale,
+                                Control {
+                                    opcode: 1,
+                                    config: words.clone(),
+                                },
+                            ),
+                        )?;
+                    }
                 }
                 time.incr_cycles(clock_scale);
             }

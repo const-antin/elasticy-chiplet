@@ -837,7 +837,7 @@ pub enum ComputeCfg {
     RowWiseAppend { tensor_idx: i32, vector_idx: i32, index_idx: i32, output_idx: i32, row_rank: u32 },
     ColWiseAppend { tensor_idx: i32, vector_idx: i32, index_idx: i32, output_idx: i32, num_cols: u32 },
 
-    TopK { input_idx: i32, output_idx: i32, k: usize, width: usize, mock_file: Option<usize> },
+    TopK { input_idx: i32, output_idx: i32, k: usize, width: usize, rank: usize, serial_stream: bool, mock_file: Option<usize> },
     UnaryMap { opc_tok: String, input_idx: i32, output_idx: i32, constant: f32 },
     BinaryMap { opc_tok: String, input_idx: [i32;2], output_idx: i32, tokens_from_input_1: bool, skip_stop_token_check: bool },
     Accum    { opc_tok: String, rank: u32, init_value: u16, input_idx: i32, output_idx: i32 },
@@ -870,8 +870,9 @@ pub fn opcode_tok(op: &crate::compiler::graph::function::Operation) -> &'static 
         MultihotToU64(..) => "MULTIHOT_TO_U64",
         U64ToMultihot(..) => "U64_TO_MULTIHOT",
         Exp(..) => "EXP_BF16",
+        Log(..) => "LOG_BF16",
         Silu(..) => "SILU_BF16",
-        Softplus(..) => panic!("Softplus hardware lowering is not implemented; supported only for structural dfsim"),
+        Softplus(..) => "SOFTPLUS_BF16",
         RowWiseSum(..) => "ROWWISE_SUM_BF16",
         // Same status as `ROWWISE_SUM_BF16`: declared as a real opcode
         // tag (`Configs.bsv`) for IR/codegen consistency, but -- exactly
@@ -895,6 +896,7 @@ pub fn opcode_tok(op: &crate::compiler::graph::function::Operation) -> &'static 
         IsEqual(..) => "ISEQUAL_BF16",
         MatmulT(..) => "MATMUL_T_BF16",
         MaskRow(..) => "MASK_ROW_BF16",
+        MaskCol(..) => "MASK_COL_BF16",
         RetileRow(..) => "RETILE_ROW_BF16",
         _ => "UNKNOWN_OP",
     }
@@ -1033,10 +1035,15 @@ pub fn collect_compute_cfg_for_group(
             if n.get_inputs().len() == 1 {
                 let ii = *in_lane.get(&u.get_inputs()[0]).expect("port missing") as i32;
                 let oo = ch_k.get(&u.get_outputs()[0]).copied().unwrap_or(RESERVED_NEIGHBOR_PORT) as i32;
-                if let crate::compiler::graph::function::Operation::TopKMultihot {k,width,lanes,mock_file,..}=&u.func.operations[0].0 {
-                    assert_eq!(*lanes,256,"TopK must be packed before codegen");
-                    assert!(*width>0 && *width<=256 && *k<=*width);
-                    m.insert(id,ComputeCfg::TopK {input_idx:ii,output_idx:oo,k:*k,width:*width,mock_file:*mock_file});
+                if let crate::compiler::graph::function::Operation::TopKMultihot {k,width,lanes,rank,serial_stream,mock_file,..}=&u.func.operations[0].0 {
+                    if *serial_stream {
+                        assert!(*k > 0 && *k <= 65535, "TopK serial_stream k must be in 1..=65535");
+                        assert!(*rank <= 7, "TopK serial_stream physical rank must fit 3 bits");
+                    } else {
+                        assert_eq!(*lanes,256,"TopK must be packed before codegen");
+                        assert!(*width>0 && *width<=256 && *k<=*width);
+                    }
+                    m.insert(id,ComputeCfg::TopK {input_idx:ii,output_idx:oo,k:*k,width:*width,rank:*rank,serial_stream:*serial_stream,mock_file:*mock_file});
                     continue;
                 }
                 let constant=extract_constant_from_typeless(&u.func);

@@ -694,6 +694,9 @@ typedef enum {
     ISEQUAL_U64,
     SUB_U64,
     COLWISE_SUM_BF16,
+    LOG_BF16,
+    SOFTPLUS_BF16,
+    MASK_COL_BF16,
     UNKNOWN_OP
 } Opcode deriving (Bits, FShow, Eq);
 
@@ -703,7 +706,10 @@ typedef struct {
     UInt#(TLog#(NUM_PORTS)) output_idx;
     // bf16 immediate for tensor *_CONST_* opcodes; raw unsigned immediate
     // for MUL_CONST_U64 and TO_CONST_U64 metadata operations.
-    // TOPK_MULTIHOT: [17:9]=width, [8:0]=k. Simulation: bit27 enables mock file ID [26:18].
+    // TOPK_MULTIHOT:
+    //   bit31==0 (multihot):      [17:9]=width, [8:0]=k; bit27 enables mock file ID [26:18].
+    //   bit31==1 (serial stream): [30:28]=phys_rank, [17:16]=min_final_st, [15:0]=k;
+    //                             bit27 enables mock file ID [26:18] (one u64 hex per line).
     Bit#(32) constant;
 } UnaryMapConfig deriving (Bits, FShow, Eq);
 
