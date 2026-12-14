@@ -208,11 +208,14 @@ def encode(hardware, program, point, fabric):
 
 
 def simulate(driver, models, point, timeout, cancel, fabric, root=ROOT):
+    # Wait past BSV_PMU's post-reset v2p/ec BRAM scrub (TOTAL_VP_SPACE = 1024
+    # cycles) before broadcasting sys.start so reset initialization does not
+    # stall the first tile on the store port.
     config = dict(grid_x=4, grid_y=4, grid_n=1, scalar_bits=fabric.scalar_bits,
                   transport_mode=fabric.transport_mode,
                   instructions=str(point / 'instructions.hex'), data_dir=str(point),
                   run_dir=str(point / 'sim'), credits=1, period=1, max_cycles=2000000,
-                  epoch_cycles=256, quiet_cycles=1100)
+                  epoch_cycles=256, quiet_cycles=1100, min_start_cycle=1040)
     if fabric.chiplet:
         config.update(model=str(models['chiplet'] / 'node'), bypass=False)
     else:
