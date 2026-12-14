@@ -2004,7 +2004,8 @@ module mkCachePMU#(
             noAction;
         endmethod
         method Action configure_retile_transpose(Maybe#(RetileTransposeConfig) cfg);
-            noAction;
+            if (isValid(cfg))
+                $fatal(1, "CachePMU does not support RetileTranspose mode");
         endmethod
 
         method Action set_default();

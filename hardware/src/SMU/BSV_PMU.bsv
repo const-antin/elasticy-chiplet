@@ -7065,7 +7065,7 @@ module mkBSV_PMU#(
     Reg#(UInt#(7)) rt_mem_cur_hidden <- mkReg(1);
     Reg#(UInt#(10)) rt_mem_wr_t <- mkReg(0);
     Reg#(UInt#(7)) rt_mem_wr_b <- mkReg(0);
-    Reg#(Bit#(ON_ADDR_W)) rt_mem_wr_idx <- mkReg(0);
+    Reg#(UInt#(TAdd#(ON_ADDR_W, 1))) rt_mem_wr_idx <- mkReg(0);
     Reg#(UInt#(10)) rt_mem_rd_t <- mkReg(0);
     Reg#(UInt#(7)) rt_mem_rd_b <- mkReg(0);
     Reg#(UInt#(6)) rt_mem_in_flight[2] <- mkCReg(2, 0);
@@ -7106,11 +7106,13 @@ module mkBSV_PMU#(
     Bool rt_is_split2d = False;
     Bool rt_use_mem_stage = False;
     if (rg_rt_cfg matches tagged Valid .rt) begin
-        rt_is_block_mode = (rt.mode == Retile_Reblock || rt.mode == Retile_Unblock || rt.mode == Retile_SplitCols);
+        rt_is_block_mode = (rt.mode == Retile_Reblock || rt.mode == Retile_Unblock);
         rt_is_accum2d = (rt.mode == Retile_AccumRows && rt.rank >= 3);
-        rt_is_split2d = (rt.mode == Retile_SplitRows && rt.rank == 0);
+        rt_is_split2d = (rt.mode == Retile_SplitRows && rt.rank == 0 && rt.out_granularity <= 1);
         rt_use_mem_stage = (rt_is_block_mode && rt.rank >= 2) || rt_is_accum2d || rt_is_split2d;
     end
+    Bool rt_portb_busy = (rt_fifo_in_flight[0] > 0) || (rt_mem_in_flight[0] > 0) || rt_accum_rmw_pend;
+    Wire#(Bool) w_non_rt_portb_busy <- mkDWire(False);
 
     rule rt_fifo_write (!rt_reconfiguring &&& rg_rt_cfg matches tagged Valid .rt
         &&& !rt_use_mem_stage
@@ -7144,16 +7146,17 @@ module mkBSV_PMU#(
         rt_fifo_count[0] <= rt_fifo_count[0] - 1;
         UInt#(5) g_in = rt.in_granularity == 0 ? 1 : rt.in_granularity;
         UInt#(5) g_out = rt.out_granularity == 0 ? fromInteger(valueOf(TILE_SIZE)) : rt.out_granularity;
-        UInt#(5) slot_cap = (rt.mode == Retile_SplitRows) ? g_in : g_out;
+        UInt#(5) slot_cap = (rt.mode == Retile_SplitRows || rt.mode == Retile_SplitCols) ? g_in : g_out;
+        Tile src_tile = (rt.mode == Retile_SplitCols) ? rtTransposeTile(ptt.t) : ptt.t;
         for (Integer b = 0; b < valueOf(TILE_SIZE); b = b + 1) begin
             RetileVecIdx k = fromInteger(b) - truncate(rt_write_row) - truncate(rt_write_slot);
             if (zeroExtend(k) < g_in && rt_write_row + zeroExtend(k) < slot_cap)
-                rt_banks[b].upd(rt_write_slot, rtExtractVec(ptt.t, zeroExtend(k)));
+                rt_banks[b].upd(rt_write_slot, rtExtractVec(src_tile, zeroExtend(k)));
         end
         UInt#(5) next_row = rt_write_row + g_in;
         Bool flush = (next_row >= slot_cap) || (ptt.st >= rt.rank);
         if (flush) begin
-            StopToken out_st = (rt.mode == Retile_SplitRows) ? ptt.st : ((ptt.st >= rt.rank) ? (ptt.st - rt.rank) : 0);
+            StopToken out_st = (rt.mode == Retile_SplitRows || rt.mode == Retile_SplitCols) ? ptt.st : ((ptt.st >= rt.rank) ? (ptt.st - rt.rank) : 0);
             rt_slot_st[rt_write_slot] <= out_st;
             rt_slot_lt[rt_write_slot] <= ptt.t_st;
             rt_slot_rows[rt_write_slot] <= min(next_row, slot_cap);
@@ -7167,6 +7170,7 @@ module mkBSV_PMU#(
 
     rule rt_fifo_read_req (!rt_reconfiguring &&& rg_rt_cfg matches tagged Valid .rt
         &&& !rt_use_mem_stage
+        &&& !w_non_rt_portb_busy
         &&& rt_fifo_count[1] > zeroExtend(rt_fifo_in_flight[1])
         &&& (rt_slots_used[2] + zeroExtend(rt_fifo_in_flight[1]) + 1 < fromInteger(valueOf(RETILE_BUF_SLOTS))));
         mem_bram.portB.request.put(BRAMRequest {
@@ -7195,7 +7199,7 @@ module mkBSV_PMU#(
     rule rt_read_slot_mode (!rt_reconfiguring &&& rg_rt_cfg matches tagged Valid .rt
         &&& !rt_is_block_mode
         &&& rt_slots_used[1] > 0 && rt_out_q.notFull);
-        if (rt.mode == Retile_SplitRows) begin
+        if (rt.mode == Retile_SplitRows || rt.mode == Retile_SplitCols) begin
             UInt#(5) g_out = rt.out_granularity == 0 ? 1 : rt.out_granularity;
             UInt#(5) total_rows = rt_slot_rows[rt_read_slot];
             Tile out_tile = 0;
@@ -7209,7 +7213,10 @@ module mkBSV_PMU#(
             end
             UInt#(5) next_row = rt_read_row + g_out;
             Bool last_slice = (next_row >= total_rows);
-            StopToken out_st = last_slice ? rt_slot_st[rt_read_slot] : 0;
+            StopToken raw_st = rt_slot_st[rt_read_slot];
+            StopToken out_st = (rt.mode == Retile_SplitCols)
+                ? (last_slice ? ((raw_st < 2) ? 2 : raw_st) : 2)
+                : (last_slice ? raw_st : 0);
             TileSt out_lt = last_slice ? rt_slot_lt[rt_read_slot] : 0;
             rt_out_q.enq(ChannelMessage {
                 id: rt_last_id,
@@ -7310,7 +7317,7 @@ module mkBSV_PMU#(
                 mem_bram.portA.request.put(BRAMRequest {
                     write: True,
                     responseOnWrite: False,
-                    address: rt_mem_wr_base + rt_mem_wr_idx,
+                    address: rt_mem_wr_base + truncate(pack(rt_mem_wr_idx)),
                     datain: pack(PMUTaggedTile { t: in_tile, st: st, t_st: lt, et: 0 })
                 });
                 rt_mem_used[0] <= rt_mem_used[0] + 1;
@@ -7325,7 +7332,7 @@ module mkBSV_PMU#(
                         rt_mem_cur_tokens <= rt_mem_wr_t + 1;
                     end
                     if (batch_last) begin
-                        UInt#(TAdd#(ON_ADDR_W, 1)) entries = zeroExtend(unpack(rt_mem_wr_idx)) + 1;
+                        UInt#(TAdd#(ON_ADDR_W, 1)) entries = rt_mem_wr_idx + 1;
                         UInt#(10) n_tok_b = (rt_mem_wr_b == 0) ? (rt_mem_wr_t + 1) : rt_mem_cur_tokens;
                         rt_mem_batch_q.enq(tuple4(rt_mem_wr_base, n_tok_b, rt_mem_wr_b + 1, entries));
                         rt_mem_wr_base <= rt_mem_wr_base + truncate(pack(entries));
@@ -7345,7 +7352,7 @@ module mkBSV_PMU#(
                         rt_mem_cur_hidden <= rt_mem_wr_b + 1;
                     end
                     if (batch_last) begin
-                        UInt#(TAdd#(ON_ADDR_W, 1)) entries = zeroExtend(unpack(rt_mem_wr_idx)) + 1;
+                        UInt#(TAdd#(ON_ADDR_W, 1)) entries = rt_mem_wr_idx + 1;
                         UInt#(7) b_cnt_b = rt_is_split2d
                             ? zeroExtend(g_in)
                             : ((rt_mem_wr_t == 0) ? (rt_mem_wr_b + 1) : rt_mem_cur_hidden);
@@ -7367,36 +7374,51 @@ module mkBSV_PMU#(
             end
             rt_last_id <= cm.id;
             w_rt_data_accept <= True;
-        end else if (cm.body matches tagged Tag_EndToken) begin
-            if (rt_mem_wr_t > 0 || rt_mem_wr_b > 0) begin
-                UInt#(5) g_in_end = rt.in_granularity == 0 ? fromInteger(valueOf(TILE_SIZE)) : rt.in_granularity;
-                if (rt_is_accum2d) begin
-                    UInt#(TAdd#(ON_ADDR_W, 1)) entries = zeroExtend(rt_mem_wr_t);
-                    rt_mem_batch_q.enq(tuple4(rt_mem_wr_base, rt_mem_wr_t, 1, entries));
-                    rt_mem_wr_base <= rt_mem_wr_base + truncate(pack(entries));
-                end else begin
-                    UInt#(TAdd#(ON_ADDR_W, 1)) entries = zeroExtend(unpack(rt_mem_wr_idx));
-                    UInt#(7) b_cnt_end = rt_is_split2d
-                        ? zeroExtend(g_in_end)
-                        : ((rt_mem_wr_t == 0 && rt_mem_wr_b > 0) ? rt_mem_wr_b : rt_mem_cur_hidden);
-                    UInt#(10) n_tok_end = rt_mem_wr_t + (rt_mem_wr_b > 0 ? 1 : 0);
-                    rt_mem_batch_q.enq(tuple4(rt_mem_wr_base, n_tok_end, b_cnt_end, entries));
-                    rt_mem_wr_base <= rt_mem_wr_base + truncate(pack(entries));
-                end
-                rt_mem_wr_t <= 0;
-                rt_mem_wr_b <= 0;
-                rt_mem_wr_idx <= 0;
-            end
-            rt_last_id <= cm.id;
-            rt_end_seen <= True;
-            w_rt_data_accept <= True;
         end
+    endrule
+
+    rule rt_mem_write_end (!rt_reconfiguring &&& rg_rt_cfg matches tagged Valid .rt
+        &&& rt_use_mem_stage
+        &&& (!rt_is_accum2d || rt_mem_wr_b == 0)
+        &&& !rt_accum_rmw_pend
+        &&& rt_mem_batch_q.notFull
+        &&& w_rt_data_in matches tagged Valid .cm
+        &&& cm.body matches tagged Tag_EndToken);
+        if (rt_mem_wr_t > 0 || rt_mem_wr_b > 0) begin
+            UInt#(5) g_in_end = rt.in_granularity == 0 ? fromInteger(valueOf(TILE_SIZE)) : rt.in_granularity;
+            if (rt_is_accum2d) begin
+                UInt#(TAdd#(ON_ADDR_W, 1)) entries = zeroExtend(rt_mem_wr_t);
+                rt_mem_batch_q.enq(tuple4(rt_mem_wr_base, rt_mem_wr_t, 1, entries));
+                rt_mem_wr_base <= rt_mem_wr_base + truncate(pack(entries));
+            end else if (rt.mode == Retile_Unblock) begin
+                UInt#(TAdd#(ON_ADDR_W, 1)) entries = rt_mem_wr_idx;
+                UInt#(10) n_tok_end = (rt_mem_wr_b == 0) ? rt_mem_wr_t : rt_mem_cur_tokens;
+                UInt#(7) b_cnt_end = rt_mem_wr_b + (rt_mem_wr_t > 0 ? 1 : 0);
+                rt_mem_batch_q.enq(tuple4(rt_mem_wr_base, n_tok_end, b_cnt_end, entries));
+                rt_mem_wr_base <= rt_mem_wr_base + truncate(pack(entries));
+            end else begin
+                UInt#(TAdd#(ON_ADDR_W, 1)) entries = rt_mem_wr_idx;
+                UInt#(7) b_cnt_end = rt_is_split2d
+                    ? zeroExtend(g_in_end)
+                    : ((rt_mem_wr_t == 0 && rt_mem_wr_b > 0) ? rt_mem_wr_b : rt_mem_cur_hidden);
+                UInt#(10) n_tok_end = rt_mem_wr_t + (rt_mem_wr_b > 0 ? 1 : 0);
+                rt_mem_batch_q.enq(tuple4(rt_mem_wr_base, n_tok_end, b_cnt_end, entries));
+                rt_mem_wr_base <= rt_mem_wr_base + truncate(pack(entries));
+            end
+            rt_mem_wr_t <= 0;
+            rt_mem_wr_b <= 0;
+            rt_mem_wr_idx <= 0;
+        end
+        rt_last_id <= cm.id;
+        rt_end_seen <= True;
+        w_rt_data_accept <= True;
     endrule
 
     rule rt_accum_rmw_req (!rt_reconfiguring &&& rg_rt_cfg matches tagged Valid .rt
         &&& rt_is_accum2d
         &&& rt_mem_wr_b > 0
         &&& !rt_accum_rmw_pend
+        &&& !w_non_rt_portb_busy
         &&& rt_mem_in_flight[0] == 0
         &&& rt_mem_batch_q.notFull
         &&& w_rt_data_in matches tagged Valid .cm);
@@ -7454,8 +7476,8 @@ module mkBSV_PMU#(
         });
         rt_accum_rmw_pend <= False;
         if (batch_last) begin
-            UInt#(TAdd#(ON_ADDR_W, 1)) entries = zeroExtend(rt_mem_wr_t + 1);
-            rt_mem_batch_q.enq(tuple4(rt_mem_wr_base, rt_mem_wr_t + 1, 1, entries));
+            UInt#(TAdd#(ON_ADDR_W, 1)) entries = zeroExtend(rt_mem_cur_tokens);
+            rt_mem_batch_q.enq(tuple4(rt_mem_wr_base, rt_mem_cur_tokens, 1, entries));
             rt_mem_wr_base <= rt_mem_wr_base + truncate(pack(entries));
             rt_mem_wr_t <= 0;
             rt_mem_wr_b <= 0;
@@ -7471,6 +7493,7 @@ module mkBSV_PMU#(
     rule rt_mem_read_req (!rt_reconfiguring &&& rg_rt_cfg matches tagged Valid .rt
         &&& rt_use_mem_stage
         &&& !rt_accum_rmw_pend
+        &&& !w_non_rt_portb_busy
         &&& rt_mem_batch_q.notEmpty
         &&& (rt_slots_used[1] + rt_mem_in_flight[1] < fromInteger(valueOf(RETILE_BUF_SLOTS))));
         match {.base, .n_tok, .b_cnt, .batch_entries} = rt_mem_batch_q.first;
@@ -11903,6 +11926,7 @@ module mkBSV_PMU#(
     (* preempts = "phase4_handle_req_data, phase7_accum_drain_req" *)
     (* preempts = "(phase8_issue_load_req, phase8_issue_load_req_small), phase4_handle_req_data" *)
     rule phase4_handle_req_data (rg_accum_owner_state == ACCUM_OWNER_IDLE &&& !owner_lookup_reserved
+                                &&& !isValid(rg_rt_cfg)
                                 &&& !isValid(rg_oc_nbr_loc) &&& !rg_evicting
                                 &&& !rg_nbr_bram_pending[1] &&& neighbor_reply_queue.hasReadSpace
                                 &&& !rg_load_bram_pending[1] &&& neighbor_req_ready);
@@ -12063,7 +12087,7 @@ module mkBSV_PMU#(
     // host while this rule passes the same page to a neighbor (GH #84).
     (* preempts = "accum_promote_prefetch, phase6c_space_req" *)
     (* preempts="yield_unused_remote_spare, phase6c_space_req" *)
-    rule phase6c_space_req (!rg_small_setup && !w_reconfiguring && have_space_request);
+    rule phase6c_space_req (!rg_small_setup && !w_reconfiguring && !rt_reconfiguring && have_space_request);
         Maybe#(Bit#(2)) found_dir = tagged Invalid;
         for (Integer i = 0; i < valueOf(NUM_DIRS); i = i + 1)
             if (!isValid(found_dir) && fifo_in_req_space[i].notEmpty && fifo_out_rsp_space[i].notFull)
@@ -12081,7 +12105,7 @@ module mkBSV_PMU#(
                     nf_is_onchip = w_nf_vp_map.kind == LOC_ONCHIP;
             end
 
-            if (isBusyStoring() || (isValid(rg_rt_cfg) && !rt_end_sent)) begin
+            if (isBusyStoring() || isValid(rg_rt_cfg)) begin
                 fifo_out_rsp_space[d].enq(pack(msgRspNo(px, py)));
             end else if (rg_next_free matches tagged Valid .nf
                          &&& nf.idx == 0
@@ -12258,6 +12282,7 @@ module mkBSV_PMU#(
     // Remote allocation can still proceed without a free local VP.
     rule phase6_alloc ((shared_closed || linkedAppendDemand()) &&& (!rg_small_requested || (rg_small_ready
                             && !freelist.is_empty() && !vp_freelist.is_empty())) &&& (!rg_shuffle || (rg_shuffle_mask != 0 && !rg_shuffle_draining))
+                      &&& !isValid(rg_rt_cfg)
                       &&& !isValid(rg_next_free) &&& !rg_space_req_in_flight
                       &&& !w_restoring &&& !rg_evicting &&& allocationCanProgress());
         Bool have_vp = !vp_freelist.is_empty();
@@ -12523,7 +12548,12 @@ module mkBSV_PMU#(
     (* preempts = "phase7_accum_rmw_req, do_eviction_step" *)
     (* preempts = "phase7_accum_drain_req, do_eviction_step" *)
     (* preempts = "phase8_issue_load_req, do_eviction_step" *)
+    rule drive_non_rt_portb_busy;
+        w_non_rt_portb_busy <= rg_nbr_bram_pending[0] || rg_evict_bram_pending || rg_load_bram_pending[0] || rg_accum_bram_pending[0];
+    endrule
+
     rule do_eviction_step (rg_evicting &&& !rg_evict_bram_pending
+                           &&& !isValid(rg_rt_cfg)
                            &&& !rg_load_bram_pending[1]
                            &&& rg_evict_phase <= extend(evict_max_phase));
         mem_bram.portB.request.put(BRAMRequest {
@@ -13342,9 +13372,6 @@ module mkBSV_PMU#(
                     body: tagged Tag_EndToken,
                     id: GlobalPortID { sid: StreamID { id: 0, compute_type: ComputeType_PMU }, pid: 0 }
                 });
-            if (isValid(rg_rt_cfg)) begin
-                result = rt_out_q.notEmpty ? tagged Valid pack(rt_out_q.first) : tagged Invalid;
-            end
             if(!fifo_replay &&& fifo_output_owner matches tagged Valid .owner) begin
                 result=tagged Invalid;
                 if(shared_ends.notEmpty && shared_release[0]==shared_ends.first)
@@ -13353,6 +13380,9 @@ module mkBSV_PMU#(
                     let t=shared_response.first;
                     result=tagged Valid pack(ChannelMessage{id:owner,body:tagged Tag_Data tuple3(tagged Tag_Tile t.t,t.st,t.t_st)});
                 end
+            end
+            if (isValid(rg_rt_cfg)) begin
+                result = rt_out_q.notEmpty ? tagged Valid pack(rt_out_q.first) : tagged Invalid;
             end
             return result;
         endmethod
@@ -13683,7 +13713,7 @@ module mkBSV_PMU#(
     method Bool capacity_parallel() = rg_parallel_active;
 
     method Bool is_active();
-        return rg_small_setup || rg_small_releasing || w_data_in_accept || w_token_in_accept || w_data_out_activity || w_token_out_activity || pw_shuffle_index_ack;
+        return rg_small_setup || rg_small_releasing || w_data_in_accept || w_token_in_accept || w_data_out_activity || w_token_out_activity || pw_shuffle_index_ack || w_rt_data_accept || rt_output_ack;
     endmethod
 
     method Action print_stats();
