@@ -11,6 +11,20 @@ import re
 import sys
 from pathlib import Path
 
+REQUIRED_RETILE_CHECKS = (
+    "bp1d_128tiles_ok",
+    "bp2d_4batches_ok",
+    "bp_oc_1280tiles_ok",
+    "splitcols_ok",
+    "accumcols_ok",
+    "accum2d_ok",
+    "split2d_ok",
+    "partial_end_ok",
+    "unblock_gt16_ok",
+    "bcnt128_ok",
+    "ragged_end_ok",
+)
+
 
 def parse_logs(retile_log: Path, ablation_log: Path) -> dict:
     metrics: dict = {"retile_transpose": {}, "moe_ablation": {}}
@@ -534,9 +548,14 @@ def main() -> int:
     if missing:
         print(f"ERROR: Failed to parse expected PASS metrics from: {', '.join(missing)}", file=sys.stderr)
         return 1
-    failed_checks = [k for k, ok in metrics["retile_transpose"].get("checks", {}).items() if not ok]
-    if failed_checks:
-        print(f"ERROR: RetileTranspose sub-checks failed: {', '.join(failed_checks)}", file=sys.stderr)
+    checks = metrics["retile_transpose"].get("checks", {})
+    missing_checks = [k for k in REQUIRED_RETILE_CHECKS if k not in checks]
+    failed_checks = [k for k, ok in checks.items() if not ok]
+    if missing_checks or failed_checks:
+        if missing_checks:
+            print(f"ERROR: RetileTranspose sub-checks missing: {', '.join(missing_checks)}", file=sys.stderr)
+        if failed_checks:
+            print(f"ERROR: RetileTranspose sub-checks failed: {', '.join(failed_checks)}", file=sys.stderr)
         return 1
 
     metrics_path = args.out_dir / "retile_perf_metrics.json"

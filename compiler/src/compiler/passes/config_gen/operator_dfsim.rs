@@ -72,13 +72,13 @@ pub fn export(
             let cfg = configs
                 .get(&id)
                 .ok_or_else(|| format!("No PMU config for node {id}"))?;
-            if let PMUCfg::Bufferize { repeat_count, .. } = cfg {
-                if *repeat_count > 0 {
-                    input_ports[1] = None;
-                    output_ports[0] = None;
-                    ins.retain(|c| *c != b.token_requests[0]);
-                    outs.retain(|c| *c != b.token_outputs[0]);
-                }
+            if matches!(cfg, PMUCfg::RetileTranspose { .. })
+                || matches!(cfg, PMUCfg::Bufferize { repeat_count, .. } if *repeat_count > 0)
+            {
+                input_ports[1] = None;
+                output_ports[0] = None;
+                ins.retain(|c| *c != b.token_requests[0]);
+                outs.retain(|c| *c != b.token_outputs[0]);
             }
             (
                 "Bufferize",

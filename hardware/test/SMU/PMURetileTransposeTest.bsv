@@ -26,7 +26,7 @@ module mkPMURetileTransposeTest(Empty);
     Reg#(UInt#(32)) long_gaps_gt1 <- mkReg(0);
     Reg#(UInt#(32)) unblock_cycles <- mkReg(0);
     Reg#(UInt#(32)) unblock_gaps_gt1 <- mkReg(0);
-    Reg#(UInt#(4)) test_phase <- mkReg(0);
+    Reg#(UInt#(5)) test_phase <- mkReg(0);
     Reg#(Bool) phase_active <- mkReg(False);
     Reg#(Bool) oc_wr_want_seen <- mkConfigReg(False);
     Reg#(Bool) oc_rd_want_seen <- mkConfigReg(False);
@@ -39,11 +39,11 @@ module mkPMURetileTransposeTest(Empty);
         cycle <= cycle + 1;
     endrule
 
-    rule timeout (cycle == 40000);
+    rule timeout (cycle == 60000);
         $fatal(1, "PMURetileTransposeTest timeout at phase %0d in=%0d out=%0d", test_phase, in_idx, out_idx);
     endrule
 
-    // Verify off-chip credit-want signals stay False in on-chip phases (0..6, 8..12),
+    // Verify off-chip credit-want signals stay False in on-chip phases (0..6, 8..15),
     // and reactively grant throttled credits in Phase 7 (off-chip spillover).
     rule credits;
         Bool rd_want = dut.offchip_read_credit_wanted();
@@ -235,6 +235,66 @@ module mkPMURetileTransposeTest(Empty);
             for (Integer c = 0; c < ts; c = c + 1) begin
                 Bit#(SizeOf#(Scalar)) val = encodeScalar(src_beat, src_row, fromInteger(c));
                 tile = tile | (zeroExtend(val) << ((r * ts + c) * sw));
+            end
+        end
+        return tile;
+    endfunction
+
+    function Tile expectedUnblockGt16Tile(UInt#(32) idx);
+        UInt#(32) chunk = idx / 16;
+        UInt#(32) r = idx % 16;
+        UInt#(32) b = chunk / 2;
+        UInt#(32) sub = chunk % 2;
+        UInt#(32) chunk_len = (sub == 0) ? 16 : 4;
+        UInt#(32) src_base = b * 20 + sub * 16;
+        Tile tile = 0;
+        Integer sw = valueOf(SizeOf#(Scalar));
+        Integer ts = valueOf(TILE_SIZE);
+        for (Integer t = 0; t < ts; t = t + 1) begin
+            if (fromInteger(t) < chunk_len) begin
+                UInt#(32) src_tile = src_base + fromInteger(t);
+                for (Integer c = 0; c < ts; c = c + 1) begin
+                    Bit#(SizeOf#(Scalar)) val = encodeScalar(src_tile, r, fromInteger(c));
+                    tile = tile | (zeroExtend(val) << ((t * ts + c) * sw));
+                end
+            end
+        end
+        return tile;
+    endfunction
+
+    function Tile expectedBcnt128Tile(UInt#(32) idx);
+        UInt#(32) b = idx / 16;
+        UInt#(32) r = idx % 16;
+        Tile tile = 0;
+        Integer sw = valueOf(SizeOf#(Scalar));
+        Integer ts = valueOf(TILE_SIZE);
+        for (Integer t = 0; t < 2; t = t + 1) begin
+            UInt#(32) src_tile = fromInteger(t) * 128 + b;
+            for (Integer c = 0; c < ts; c = c + 1) begin
+                Bit#(SizeOf#(Scalar)) val = encodeScalar(src_tile, r, fromInteger(c));
+                tile = tile | (zeroExtend(val) << ((t * ts + c) * sw));
+            end
+        end
+        return tile;
+    endfunction
+
+    function Tile expectedRaggedEndTile(UInt#(32) idx);
+        UInt#(32) chunk = idx / 16;
+        UInt#(32) r = idx % 16;
+        UInt#(32) b = chunk / 2;
+        UInt#(32) sub = chunk % 2;
+        UInt#(32) chunk_len = (sub == 0) ? 16 : 4;
+        UInt#(32) src_base = b * 20 + sub * 16;
+        Tile tile = 0;
+        Integer sw = valueOf(SizeOf#(Scalar));
+        Integer ts = valueOf(TILE_SIZE);
+        for (Integer t = 0; t < ts; t = t + 1) begin
+            UInt#(32) src_tile = src_base + fromInteger(t);
+            if (fromInteger(t) < chunk_len && src_tile < 21) begin
+                for (Integer c = 0; c < ts; c = c + 1) begin
+                    Bit#(SizeOf#(Scalar)) val = encodeScalar(src_tile, r, fromInteger(c));
+                    tile = tile | (zeroExtend(val) << ((t * ts + c) * sw));
+                end
             end
         end
         return tile;
@@ -732,6 +792,106 @@ module mkPMURetileTransposeTest(Empty);
         endcase
     endrule
 
+    // Phase 13: Retile_Unblock with n_tok=20 (> 16, 2 chunks [16, 4]), b_cnt=2
+    // 40 tiles in -> 4 chunks x 16 = 64 tiles out (chunk boundaries st=1, batch end st=2)
+    rule feed_unblock_gt16 (phase_active && test_phase == 13 && in_idx <= 40);
+        if (in_idx < 40) begin
+            StopToken st = (in_idx == 39) ? 2 : ((in_idx == 19) ? 1 : 0);
+            dut.data_in.datain(pack(ChannelMessage {
+                id: gid, body: tagged Tag_Data tuple3(tagged Tag_Tile makeFullTile(in_idx), st, 0)
+            }));
+        end else begin
+            dut.data_in.datain(pack(ChannelMessage { id: gid, body: tagged Tag_EndToken }));
+        end
+    endrule
+    rule acc_unblock_gt16 (phase_active && test_phase == 13 && in_idx <= 40 && dut.data_in.accept);
+        in_idx <= in_idx + 1;
+    endrule
+    rule drain_unblock_gt16 (phase_active && test_phase == 13 && !end_seen &&& dut.data_out.dataout matches tagged Valid .raw);
+        ChannelMessage cm = unpack(raw);
+        dut.data_out.ack;
+        case (cm.body) matches
+            tagged Tag_Data {.d, .st, .lt}: begin
+                Tile exp = expectedUnblockGt16Tile(out_idx);
+                StopToken exp_st = (out_idx == 63) ? 2 : ((out_idx % 16 == 15) ? 1 : 0);
+                if (d != tagged Tag_Tile exp || st != exp_st)
+                    $fatal(1, "UnblockGt16 mismatch at %0d st=%0d exp_st=%0d", out_idx, st, exp_st);
+                out_idx <= out_idx + 1;
+            end
+            tagged Tag_EndToken: begin
+                if (out_idx != 64) $fatal(1, "UnblockGt16 early End at %0d", out_idx);
+                end_seen <= True;
+            end
+        endcase
+    endrule
+
+    // Phase 14: Retile_Reblock with b_cnt=128 hidden tiles, n_tok=2 (UInt#(12) widening test)
+    // 256 tiles in -> 128 hidden blocks x 16 = 2048 tiles out (all on-chip)
+    rule feed_bcnt128 (phase_active && test_phase == 14 && in_idx <= 256);
+        if (in_idx < 256) begin
+            StopToken st = (in_idx == 255) ? 2 : ((in_idx == 127) ? 1 : 0);
+            dut.data_in.datain(pack(ChannelMessage {
+                id: gid, body: tagged Tag_Data tuple3(tagged Tag_Tile makeFullTile(in_idx), st, 0)
+            }));
+        end else begin
+            dut.data_in.datain(pack(ChannelMessage { id: gid, body: tagged Tag_EndToken }));
+        end
+    endrule
+    rule acc_bcnt128 (phase_active && test_phase == 14 && in_idx <= 256 && dut.data_in.accept);
+        in_idx <= in_idx + 1;
+    endrule
+    rule drain_bcnt128 (phase_active && test_phase == 14 && !end_seen &&& dut.data_out.dataout matches tagged Valid .raw);
+        ChannelMessage cm = unpack(raw);
+        dut.data_out.ack;
+        case (cm.body) matches
+            tagged Tag_Data {.d, .st, .lt}: begin
+                Tile exp = expectedBcnt128Tile(out_idx);
+                StopToken exp_st = (out_idx == 2047) ? 2 : ((out_idx % 16 == 15) ? 1 : 0);
+                if (d != tagged Tag_Tile exp || st != exp_st)
+                    $fatal(1, "Bcnt128 mismatch at %0d st=%0d exp_st=%0d", out_idx, st, exp_st);
+                out_idx <= out_idx + 1;
+            end
+            tagged Tag_EndToken: begin
+                if (out_idx != 2048) $fatal(1, "Bcnt128 early End at %0d", out_idx);
+                end_seen <= True;
+            end
+        endcase
+    endrule
+
+    // Phase 15: Ragged partial batch Tag_EndToken in Retile_Unblock (rank=2)
+    // b=0 has n_tok=20 tiles (st=1 at tile 19), b=1 has 1 tile (st=0) then Tag_EndToken.
+    // 21 tiles in -> 4 chunks x 16 = 64 tiles out with zero-padded missing tiles (no OOB read/credit).
+    rule feed_ragged_end (phase_active && test_phase == 15 && in_idx <= 21);
+        if (in_idx < 21) begin
+            StopToken st = (in_idx == 19) ? 1 : 0;
+            dut.data_in.datain(pack(ChannelMessage {
+                id: gid, body: tagged Tag_Data tuple3(tagged Tag_Tile makeFullTile(in_idx), st, 0)
+            }));
+        end else begin
+            dut.data_in.datain(pack(ChannelMessage { id: gid, body: tagged Tag_EndToken }));
+        end
+    endrule
+    rule acc_ragged_end (phase_active && test_phase == 15 && in_idx <= 21 && dut.data_in.accept);
+        in_idx <= in_idx + 1;
+    endrule
+    rule drain_ragged_end (phase_active && test_phase == 15 && !end_seen &&& dut.data_out.dataout matches tagged Valid .raw);
+        ChannelMessage cm = unpack(raw);
+        dut.data_out.ack;
+        case (cm.body) matches
+            tagged Tag_Data {.d, .st, .lt}: begin
+                Tile exp = expectedRaggedEndTile(out_idx);
+                StopToken exp_st = (out_idx == 15 || out_idx == 31 || out_idx == 47) ? 1 : 0;
+                if (d != tagged Tag_Tile exp || st != exp_st)
+                    $fatal(1, "RaggedEnd mismatch at %0d st=%0d exp_st=%0d", out_idx, st, exp_st);
+                out_idx <= out_idx + 1;
+            end
+            tagged Tag_EndToken: begin
+                if (out_idx != 64) $fatal(1, "RaggedEnd early End at %0d", out_idx);
+                end_seen <= True;
+            end
+        endcase
+    endrule
+
     mkAutoFSM(seq
         // Phase 0: Retile_Reblock (32 tiles, II=1 Tile/cycle)
         dut.configure(mkRtCfg(Retile_Reblock, 16, 16, 1, 16));
@@ -829,8 +989,29 @@ module mkPMURetileTransposeTest(Empty);
         await(end_seen);
         action phase_active <= False; endaction
 
+        // Phase 13: Retile_Unblock with n_tok=20 (> 16, 2 chunks [16, 4]), b_cnt=2
+        dut.configure(mkRtCfg(Retile_Unblock, 16, 16, 2, 16));
+        dut.configuration_applied();
+        action phase_start <= cycle; in_idx <= 0; out_idx <= 0; end_seen <= False; test_phase <= 13; phase_active <= True; endaction
+        await(end_seen);
+        action phase_active <= False; endaction
+
+        // Phase 14: Retile_Reblock with b_cnt=128 hidden tiles, n_tok=2 (UInt#(12) widening)
+        dut.configure(mkRtCfg(Retile_Reblock, 16, 16, 2, 16));
+        dut.configuration_applied();
+        action phase_start <= cycle; in_idx <= 0; out_idx <= 0; end_seen <= False; test_phase <= 14; phase_active <= True; endaction
+        await(end_seen);
+        action phase_active <= False; endaction
+
+        // Phase 15: Ragged partial batch Tag_EndToken in Retile_Unblock (b=0: 20 tiles, b=1: 1 tile + EndToken)
+        dut.configure(mkRtCfg(Retile_Unblock, 16, 16, 2, 16));
+        dut.configuration_applied();
+        action phase_start <= cycle; in_idx <= 0; out_idx <= 0; end_seen <= False; test_phase <= 15; phase_active <= True; endaction
+        await(end_seen);
+        action phase_active <= False; endaction
+
         action
-            $display("PASS RETILE_TRANSPOSE reblock_32tiles_cycles=%0d gaps_gt1=%0d accum4_cycles=%0d split8_cycles=%0d long2048_512tiles_cycles=%0d long_gaps_gt1=%0d unblock2048_128tiles_cycles=%0d unblock_gaps_gt1=%0d bp1d_128tiles_ok=1 bp2d_4batches_ok=1 bp_oc_1280tiles_ok=1 splitcols_ok=1 accumcols_ok=1 accum2d_ok=1 split2d_ok=1 partial_end_ok=1",
+            $display("PASS RETILE_TRANSPOSE reblock_32tiles_cycles=%0d gaps_gt1=%0d accum4_cycles=%0d split8_cycles=%0d long2048_512tiles_cycles=%0d long_gaps_gt1=%0d unblock2048_128tiles_cycles=%0d unblock_gaps_gt1=%0d bp1d_128tiles_ok=1 bp2d_4batches_ok=1 bp_oc_1280tiles_ok=1 splitcols_ok=1 accumcols_ok=1 accum2d_ok=1 split2d_ok=1 partial_end_ok=1 unblock_gt16_ok=1 bcnt128_ok=1 ragged_end_ok=1",
                 reblock_cycles, reblock_gaps_gt1, accum4_cycles, split8_cycles, long_reblock_cycles, long_gaps_gt1, unblock_cycles, unblock_gaps_gt1);
             $finish(0);
         endaction

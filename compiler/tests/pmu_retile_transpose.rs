@@ -350,3 +350,75 @@ fn retile_transpose_rejects_repeat_count_over_u16() {
     let ch_k = HashMap::from([(out_ch, 0)]);
     let _ = collect_pmu_cfg_for_group(&vec![Box::new(rb)], &[0], &ch_k, &in_lane, 0);
 }
+
+#[test]
+fn operator_dfsim_strips_token_self_loop_for_retile_transpose_bufferize() {
+    let (data_in, data_out, tok_loop) = (ChannelID::new(), ChannelID::new(), ChannelID::new());
+    let reader = nodes::AddressReader::new_with_tile_size(
+        data_in,
+        0,
+        hw_tile(),
+        vec![SymTileDim::Static(1)],
+        vec![SymTileDim::Static(1)],
+        vec![SymTileDim::Static(1)],
+        false,
+        Scalar::FP32(0.0),
+    );
+    let mut buf = nodes::Bufferize::new_with_tile_size(data_in, tok_loop, 2, hw_tile());
+    buf.token_requests = vec![tok_loop];
+    buf.data_outputs = vec![data_out];
+    buf.accum_rank = Some(4);
+    buf.accum_fn = Some(nodes::BufferizeAccumFn::RetileRow);
+    let buf_id = buf.get_id();
+    let writer = nodes::AddressWriter::new_with_tile_size(
+        data_out,
+        1,
+        hw_tile(),
+        vec![SymTileDim::Static(1)],
+        Scalar::FP32(0.0),
+    );
+
+    let graph: Vec<Box<dyn Node>> = vec![Box::new(reader), Box::new(buf), Box::new(writer)];
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "operator_dfsim_retile_transpose_test_{}_{}",
+        std::process::id(),
+        buf_id
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+
+    compiler::compiler::passes::config_gen::operator_dfsim::export(&graph, &tmp_dir, 16)
+        .expect("operator_dfsim::export should succeed");
+
+    let bsv = std::fs::read_to_string(tmp_dir.join("OperatorConfigs.bsv"))
+        .expect("OperatorConfigs.bsv missing");
+    assert!(
+        bsv.contains("Tag_RetileTranspose"),
+        "expected lowered Bufferize to emit Tag_RetileTranspose in OperatorConfigs.bsv"
+    );
+
+    let graph_json: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(tmp_dir.join("graph.json")).expect("graph.json missing"),
+    )
+    .expect("valid graph.json");
+
+    let nodes_arr = graph_json["nodes"].as_array().expect("nodes array");
+    let buf_node = nodes_arr
+        .iter()
+        .find(|n| n["id"].as_u64() == Some(buf_id as u64))
+        .expect("Bufferize node in graph.json");
+    let buf_inputs = buf_node["inputs"].as_array().expect("inputs array");
+    let buf_outputs = buf_node["outputs"].as_array().expect("outputs array");
+    assert!(buf_inputs[0].is_u64(), "data input port 0 must remain connected");
+    assert!(buf_inputs[1].is_null(), "token input port 1 must be stripped");
+    assert!(buf_outputs[0].is_null(), "token output port 0 must be stripped");
+    assert!(buf_outputs[1].is_u64(), "data output port 1 must remain connected");
+
+    let links = graph_json["links"].as_array().expect("links array");
+    assert_eq!(links.len(), 2, "expected only reader->buf and buf->writer links, got {links:?}");
+    assert!(
+        links.iter().all(|l| l["source"] != l["target"]),
+        "dangling token self-loop link must not be emitted: {links:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

@@ -462,3 +462,121 @@ fn retile_mem_stage_ragged_partial_batch_end_token_no_panic() {
     }
     assert!(saw_end);
 }
+
+fn run_retile_unblock_chunked_case(n_tok: usize, b_cnt: usize) {
+    let mut sim = Simulation::new();
+    let (mu, ins, outs) = build(&mut sim);
+    mu.reconfigure_mem(Some(ReconfigurableMemoryUnitConfig::RetileTranspose(
+        RetileTransposeConfig {
+            data_input_idx: 0,
+            data_output_idx: 1,
+            mode: RetileOpMode::RetileUnblock,
+            in_granularity: TILE_SIZE,
+            out_granularity: TILE_SIZE,
+            rank: 2,
+            block_tiles: TILE_SIZE,
+            repeat_count: 1,
+        },
+    )));
+
+    let mut msgs = Vec::new();
+    for b in 0..b_cnt {
+        for t in 0..n_tok {
+            let mut tile = Tile::zero();
+            for r in 0..TILE_SIZE {
+                for c in 0..TILE_SIZE {
+                    tile.vals[r * TILE_SIZE + c] =
+                        ((b as i64) << 16) | ((t as i64) << 8) | ((r * TILE_SIZE + c) as i64);
+                }
+            }
+            let st = if t + 1 == n_tok {
+                if b + 1 == b_cnt { 2 } else { 1 }
+            } else {
+                0
+            };
+            msgs.push(ChannelMessage::inner(Data::Tile(tile), st, 0, 0, gid()));
+        }
+    }
+    msgs.push(ChannelMessage::inner(Data::Tile(Tile::zero()), 0, 1, 0, gid()));
+
+    let mut idx = 0usize;
+    let mut out = Vec::new();
+    for _ in 0..2000 {
+        if idx < msgs.len() && ins[0].not_full() {
+            ins[0].enq(msgs[idx].clone());
+            ins[0].commit();
+            idx += 1;
+        }
+        if outs[1].not_empty() {
+            let m = outs[1].first();
+            outs[1].deq();
+            outs[1].commit();
+            let is_end = matches!(m.body, ChannelMessageBody::Inner((_, _, 1, _)));
+            out.push(m);
+            if is_end {
+                break;
+            }
+        }
+        sim.run(1);
+    }
+
+    let n_chunks = n_tok.div_ceil(TILE_SIZE);
+    let expected_data_beats = b_cnt * n_chunks * TILE_SIZE;
+    assert_eq!(
+        out.len(),
+        expected_data_beats + 1,
+        "RetileUnblock n_tok={n_tok} b_cnt={b_cnt}: expected {expected_data_beats} data beats + end"
+    );
+
+    let mut pos = 0usize;
+    for b in 0..b_cnt {
+        for chunk in 0..n_chunks {
+            let chunk_start = chunk * TILE_SIZE;
+            let chunk_len = (n_tok - chunk_start).min(TILE_SIZE);
+            let is_last_chunk_of_batch = b + 1 == b_cnt && chunk + 1 == n_chunks;
+            for r in 0..TILE_SIZE {
+                let exp_st = if r + 1 == TILE_SIZE {
+                    if is_last_chunk_of_batch { 2 } else { 1 }
+                } else {
+                    0
+                };
+                if let ChannelMessageBody::Inner((Data::Tile(got), st, 0, _)) = &out[pos].body {
+                    assert_eq!(
+                        *st, exp_st,
+                        "n_tok={n_tok} b={b} chunk={chunk} r={r} st mismatch"
+                    );
+                    for k in 0..TILE_SIZE {
+                        for c in 0..TILE_SIZE {
+                            let exp = if k < chunk_len {
+                                let t = chunk_start + k;
+                                ((b as i64) << 16)
+                                    | ((t as i64) << 8)
+                                    | ((r * TILE_SIZE + c) as i64)
+                            } else {
+                                0
+                            };
+                            assert_eq!(
+                                got.vals[k * TILE_SIZE + c],
+                                exp,
+                                "n_tok={n_tok} b={b} chunk={chunk} r={r} k={k} c={c} data mismatch"
+                            );
+                        }
+                    }
+                } else {
+                    panic!("unexpected RetileUnblock msg at pos={pos}");
+                }
+                pos += 1;
+            }
+        }
+    }
+    assert!(matches!(
+        out.last().unwrap().body,
+        ChannelMessageBody::Inner((_, _, 1, _))
+    ));
+}
+
+#[test]
+fn retile_unblock_chunks_over_16_and_32_tokens() {
+    run_retile_unblock_chunked_case(20, 2);
+    run_retile_unblock_chunked_case(40, 2);
+}

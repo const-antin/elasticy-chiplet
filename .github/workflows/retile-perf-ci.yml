@@ -42,7 +42,7 @@ jobs:
             TOPMODULE=mkPMURetileTransposeTest \
             BSC_DEFS="-D SIM_SCALAR_BITS=4" | tee ci-out/retile-perf/retile_transpose.log
           grep -q "PASS RETILE_TRANSPOSE" ci-out/retile-perf/retile_transpose.log
-          for flag in bp1d_128tiles_ok=1 bp2d_4batches_ok=1 bp_oc_1280tiles_ok=1 splitcols_ok=1 accumcols_ok=1 accum2d_ok=1 split2d_ok=1 partial_end_ok=1; do
+          for flag in bp1d_128tiles_ok=1 bp2d_4batches_ok=1 bp_oc_1280tiles_ok=1 splitcols_ok=1 accumcols_ok=1 accum2d_ok=1 split2d_ok=1 partial_end_ok=1 unblock_gt16_ok=1 bcnt128_ok=1 ragged_end_ok=1; do
             grep -q "$flag" ci-out/retile-perf/retile_transpose.log
           done
       - name: Run PMUMoEAblationTest (16-row split/accum vs Reblock/Unblock ablation)

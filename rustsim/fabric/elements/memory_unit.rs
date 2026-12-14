@@ -527,6 +527,9 @@ impl MemoryUnit {
                 st_ref.write_slot = (ws + 1) % RETILE_BUF_SLOTS;
                 st_ref.slots_used += 1;
             } else {
+                let chunk_pos = st_ref.mem_rd_t % TILE_SIZE;
+                let chunk_end = t_last || chunk_pos == TILE_SIZE - 1;
+                let chunk_len = chunk_pos + 1;
                 for b in 0..TILE_SIZE {
                     let r = (b + TILE_SIZE - (ws % TILE_SIZE)) % TILE_SIZE;
                     for c in 0..TILE_SIZE {
@@ -535,7 +538,7 @@ impl MemoryUnit {
                 }
                 let blk_st = if batch_last {
                     if rep_last { raw_st } else { raw_st.max(1) }
-                } else if t_last {
+                } else if chunk_end {
                     1
                 } else {
                     0
@@ -545,8 +548,8 @@ impl MemoryUnit {
                 st_ref.slot_rows[ws] = TILE_SIZE;
                 st_ref.write_slot = (ws + 1) % RETILE_BUF_SLOTS;
                 st_ref.slots_used += 1;
-                if t_last {
-                    st_ref.blk_len_q.push_back(n_tok);
+                if chunk_end {
+                    st_ref.blk_len_q.push_back(chunk_len);
                 }
             }
             if batch_last {
