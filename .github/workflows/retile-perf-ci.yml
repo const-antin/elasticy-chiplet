@@ -48,35 +48,64 @@ jobs:
             TOPMODULE=mkPMUMoEAblationTest \
             BSC_DEFS="-D SIM_SCALAR_BITS=4" | tee ci-out/retile-perf/moe_ablation.log
           grep -q "PASS MOE_ABLATION" ci-out/retile-perf/moe_ablation.log
+      - name: Generate Retiling Performance Plots & Metrics JSON
+        if: always()
+        run: |
+          python3 scripts/plot_retile_perf.py \
+            --retile-log ci-out/retile-perf/retile_transpose.log \
+            --ablation-log ci-out/retile-perf/moe_ablation.log \
+            --out-dir ci-out/retile-perf
+      - name: Upload Retiling Performance Visualizations Artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: retile-transpose-perf-plots
+          path: |
+            ci-out/retile-perf/retile_transpose_performance.png
+            ci-out/retile-perf/retile_perf_metrics.json
+            ci-out/retile-perf/retile_transpose.log
+            ci-out/retile-perf/moe_ablation.log
+          if-no-files-found: ignore
       - name: Publish Retiling Performance Summary
         if: always()
         run: |
           python3 - <<'EOF'
-          import os, re
+          import json, os
           from pathlib import Path
 
-          rt_log = Path("ci-out/retile-perf/retile_transpose.log")
-          moe_log = Path("ci-out/retile-perf/moe_ablation.log")
-
-          lines = ["## PMU RetileTranspose Performance Summary", ""]
-          if rt_log.is_file():
-              text = rt_log.read_text(errors="replace")
-              for m in re.finditer(r"PASS.*", text):
-                  lines.append(f"- `{m.group(0).strip()}`")
-          if moe_log.is_file():
-              text = moe_log.read_text(errors="replace")
-              m = re.search(
-                  r"PASS MOE_ABLATION old_split16to1=(\d+) old_accum1to16=(\d+) new_reblock=(\d+) new_unblock=(\d+)",
-                  text,
-              )
-              if m:
-                  osplit, oaccum, nreb, nunb = map(int, m.groups())
+          metrics_path = Path("ci-out/retile-perf/retile_perf_metrics.json")
+          lines = ["## PMU RetileTranspose Performance & II Summary", ""]
+          if metrics_path.is_file():
+              d = json.loads(metrics_path.read_text())
+              ab = d.get("moe_ablation", {})
+              rt = d.get("retile_transpose", {})
+              if ab:
+                  osplit = ab["old_split16to1_cycles"]
+                  oaccum = ab["old_accum1to16_cycles"]
+                  nreb = ab["new_reblock_cycles"]
+                  nunb = ab["new_unblock_cycles"]
                   lines += [
+                      "### MoE 16×2048 Retile Ablation",
                       "",
                       "| Mode | Old (1-row beat) | New (RetileTranspose) | Speedup |",
                       "|---|---:|---:|---:|",
                       f"| Split / Reblock (16×2048) | `{osplit}` cycles | `{nreb}` cycles | `{osplit / nreb:.2f}×` |",
                       f"| Accum / Unblock (16×2048) | `{oaccum}` cycles | `{nunb}` cycles | `{oaccum / nunb:.2f}×` |",
+                      "",
+                  ]
+              if rt:
+                  lines += [
+                      "### PMU RetileTranspose Latency & Streaming II",
+                      "",
+                      "| Mode | Cycles | Gaps > 1 | Beats at II=1 | Est. Output II |",
+                      "|---|---:|---:|---:|---:|",
+                      f"| `Retile_Reblock` (32 tiles) | `{rt['reblock_32tiles_cycles']}` | `{rt['reblock_32tiles_gaps_gt1']}` | `{100.0*(32-rt['reblock_32tiles_gaps_gt1'])/32:.1f}%` | `{1.0+rt['reblock_32tiles_gaps_gt1']/32:.2f}` |",
+                      f"| `Retile_AccumRows` (4→16 + flush) | `{rt['accum4_cycles']}` | `-` | `-` | `-` |",
+                      f"| `Retile_SplitRows` (16→8) | `{rt['split8_cycles']}` | `-` | `-` | `-` |",
+                      f"| `Retile_Reblock` (2048, 512 tiles) | `{rt['long2048_512tiles_cycles']}` | `{rt['long2048_gaps_gt1']}` | `{100.0*(512-rt['long2048_gaps_gt1'])/512:.1f}%` | `{1.0+rt['long2048_gaps_gt1']/512:.2f}` |",
+                      f"| `Retile_Unblock` (2048, 128 tiles) | `{rt['unblock2048_128tiles_cycles']}` | `{rt['unblock2048_gaps_gt1']}` | `{100.0*(128-rt['unblock2048_gaps_gt1'])/128:.1f}%` | `{1.0+rt['unblock2048_gaps_gt1']/128:.2f}` |",
+                      "",
+                      "Visualizations (`retile_transpose_performance.png`) and metrics (`retile_perf_metrics.json`) are attached as artifact `retile-transpose-perf-plots`.",
                   ]
           out = "\n".join(lines) + "\n"
           print(out)
