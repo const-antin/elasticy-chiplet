@@ -29,7 +29,7 @@ import HybridVCProtocol::*;
 // Boundary-only buffering for a pipelined forward/return credit loop.
 // Connection bookkeeping and interior router banks remain independent.
 `ifndef HYBRID_BOUNDARY_EXTRA_SLOTS
-`define HYBRID_BOUNDARY_EXTRA_SLOTS 1
+`define HYBRID_BOUNDARY_EXTRA_SLOTS 2
 `endif
 typedef `HYBRID_BOUNDARY_EXTRA_SLOTS HybridBoundaryExtraSlots;
 typedef TAdd#(HybridVCDepth, HybridBoundaryExtraSlots) HybridBoundaryDataWindow;
@@ -294,7 +294,7 @@ import HybridVCProtocol::*;
 // Boundary-only buffering for a pipelined forward/return credit loop.
 // Connection bookkeeping and interior router banks remain independent.
 `ifndef HYBRID_BOUNDARY_EXTRA_SLOTS
-`define HYBRID_BOUNDARY_EXTRA_SLOTS 2
+`define HYBRID_BOUNDARY_EXTRA_SLOTS 3
 `endif
 typedef `HYBRID_BOUNDARY_EXTRA_SLOTS HybridBoundaryExtraSlots;
 typedef TAdd#(HybridVCDepth, HybridBoundaryExtraSlots) HybridBoundaryDataWindow;

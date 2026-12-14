@@ -484,7 +484,6 @@ def main() -> None:
     defines = [
         "-D", "HYBRID_VC",
         "-D", "HYBRID_HIERARCHICAL",
-        "-D", "HYBRID_BOUNDARY_EXTRA_SLOTS=2",
         "-D", "DAM_SPLIT_LOWER",
         "-D", "CHIPLET_SYSTEM",
         "-D", "CHIPLET_GRID_N=2",
@@ -546,7 +545,6 @@ def main() -> None:
         "defines": [
             "HYBRID_VC",
             "HYBRID_HIERARCHICAL",
-            "HYBRID_BOUNDARY_EXTRA_SLOTS=2",
             "DAM_SPLIT_LOWER",
             "CHIPLET_SYSTEM",
             "CHIPLET_GRID_N=2",
