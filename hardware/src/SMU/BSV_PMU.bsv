@@ -7861,13 +7861,18 @@ module mkBSV_PMU#(
             Bit#(SharedPageBits) cand_wpage = ctx_tail_page[i];
             if (!isValid(ooo_drop_victim) && ctx_valid[i][0] && ctx_sid[i] == vsid
                 && (!isValid(fifo_output_owner) || fromInteger(i) != active_read_ctx)
-                && (shared_closed || fromInteger(i) != active_write_ctx)
                 && ctx_has_page[i] && ctx_tiles[i] > 0
                 && shared_remote[1][cand_wpage] == 0)
                 ooo_drop_victim = tagged Valid fromInteger(i);
         end
     end
-    rule do_ooo_tail_drop (ooo_tail_drop_en && fifo_can_rewind && fifo_in_order_demand
+    Bool regular_exec_pressure = configured == CONFIGURED
+        && !isValid(fifo_output_owner)
+        && !regular_pmu_can_alloc_local;
+    rule do_ooo_tail_drop (ooo_tail_drop_en && fifo_can_rewind
+                           && (fifo_in_order_demand || regular_exec_pressure)
+                           && (!fifo_reservations || shared_write == shared_reserved)
+                           && !isValid(w_fifo_data_in)
                            && freelist.num_free() <= 8
                            && !fifo_ooo_dropped.notEmpty
                            &&& ooo_drop_victim matches tagged Valid .c);

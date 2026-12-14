@@ -19,6 +19,7 @@ interface QueuedIOPrefetch;
     method Bool request_is_ooo();
     method Bool in_order_ready();
     method Maybe#(StreamID) last_ooo_sid();
+    method Maybe#(StreamID) highest_loaded_sid_after(PrefetchOrder exec_order, Bit#(MAX_STREAM_IDS_PER_TYPE) loaded);
     method Bool can_rewind();
     method ActionValue#(Maybe#(PrefetchOrder)) rewind_sid(StreamID sid, UInt#(16) count);
     interface Vector#(2,Put#(ChannelMessageBits)) triggers;
@@ -169,6 +170,7 @@ module mkQueuedIOPrefetch#(FIFOF#(ChannelMessageBits) output_fifo)(QueuedIOPrefe
     method Bool request_is_ooo=engine.request_is_ooo;
     method Bool in_order_ready=engine.in_order_ready;
     method Maybe#(StreamID) last_ooo_sid=engine.last_ooo_sid;
+    method Maybe#(StreamID) highest_loaded_sid_after(PrefetchOrder exec_order, Bit#(MAX_STREAM_IDS_PER_TYPE) loaded)=engine.highest_loaded_sid_after(exec_order, loaded);
 `ifndef QUEUED_IO_EXTERNAL
     method Bool can_rewind=engine.can_rewind && local_issued_cnt == 0;
 `else
