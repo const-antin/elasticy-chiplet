@@ -23,15 +23,7 @@ interface HybridUpperSetupNode#(numeric type pending_capacity);
 endinterface
 
 function Location upperHybridStep(Location here, Location target, Bool reverse_path);
-    Location next = here;
-    case (hybridUpperRoute(here, target, reverse_path))
-        HNorth: next.y = here.y - 1;
-        HSouth: next.y = here.y + 1;
-        HWest: next.x = here.x - 1;
-        HEast: next.x = here.x + 1;
-        default: next = here;
-    endcase
-    return next;
+    return hybridUpperNextHop(here, target, reverse_path);
 endfunction
 
 function HybridControl upperSetupReverse(HybridControl c, Location here, HybridControlTag tag);

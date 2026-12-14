@@ -1,0 +1,62 @@
+name: Private-Link Interconnect Perf CI
+
+on:
+  push:
+    branches:
+      - chiplet-main
+      - main
+  pull_request:
+    branches:
+      - chiplet-main
+      - main
+  workflow_dispatch:
+    inputs:
+      tiles:
+        description: "Number of data tiles per setting"
+        required: false
+        default: "2000"
+      min_steady_throughput:
+        description: "Minimum required steady-state throughput (tiles/CC)"
+        required: false
+        default: "0.95"
+
+concurrency:
+  group: interconnect-perf-ci-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  TMPDIR: /local/ssd/scratch/hossfeld/tmp
+
+jobs:
+  private-link-perf:
+    name: Private-Link Interconnect Perf (2000 Tiles)
+    runs-on: [self-hosted, lagos, elasticy-chiplet]
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+
+      - name: Initialize bsc-contrib submodule
+        run: |
+          git submodule update --init hardware/bsc-contrib
+
+      - name: Run Private-Link Interconnect Benchmark
+        run: |
+          mkdir -p "$TMPDIR" ci-out/interconnect-perf /local/ssd/scratch/hossfeld/ci-cache/interconnect-perf-build
+          python3 scripts/ci_interconnect_perf.py \
+            --out-dir "$PWD/ci-out/interconnect-perf" \
+            --build-dir /local/ssd/scratch/hossfeld/ci-cache/interconnect-perf-build \
+            --tiles "${{ inputs.tiles || '2000' }}" \
+            --min-steady-throughput "${{ inputs.min_steady_throughput || '0.95' }}"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: private-link-interconnect-perf
+          path: |
+            ci-out/interconnect-perf/private_link_perf.svg
+            ci-out/interconnect-perf/private_link_perf.json
+            ci-out/interconnect-perf/private_link_perf_summary.md
+            ci-out/interconnect-perf/sim.log
+          if-no-files-found: ignore
