@@ -35,14 +35,19 @@ jobs:
           git submodule update --init hardware/bsc-contrib compiler/step_perf_ir
       - name: Run PMURetileTransposeTest (functional + II=1 streaming throughput)
         run: |
+          set -euo pipefail
           mkdir -p "$TMPDIR" ci-out/retile-perf
           make -C hardware b_compile_mono b_link b_sim \
             TOPFILE=test/SMU/PMURetileTransposeTest.bsv \
             TOPMODULE=mkPMURetileTransposeTest \
             BSC_DEFS="-D SIM_SCALAR_BITS=4" | tee ci-out/retile-perf/retile_transpose.log
-          grep -q "PASS" ci-out/retile-perf/retile_transpose.log
+          grep -q "PASS RETILE_TRANSPOSE" ci-out/retile-perf/retile_transpose.log
+          for flag in bp1d_128tiles_ok=1 bp2d_4batches_ok=1 bp_oc_1280tiles_ok=1 splitcols_ok=1 accumcols_ok=1 accum2d_ok=1 split2d_ok=1 partial_end_ok=1; do
+            grep -q "$flag" ci-out/retile-perf/retile_transpose.log
+          done
       - name: Run PMUMoEAblationTest (16-row split/accum vs Reblock/Unblock ablation)
         run: |
+          set -euo pipefail
           make -C hardware b_compile_mono b_link b_sim \
             TOPFILE=test/SMU/PMUMoEAblationTest.bsv \
             TOPMODULE=mkPMUMoEAblationTest \
@@ -129,7 +134,10 @@ jobs:
       - name: Initialize submodules
         run: |
           git submodule update --init compiler/step_perf_ir
-      - name: Check compiler & rustsim build (pnr)
+      - name: Check compiler & rustsim build (pnr) and run retile tests
         run: |
+          set -euo pipefail
           mkdir -p "$TMPDIR"
-          cd compiler && cargo check --bin pnr
+          cd compiler
+          PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1 cargo check --bin pnr
+          PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1 cargo test --test pmu_retile_transpose --test rustsim_retile_transpose

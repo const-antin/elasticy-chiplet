@@ -953,6 +953,33 @@ pub fn extract_constant_from_typeless(f: &TypelessFunction) -> f32 {
     }
 }
 
+fn assert_retile_transpose_widths(
+    node_id: usize,
+    in_granularity: u32,
+    out_granularity: u32,
+    rank: u32,
+    block_tiles: u32,
+    repeat_count: u32,
+) {
+    assert!(
+        in_granularity <= 31,
+        "RetileTranspose in_granularity = {in_granularity} on node {node_id} exceeds UInt#(5) max 31"
+    );
+    assert!(
+        out_granularity <= 31,
+        "RetileTranspose out_granularity = {out_granularity} on node {node_id} exceeds UInt#(5) max 31"
+    );
+    assert_fits_stop_token(rank, "RetileTranspose rank", node_id);
+    assert!(
+        block_tiles <= 31,
+        "RetileTranspose block_tiles = {block_tiles} on node {node_id} exceeds UInt#(5) max 31"
+    );
+    assert!(
+        repeat_count <= 65_535,
+        "RetileTranspose repeat_count = {repeat_count} on node {node_id} exceeds UInt#(16) max 65535"
+    );
+}
+
 pub fn collect_compute_cfg_for_group(
     nodes: &Vec<Box<dyn Node>>, node_ids: &[usize],
     ch_k: &HashMap<ChannelID,u32>,      // node OUTPUT lanes
@@ -963,20 +990,13 @@ pub fn collect_compute_cfg_for_group(
         let n  = &nodes[idx];
         let id = n.get_id();
 
-        if let Some(ar) = n.as_any().downcast_ref::<nodes::AccumRetile>() {
-            let ii = *in_lane.get(&ar.get_inputs()[0]).expect("port missing") as u32;
-            let oo = *ch_k.get(&ar.get_outputs()[0]).expect("port missing") as u32;
-            m.insert(
-                id,
-                ComputeCfg::AccumRetile {
-                    rank: ar.rank as u32,
-                    input_idx: ii as i32,
-                    output_idx: oo as i32,
-                },
-            );
+        if n.as_any().is::<nodes::AccumRetile>() {
             continue;
         }
         if let Some(rs) = n.as_any().downcast_ref::<nodes::RetileStreamify>() {
+            if rs.filter_mask.is_none() {
+                continue;
+            }
             assert!(rs.filter_mask.is_none(), "masked retile extraction is not supported: no mask/offset input exists in the CU interface");
             let ii = *in_lane.get(&rs.get_inputs()[0]).expect("port missing") as i32;
             let oo = *ch_k.get(&rs.get_outputs()[0]).expect("port missing") as i32;
@@ -984,6 +1004,9 @@ pub fn collect_compute_cfg_for_group(
             continue;
         }
         if let Some(rs) = n.as_any().downcast_ref::<nodes::TiledRetileStreamify>() {
+            if rs.filter_mask.is_none() {
+                continue;
+            }
             assert!(rs.filter_mask.is_none(), "masked retile extraction is not supported: no mask/offset input exists in the CU interface");
             let ii = *in_lane.get(&rs.get_inputs()[0]).expect("port missing") as i32;
             let oo = *ch_k.get(&rs.get_outputs()[0]).expect("port missing") as i32;
@@ -1191,19 +1214,27 @@ pub fn collect_pmu_cfg_for_group(
                 nodes::AccumRetileAxis::Row => crate::compiler::elasticy::configs::RetileOpMode::RetileAccumRows,
                 nodes::AccumRetileAxis::Col => crate::compiler::elasticy::configs::RetileOpMode::RetileAccumCols,
             };
+            let in_granularity = ar.in_granularity.max(1) as u32;
+            let out_granularity = ar.retile_until.min(16).max(1) as u32;
+            let rank = ar.rank as u32;
+            let block_tiles = 16;
+            let repeat_count = 1;
+            assert_retile_transpose_widths(id, in_granularity, out_granularity, rank, block_tiles, repeat_count);
             m.insert(id, PMUCfg::RetileTranspose {
                 data_input_idx: di,
                 data_output_idx: do_,
                 mode,
-                in_granularity: ar.in_granularity.max(1) as u32,
-                out_granularity: ar.retile_until.min(16).max(1) as u32,
-                rank: ar.rank as u32,
-                block_tiles: 16,
-                repeat_count: 1,
+                in_granularity,
+                out_granularity,
+                rank,
+                block_tiles,
+                repeat_count,
             });
         }
         if let Some(rs) = n.as_any().downcast_ref::<nodes::RetileStreamify>() {
-            assert!(rs.filter_mask.is_none(), "masked retile extraction is not supported on PMU");
+            if rs.filter_mask.is_some() {
+                continue;
+            }
             let di = *in_lane.get(&rs.get_inputs()[0]).expect("RetileStreamify input missing") as i32;
             let do_ = *ch_k.get(&rs.get_outputs()[0]).expect("RetileStreamify output missing") as i32;
             let mode = if rs.split_row {
@@ -1211,6 +1242,7 @@ pub fn collect_pmu_cfg_for_group(
             } else {
                 crate::compiler::elasticy::configs::RetileOpMode::RetileSplitCols
             };
+            assert_retile_transpose_widths(id, 16, 1, 0, 16, 1);
             m.insert(id, PMUCfg::RetileTranspose {
                 data_input_idx: di,
                 data_output_idx: do_,
@@ -1223,7 +1255,9 @@ pub fn collect_pmu_cfg_for_group(
             });
         }
         if let Some(rs) = n.as_any().downcast_ref::<nodes::TiledRetileStreamify>() {
-            assert!(rs.filter_mask.is_none(), "masked retile extraction is not supported on PMU");
+            if rs.filter_mask.is_some() {
+                continue;
+            }
             let di = *in_lane.get(&rs.get_inputs()[0]).expect("TiledRetileStreamify input missing") as i32;
             let do_ = *ch_k.get(&rs.get_outputs()[0]).expect("TiledRetileStreamify output missing") as i32;
             let mode = if rs.split_row {
@@ -1239,6 +1273,7 @@ pub fn collect_pmu_cfg_for_group(
                 16
             };
             let out_gran = rs.out_granularity.max(1) as u32;
+            assert_retile_transpose_widths(id, in_gran, out_gran, 0, 16, 1);
             m.insert(id, PMUCfg::RetileTranspose {
                 data_input_idx: di,
                 data_output_idx: do_,
@@ -1253,28 +1288,35 @@ pub fn collect_pmu_cfg_for_group(
         if let Some(rr) = n.as_any().downcast_ref::<nodes::RetileReblock>() {
             let di = *in_lane.get(&rr.input).expect("RetileReblock input missing") as i32;
             let do_ = *ch_k.get(&rr.output).expect("RetileReblock output missing") as i32;
+            let rank = rr.rank as u32;
+            let block_tiles = rr.block_tiles.max(1) as u32;
+            let repeat_count = rr.repeat_count.max(1) as u32;
+            assert_retile_transpose_widths(id, 16, 16, rank, block_tiles, repeat_count);
             m.insert(id, PMUCfg::RetileTranspose {
                 data_input_idx: di,
                 data_output_idx: do_,
                 mode: crate::compiler::elasticy::configs::RetileOpMode::RetileReblock,
                 in_granularity: 16,
                 out_granularity: 16,
-                rank: rr.rank as u32,
-                block_tiles: rr.block_tiles.max(1) as u32,
-                repeat_count: rr.repeat_count.max(1) as u32,
+                rank,
+                block_tiles,
+                repeat_count,
             });
         }
         if let Some(ru) = n.as_any().downcast_ref::<nodes::RetileUnblock>() {
             let di = *in_lane.get(&ru.input).expect("RetileUnblock input missing") as i32;
             let do_ = *ch_k.get(&ru.output).expect("RetileUnblock output missing") as i32;
+            let rank = ru.rank as u32;
+            let block_tiles = ru.block_tiles.max(1) as u32;
+            assert_retile_transpose_widths(id, 16, 16, rank, block_tiles, 1);
             m.insert(id, PMUCfg::RetileTranspose {
                 data_input_idx: di,
                 data_output_idx: do_,
                 mode: crate::compiler::elasticy::configs::RetileOpMode::RetileUnblock,
                 in_granularity: 16,
                 out_granularity: 16,
-                rank: ru.rank as u32,
-                block_tiles: ru.block_tiles.max(1) as u32,
+                rank,
+                block_tiles,
                 repeat_count: 1,
             });
         }
@@ -1295,10 +1337,17 @@ pub fn collect_pmu_cfg_for_group(
             let rk = b.rank as u32;
             let ep = b.evict_priority.unwrap_or(b.rank as u8);
             let token_repeat = token_loop_repeat_static_count(nodes, node_ids, b);
-            if matches!(
-                b.accum_fn,
-                Some(nodes::BufferizeAccumFn::RetileRow | nodes::BufferizeAccumFn::RetileCol)
-            ) && ti == DISABLED_PMU_TOKEN_PORT
+            let upstream_chunk_size = nodes.iter().find_map(|cand| {
+                cand.as_any()
+                    .downcast_ref::<nodes::Reshape>()
+                    .filter(|r| r.output == b.data_inputs[0])
+                    .and_then(|r| r.chunk_sizes.first().copied())
+            });
+            if matches!(b.accum_fn, Some(nodes::BufferizeAccumFn::RetileRow))
+                && !b.accum_reduces_t_st_level
+                && !b.token_promotes_t_st_level
+                && upstream_chunk_size.map_or(true, |cs| cs == 16)
+                && ti == DISABLED_PMU_TOKEN_PORT
                 && to == DISABLED_PMU_TOKEN_PORT
                 && b.self_loop_repeat == 0
                 && token_repeat == 0
@@ -1306,21 +1355,17 @@ pub fn collect_pmu_cfg_for_group(
                 && b.retile.is_none()
                 && b.parallel_reorder.is_none()
             {
-                let mode = match b.accum_fn {
-                    Some(nodes::BufferizeAccumFn::RetileRow) => {
-                        crate::compiler::elasticy::configs::RetileOpMode::RetileAccumRows
-                    }
-                    _ => crate::compiler::elasticy::configs::RetileOpMode::RetileAccumCols,
-                };
+                let rank = b.accum_rank.map(|r| r as u32).unwrap_or(b.rank as u32);
+                assert_retile_transpose_widths(id, 1, 16, rank, 16, 1);
                 m.insert(
                     id,
                     PMUCfg::RetileTranspose {
                         data_input_idx: di,
                         data_output_idx: do_,
-                        mode,
+                        mode: crate::compiler::elasticy::configs::RetileOpMode::RetileAccumRows,
                         in_granularity: 1,
                         out_granularity: 16,
-                        rank: b.accum_rank.map(|r| r as u32).unwrap_or(b.rank as u32),
+                        rank,
                         block_tiles: 16,
                         repeat_count: 1,
                     },
@@ -1880,7 +1925,7 @@ mod tests {
             true,
             2,
             None,
-            hw_tile(),
+            physical_tile(),
         );
         let id = trs.get_id();
         let mut in_lane = HashMap::new();
@@ -1911,7 +1956,7 @@ mod tests {
         let data_in = ChannelID::new();
         let data_out = ChannelID::new();
         let tok_loop = ChannelID::new();
-        let mut buf = nodes::Bufferize::new_with_tile_size(data_in, tok_loop, 2, hw_tile());
+        let mut buf = nodes::Bufferize::new_with_tile_size(data_in, tok_loop, 2, physical_tile());
         buf.token_requests = vec![tok_loop];
         buf.data_outputs = vec![data_out];
         buf.accum_rank = Some(4);
@@ -1947,8 +1992,8 @@ mod tests {
         let in0 = ChannelID::new();
         let mid = ChannelID::new();
         let out0 = ChannelID::new();
-        let rb = nodes::RetileReblock::new_with_tile_size(in0, mid, 2, 16, 4, hw_tile());
-        let ub = nodes::RetileUnblock::new_with_tile_size(mid, out0, 2, 16, hw_tile());
+        let rb = nodes::RetileReblock::new_with_tile_size(in0, mid, 2, 16, 4, physical_tile());
+        let ub = nodes::RetileUnblock::new_with_tile_size(mid, out0, 2, 16, physical_tile());
         let rb_id = rb.get_id();
         let ub_id = ub.get_id();
 

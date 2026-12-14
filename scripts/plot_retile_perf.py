@@ -40,8 +40,8 @@ def parse_logs(retile_log: Path, ablation_log: Path) -> dict:
                 "accum4_elements": (16 + 4) * 16,
                 "accum4_elem_per_cycle": round(((16 + 4) * 16) / vals[2], 2) if vals[2] else None,
                 "split8_cycles": vals[3],
-                "split8_elements": 16 * 16,
-                "split8_elem_per_cycle": round((16 * 16) / vals[3], 2) if vals[3] else None,
+                "split8_elements": 2 * 16 * 16,
+                "split8_elem_per_cycle": round((2 * 16 * 16) / vals[3], 2) if vals[3] else None,
                 "long2048_512tiles_cycles": vals[4],
                 "long2048_gaps_gt1": vals[5],
                 "long2048_512tiles_elements": 512 * 256,
@@ -51,6 +51,10 @@ def parse_logs(retile_log: Path, ablation_log: Path) -> dict:
                 "unblock2048_128tiles_elements": 128 * 256,
                 "unblock2048_128tiles_elem_per_cycle": round((128 * 256) / vals[6], 2) if vals[6] else None,
             }
+            pass_line = text[m.start():].splitlines()[0]
+            checks = {k: (v == "1") for k, v in re.findall(r"(\w+_ok)=([01])", pass_line)}
+            if checks:
+                metrics["retile_transpose"]["checks"] = checks
 
     if ablation_log.is_file():
         text = ablation_log.read_text(errors="replace")
@@ -144,7 +148,7 @@ def render_plots(metrics: dict, out_png: Path) -> None:
     ax1 = axes[1]
     if rt:
         op_labels = [
-            "Split 16→8\n(2 tiles)",
+            "Split 16→8\n(2→4 tiles)",
             "Accum 4→16\n(1+1 tiles)",
             "Reblock\n(32 tiles)",
             "Unblock 2048\n(128 tiles)",
@@ -287,73 +291,80 @@ def render_transformations(metrics: dict, out_png: Path) -> None:
     # Distinct palette for row/token groups
     pal = ["#2563eb", "#16a34a", "#ea580c", "#9333ea", "#0891b2", "#ca8a04", "#dc2626", "#4f46e5"]
 
+    reblock_gaps = rt.get("reblock_32tiles_gaps_gt1", 0)
+    reblock_ii = 1.0 + (reblock_gaps / 32.0)
+    reblock_ii_str = "II=1.00" if reblock_gaps == 0 else f"II≈{reblock_ii:.2f}"
+    unblock_gaps = rt.get("unblock2048_gaps_gt1", 0)
+    unblock_ii = 1.0 + (unblock_gaps / 128.0)
+    unblock_ii_str = "II=1.00" if unblock_gaps == 0 else f"II≈{unblock_ii:.2f}"
+
     rows_spec = [
         {
-            "title": "1. Retile_Reblock (Dense Block Repacking)",
-            "subtitle": "Packs 16 sparse 1-row beats per column into 1 dense 16×16 HW tile",
-            "in_desc": "Input stream: 16×128 sparse [1, 16] beats (row 0 valid, rows 1..15 empty)",
-            "out_desc": "Output stream: 128 dense [16, 16] tiles (all 16 token rows packed)",
+            "title": "1. Retile_Reblock (Dense Block Transpose / Repacking)",
+            "subtitle": "Transposes 16-tile blocks of dense [16, 16] token tiles into hidden-major [16, 16] tiles",
+            "in_desc": "Input stream: 128 dense [16, 16] tiles (16 tokens × 8 hidden tiles/token)",
+            "out_desc": "Output stream: 128 dense [16, 16] tiles (8 hidden blocks × 16 transposed row-tiles)",
             "metric": (
-                f"32T: {rt.get('reblock_32tiles_cycles', '?')} cyc · {rt.get('reblock_32tiles_elem_per_cycle', 0):.1f} elem/cyc (II=1.00)\n"
+                f"32T: {rt.get('reblock_32tiles_cycles', '?')} cyc · {rt.get('reblock_32tiles_elem_per_cycle', 0):.1f} elem/cyc ({reblock_ii_str})\n"
                 f"2048: {ab.get('new_reblock_cycles', '?')} cyc · {ab.get('new_reblock_elem_per_cycle', 0):.1f} vs {ab.get('old_split16to1_elem_per_cycle', 0):.1f} elem/cyc ({ab.get('split_to_reblock_speedup', 0):.2f}×)"
             ),
             "in_tiles": [
-                ([pal[0], None, None, None], "t0,c0", None),
-                ([pal[1], None, None, None], "t1,c0", None),
-                ([pal[2], None, None, None], "t2,c0", None),
-                ([pal[3], None, None, None], "t3,c0", "st=1"),
-                ([pal[0], None, None, None], "t0,c1", None),
-                ([pal[1], None, None, None], "t1,c1", None),
+                ([pal[0], pal[0], pal[0], pal[0]], "t0,h0", None),
+                ([pal[0], pal[0], pal[0], pal[0]], "t0,h7", "st=1"),
+                ([pal[1], pal[1], pal[1], pal[1]], "t1,h0", None),
+                ([pal[1], pal[1], pal[1], pal[1]], "t1,h7", "st=1"),
+                ([pal[2], pal[2], pal[2], pal[2]], "t2,h0", None),
+                ([pal[3], pal[3], pal[3], pal[3]], "t15,h7", "st=2"),
             ],
             "out_tiles": [
-                ([pal[0], pal[1], pal[2], pal[3]], "blk c0\n[16×16]", None),
-                ([pal[0], pal[1], pal[2], pal[3]], "blk c1\n[16×16]", None),
-                ([pal[0], pal[1], pal[2], pal[3]], "… blk c127\n[16×16]", "st=2"),
+                ([pal[0], pal[1], pal[2], pal[3]], "h0,r0\n[16×16]", None),
+                ([pal[0], pal[1], pal[2], pal[3]], "h0,r15\n[16×16]", "st=1"),
+                ([pal[0], pal[1], pal[2], pal[3]], "… h7,r15\n[16×16]", "st=2"),
             ],
             "in_ellipsis": True,
             "out_ellipsis": False,
         },
         {
-            "title": "2. Retile_Unblock (Token-Major Row Extraction)",
-            "subtitle": "Unpacks dense 16×16 tiles into token-major row streams across all columns",
-            "in_desc": "Input stream: 128 dense [16, 16] tiles (rows = tokens t0..t15)",
-            "out_desc": "Output stream: 16 token streams × 128 cols (token-major order)",
+            "title": "2. Retile_Unblock (Dense Block Transpose Back to Token-Major)",
+            "subtitle": "Transposes hidden-major [16, 16] batch tiles back into dense [16, 16] token-major tiles",
+            "in_desc": "Input stream: 128 dense [16, 16] tiles (8 hidden blocks × 16 row-tiles)",
+            "out_desc": "Output stream: 128 dense [16, 16] tiles (token-major order across 8 hidden blocks)",
             "metric": (
-                f"128T: {rt.get('unblock2048_128tiles_cycles', '?')} cyc · {rt.get('unblock2048_128tiles_elem_per_cycle', 0):.1f} elem/cyc (II≈1.05)\n"
+                f"128T: {rt.get('unblock2048_128tiles_cycles', '?')} cyc · {rt.get('unblock2048_128tiles_elem_per_cycle', 0):.1f} elem/cyc ({unblock_ii_str})\n"
                 f"vs old {ab.get('old_accum1to16_cycles', '?')} cyc · {ab.get('old_accum1to16_elem_per_cycle', 0):.1f} elem/cyc ({ab.get('accum_to_unblock_speedup', 0):.2f}×)"
             ),
             "in_tiles": [
-                ([pal[0], pal[1], pal[2], pal[3]], "blk c0", None),
-                ([pal[0], pal[1], pal[2], pal[3]], "blk c1", None),
-                ([pal[0], pal[1], pal[2], pal[3]], "… blk c127", "st=2"),
+                ([pal[0], pal[1], pal[2], pal[3]], "h0,r0", None),
+                ([pal[0], pal[1], pal[2], pal[3]], "h0,r15", "st=1"),
+                ([pal[0], pal[1], pal[2], pal[3]], "… h7,r15", "st=2"),
             ],
             "out_tiles": [
-                ([pal[0], None, None, None], "t0,c0", None),
-                ([pal[0], None, None, None], "t0,c1", "st=2"),
-                ([pal[1], None, None, None], "t1,c0", None),
-                ([pal[1], None, None, None], "t1,c1", "st=2"),
-                ([pal[2], None, None, None], "t2,c0", None),
-                ([pal[3], None, None, None], "t3,c1", "st=3"),
+                ([pal[0], pal[0], pal[0], pal[0]], "t0,h0", None),
+                ([pal[1], pal[1], pal[1], pal[1]], "t1,h0", None),
+                ([pal[2], pal[2], pal[2], pal[2]], "t2,h0", None),
+                ([pal[3], pal[3], pal[3], pal[3]], "t15,h0", "st=1"),
+                ([pal[0], pal[0], pal[0], pal[0]], "t0,h1", None),
+                ([pal[3], pal[3], pal[3], pal[3]], "t15,h7", "st=2"),
             ],
             "in_ellipsis": False,
             "out_ellipsis": True,
         },
         {
             "title": "3. Retile_AccumRows (G_in=4 → G_out=16 + Partial StopToken Flush)",
-            "subtitle": "Stacks 4-row strips into full 16-row tiles; flushes partial tile early on st ≥ rank",
-            "in_desc": "Input stream: 4-row beats ([4, 16]) + 1 partial beat with st=2",
-            "out_desc": "Output stream: 1 packed [16, 16] tile + 1 zero-padded partial tile",
+            "subtitle": "Stacks 4-row strips into full 16-row tiles; flushes partial tile early on st ≥ rank (rank=2)",
+            "in_desc": "Input stream: four 4-row beats ([4, 16], st=2 on #3) + 1 partial beat with st=3",
+            "out_desc": "Output stream: 1 packed [16, 16] tile (st=0) + 1 zero-padded partial tile (st=1)",
             "metric": f"Total: {rt.get('accum4_cycles', '?')} cyc · {rt.get('accum4_elem_per_cycle', 0):.1f} elem/cyc\n(slot-mode II=1 drain)",
             "in_tiles": [
                 ([pal[0], None, None, None], "rows 0..3", None),
                 ([pal[1], None, None, None], "rows 4..7", None),
                 ([pal[2], None, None, None], "rows 8..11", None),
-                ([pal[3], None, None, None], "rows 12..15", None),
-                ([pal[4], None, None, None], "partial", "st=2"),
+                ([pal[3], None, None, None], "rows 12..15", "st=2"),
+                ([pal[4], None, None, None], "partial", "st=3"),
             ],
             "out_tiles": [
-                ([pal[0], pal[1], pal[2], pal[3]], "full [16×16]", None),
-                ([pal[4], None, None, None], "flushed [4×16]", "st=0"),
+                ([pal[0], pal[1], pal[2], pal[3]], "full [16×16]", "st=0"),
+                ([pal[4], None, None, None], "flushed [4×16]", "st=1"),
             ],
             "in_ellipsis": False,
             "out_ellipsis": False,
@@ -361,25 +372,28 @@ def render_transformations(metrics: dict, out_png: Path) -> None:
         {
             "title": "4. Retile_SplitRows (G_in=16 → G_out=8)",
             "subtitle": "Slices each 16-row tile into two 8-row output tiles at 1 slice/cycle (II=1)",
-            "in_desc": "Input stream: 1 dense [16, 16] tile (top 8 + bottom 8 rows)",
-            "out_desc": "Output stream: 2 sliced [8, 16] tiles (rows 8..15 zero-padded)",
+            "in_desc": "Input stream: 2 dense [16, 16] tiles (st=2 on each input tile)",
+            "out_desc": "Output stream: 4 sliced [8, 16] tiles (rows 8..15 zero-padded, st=0,2,0,2)",
             "metric": f"Total: {rt.get('split8_cycles', '?')} cyc · {rt.get('split8_elem_per_cycle', 0):.1f} elem/cyc\n(128 elem/beat out, II=1)",
             "in_tiles": [
-                ([pal[0], pal[0], pal[2], pal[2]], "in [16×16]", "st=1"),
+                ([pal[0], pal[0], pal[2], pal[2]], "in0 [16×16]", "st=2"),
+                ([pal[1], pal[1], pal[3], pal[3]], "in1 [16×16]", "st=2"),
             ],
             "out_tiles": [
-                ([pal[0], pal[0], None, None], "rows 0..7", "st=0"),
-                ([pal[2], pal[2], None, None], "rows 8..15", "st=1"),
+                ([pal[0], pal[0], None, None], "in0 r0..7", "st=0"),
+                ([pal[2], pal[2], None, None], "in0 r8..15", "st=2"),
+                ([pal[1], pal[1], None, None], "in1 r0..7", "st=0"),
+                ([pal[3], pal[3], None, None], "in1 r8..15", "st=2"),
             ],
             "in_ellipsis": False,
             "out_ellipsis": False,
         },
         {
-            "title": "5. Retile_AccumRows 2D In-Place RMW (Qwen MoE: 16×2048, rank=4)",
-            "subtitle": "Accumulates 16 token rows in-place into mem_bram[0..127] (16× less SRAM, no 512-entry overflow)",
-            "in_desc": "Input stream: 16 rows × 128 sparse [1, 16] beats (2048 beats/expert)",
-            "out_desc": "Output stream: 128 dense [16, 16] tiles/expert (out_2d_st on tile 127)",
-            "metric": "SRAM: 128 vs 2048 tiles\n(16× footprint reduction,\nQwen E2E: 1,693,120 cyc)",
+            "title": "5. Retile_AccumRows 2D In-Place RMW (rank ≥ 3)",
+            "subtitle": "Accumulates rows in-place into mem_bram[0..N-1] via RMW (16× less SRAM than full buffering)",
+            "in_desc": "Input stream: row-strips × N cols (inner st ≥ 2, batch end st ≥ rank)",
+            "out_desc": "Output stream: N dense [16, 16] tiles/batch (out_2d_st on final tile)",
+            "metric": "SRAM: 128 vs 2048 tiles\n(16× footprint reduction,\nin-place RMW in mem_bram)",
             "in_tiles": [
                 ([pal[0], None, None, None], "r0,c0", None),
                 ([pal[0], None, None, None], "r0,c127", "st=2"),
@@ -512,6 +526,19 @@ def main() -> int:
 
     args.out_dir.mkdir(parents=True, exist_ok=True)
     metrics = parse_logs(args.retile_log, args.ablation_log)
+    missing = []
+    if not metrics["retile_transpose"]:
+        missing.append(f"retile_transpose ({args.retile_log})")
+    if not metrics["moe_ablation"]:
+        missing.append(f"moe_ablation ({args.ablation_log})")
+    if missing:
+        print(f"ERROR: Failed to parse expected PASS metrics from: {', '.join(missing)}", file=sys.stderr)
+        return 1
+    failed_checks = [k for k, ok in metrics["retile_transpose"].get("checks", {}).items() if not ok]
+    if failed_checks:
+        print(f"ERROR: RetileTranspose sub-checks failed: {', '.join(failed_checks)}", file=sys.stderr)
+        return 1
+
     metrics_path = args.out_dir / "retile_perf_metrics.json"
     metrics_path.write_text(json.dumps(metrics, indent=2) + "\n", encoding="utf-8")
 

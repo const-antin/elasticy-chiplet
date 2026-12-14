@@ -11,7 +11,7 @@ use crate::compiler::elasticy::trace::Tracer;
 use bsv_runtime::Simulation;
 use crate::compiler::elasticy::configs::{
     ReconfigurableAnyConfig, ReconfigurableMetaUnitConfig, ReconfigurableComputeUnitConfig,
-    ReconfigurableIoUnitConfig, ReconfigurableMatmulUnitConfig,
+    ReconfigurableIoUnitConfig, ReconfigurableMatmulUnitConfig, ReconfigurableMemoryUnitConfig,
     ParallelMode,
     BroadcastConfig, PromoteConfig, FlattenConfig, RepeatStaticConfig, PrinterConfig,
     CounterConfig, RotateConfig, ParallelHelperConfig, DeparallelizeConfig, ExpandRefConfig,
@@ -21,7 +21,7 @@ use crate::compiler::elasticy::configs::{
     SelectConfig, TakeLastConfig,
     UnaryMapConfig, BinaryMapConfig, AccumulateConfig, AccumulateLogicalTileConfig,
     ArLinearConfig, AwLinearConfig, ArDynamicConfig, ArRandomConfig, AwRandomConfig,
-    SelectGenConfig, ArConstConfig, BufferizeConfig, ParallelConfig,
+    SelectGenConfig, ArConstConfig, BufferizeConfig, ParallelConfig, RetileTransposeConfig,
     Opcode, GemmNodeConfig,
 };
 use crate::compiler::elasticy::groups::{Io3MetaPmu, Io3MetaPmuConfig, Io3MetaConfig, Pmu3MetaComputeConfig, Matmul0Pre0PostConfig, MetaChain3Config, ComputeDirectConfig};
@@ -717,7 +717,43 @@ pub fn io_cfg_to_config(cfg: &IOCfg) -> ReconfigurableAnyConfig {
 pub fn pmu_cfg_to_config(cfg: &PMUCfg) -> ReconfigurableAnyConfig {
     match cfg {
         PMUCfg::Shuffle { .. } => panic!("Shuffle requires the Bluespec PMU backend; the native Rust PMU only implements Bufferize"),
-        PMUCfg::RetileTranspose { .. } => panic!("RetileTranspose is configured directly on MemoryUnit::reconfigure_mem or Bluespec PMU"),
+        PMUCfg::RetileTranspose {
+            data_input_idx,
+            data_output_idx,
+            mode,
+            in_granularity,
+            out_granularity,
+            rank,
+            block_tiles,
+            repeat_count,
+        } => {
+            let rt_cfg = RetileTransposeConfig {
+                data_input_idx: *data_input_idx as usize,
+                data_output_idx: *data_output_idx as usize,
+                mode: *mode,
+                in_granularity: *in_granularity as usize,
+                out_granularity: *out_granularity as usize,
+                rank: (*rank as u8).min(255),
+                block_tiles: *block_tiles as usize,
+                repeat_count: *repeat_count as usize,
+            };
+
+            ReconfigurableAnyConfig::Pmu3MetaCompute(Pmu3MetaComputeConfig {
+                scan: None,
+                id: StreamID {
+                    id: 0,
+                    compute_type: ComputeType::PMU,
+                },
+                targets: [None; NUM_PORTS],
+                pmu1: Some(ReconfigurableMemoryUnitConfig::RetileTranspose(rt_cfg)),
+                mu1: None,
+                mu2: None,
+                mu3: None,
+                cu1: None,
+                placement: None,
+                order_index: 0,
+            })
+        }
         PMUCfg::Bufferize {
             data_input_idx,
             data_output_idx,
@@ -770,7 +806,7 @@ pub fn pmu_cfg_to_config(cfg: &PMUCfg) -> ReconfigurableAnyConfig {
                     compute_type: ComputeType::PMU,
                 },
                 targets: [None; NUM_PORTS],
-                pmu1: Some(bufferize_cfg),
+                pmu1: Some(ReconfigurableMemoryUnitConfig::Bufferize(bufferize_cfg)),
                 mu1: None,
                 mu2: None,
                 mu3: None,

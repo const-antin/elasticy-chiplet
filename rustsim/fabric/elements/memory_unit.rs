@@ -28,6 +28,28 @@ use std::rc::Rc;
 
 const RETILE_BUF_SLOTS: usize = 2 * TILE_SIZE;
 
+fn transpose_tile(tile: &Tile) -> Tile {
+    let mut out = Tile::zero();
+    for r in 0..TILE_SIZE {
+        for c in 0..TILE_SIZE {
+            out.vals[c * TILE_SIZE + r] = tile.vals[r * TILE_SIZE + c];
+        }
+    }
+    out
+}
+
+fn accum2d_out_st(rank: u8, st: u8) -> u8 {
+    if rank == 3 {
+        if st >= 3 { st - 1 } else { 0 }
+    } else if st >= rank {
+        st - 1
+    } else if st >= rank - 1 {
+        st
+    } else {
+        0
+    }
+}
+
 struct RetileTransposeState {
     banks: [[[i64; TILE_SIZE]; RETILE_BUF_SLOTS]; TILE_SIZE],
     slot_st: [u8; RETILE_BUF_SLOTS],
@@ -246,9 +268,12 @@ impl MemoryUnit {
         let mut st_ref = self.rt_state.borrow_mut();
         let is_block_mode = matches!(
             rt.mode,
-            RetileOpMode::RetileReblock | RetileOpMode::RetileUnblock | RetileOpMode::RetileSplitCols
+            RetileOpMode::RetileReblock | RetileOpMode::RetileUnblock
         );
-        let use_mem_stage = is_block_mode && rt.rank >= 2;
+        let is_accum2d = rt.mode == RetileOpMode::RetileAccumRows && rt.rank >= 3;
+        let is_split2d =
+            rt.mode == RetileOpMode::RetileSplitRows && rt.rank == 0 && rt.out_granularity <= 1;
+        let use_mem_stage = (is_block_mode && rt.rank >= 2) || is_accum2d || is_split2d;
 
         // 1. Drain out_q to data_output_idx (1 beat/cycle II=1)
         if let Some(msg) = st_ref.out_q.front().cloned() {
@@ -351,7 +376,10 @@ impl MemoryUnit {
                 }
             } else if st_ref.slots_used > 0 {
                 let rs = st_ref.read_slot;
-                if rt.mode == RetileOpMode::RetileSplitRows {
+                if matches!(
+                    rt.mode,
+                    RetileOpMode::RetileSplitRows | RetileOpMode::RetileSplitCols
+                ) {
                     let g_out = if rt.out_granularity == 0 { 1 } else { rt.out_granularity.min(TILE_SIZE) };
                     let total_rows = st_ref.slot_rows[rs];
                     let mut out_tile = Tile::zero();
@@ -367,7 +395,14 @@ impl MemoryUnit {
                     }
                     let next_row = st_ref.read_row + g_out;
                     let last_slice = next_row >= total_rows;
-                    let out_st = if last_slice { st_ref.slot_st[rs] } else { 0 };
+                    let raw_st = st_ref.slot_st[rs];
+                    let out_st = if rt.mode == RetileOpMode::RetileSplitCols {
+                        if last_slice { raw_st.max(2) } else { 2 }
+                    } else if last_slice {
+                        raw_st
+                    } else {
+                        0
+                    };
                     let out_lt = if last_slice { st_ref.slot_t_st[rs] } else { 0 };
                     let last_id = st_ref.last_id;
                     st_ref.out_q.push_back(ChannelMessage::inner(
@@ -413,7 +448,11 @@ impl MemoryUnit {
                     st_ref.read_slot = (rs + 1) % RETILE_BUF_SLOTS;
                     st_ref.slots_used -= 1;
                 }
-            } else if st_ref.end_seen && !st_ref.end_sent && st_ref.write_row == 0 {
+            } else if st_ref.end_seen
+                && !st_ref.end_sent
+                && st_ref.write_row == 0
+                && (!use_mem_stage || (!st_ref.mem_half_ready[0] && !st_ref.mem_half_ready[1]))
+            {
                 let last_id = st_ref.last_id;
                 st_ref.out_q.push_back(ChannelMessage::inner(
                     Data::Tile(Tile::zero()),
@@ -426,43 +465,89 @@ impl MemoryUnit {
             }
         }
 
-        // 2.5 Move 1 tile from 2D-strided mem_halves into 32-slot diagonal-banked buffer when rank >= 2
+        // 2.5 Move 1 tile from 2D-strided mem_halves into 32-slot diagonal-banked buffer
         if use_mem_stage && st_ref.mem_half_ready[st_ref.mem_rd_half] && st_ref.slots_used < RETILE_BUF_SLOTS {
             let rd_h = st_ref.mem_rd_half;
             let n_tok = st_ref.mem_half_tokens[rd_h];
             let b_cnt = st_ref.mem_half_hidden[rd_h];
             let r_cnt = rt.repeat_count.max(1);
-            let idx = if rt.mode == RetileOpMode::RetileUnblock {
+            let idx = if rt.mode == RetileOpMode::RetileUnblock || is_accum2d {
                 st_ref.mem_rd_b * n_tok + st_ref.mem_rd_t
+            } else if is_split2d {
+                st_ref.mem_rd_t
             } else {
                 st_ref.mem_rd_t * b_cnt + st_ref.mem_rd_b
             };
-            let (in_tile, raw_st, lt) = st_ref.mem_halves[rd_h][idx].clone();
+            let (in_tile, raw_st, lt) = st_ref.mem_halves[rd_h]
+                .get(idx)
+                .cloned()
+                .unwrap_or_else(|| (Tile::zero(), 0, 0));
             let ws = st_ref.write_slot;
-            for b in 0..TILE_SIZE {
-                let r = (b + TILE_SIZE - (ws % TILE_SIZE)) % TILE_SIZE;
-                for c in 0..TILE_SIZE {
-                    st_ref.banks[b][ws][c] = in_tile.vals[r * TILE_SIZE + c];
-                }
-            }
             let t_last = st_ref.mem_rd_t + 1 == n_tok;
             let b_last = st_ref.mem_rd_b + 1 == b_cnt;
             let batch_last = t_last && b_last;
             let rep_last = st_ref.mem_rep_idx + 1 == r_cnt;
-            let blk_st = if batch_last {
-                if rep_last { raw_st } else { raw_st.max(1) }
-            } else if t_last {
-                1
+            if is_accum2d {
+                let g_out = if rt.out_granularity == 0 {
+                    TILE_SIZE
+                } else {
+                    rt.out_granularity.min(TILE_SIZE)
+                };
+                for b in 0..TILE_SIZE {
+                    let r = (b + TILE_SIZE - (ws % TILE_SIZE)) % TILE_SIZE;
+                    for c in 0..TILE_SIZE {
+                        st_ref.banks[b][ws][c] = in_tile.vals[r * TILE_SIZE + c];
+                    }
+                }
+                st_ref.slot_st[ws] = if t_last { raw_st } else { 0 };
+                st_ref.slot_t_st[ws] = if t_last { lt } else { 0 };
+                st_ref.slot_rows[ws] = g_out;
+                st_ref.write_slot = (ws + 1) % RETILE_BUF_SLOTS;
+                st_ref.slots_used += 1;
+            } else if is_split2d {
+                let row_idx = st_ref.mem_rd_b;
+                for b in 0..TILE_SIZE {
+                    let r = (b + TILE_SIZE - (ws % TILE_SIZE)) % TILE_SIZE;
+                    if r == 0 && row_idx < TILE_SIZE {
+                        for c in 0..TILE_SIZE {
+                            st_ref.banks[b][ws][c] = in_tile.vals[row_idx * TILE_SIZE + c];
+                        }
+                    } else {
+                        st_ref.banks[b][ws] = [0; TILE_SIZE];
+                    }
+                }
+                let row_st = raw_st.min(2);
+                st_ref.slot_st[ws] = if t_last {
+                    if b_last { raw_st } else { row_st }
+                } else {
+                    0
+                };
+                st_ref.slot_t_st[ws] = if t_last && b_last { lt } else { 0 };
+                st_ref.slot_rows[ws] = 1;
+                st_ref.write_slot = (ws + 1) % RETILE_BUF_SLOTS;
+                st_ref.slots_used += 1;
             } else {
-                0
-            };
-            st_ref.slot_st[ws] = blk_st;
-            st_ref.slot_t_st[ws] = lt;
-            st_ref.slot_rows[ws] = TILE_SIZE;
-            st_ref.write_slot = (ws + 1) % RETILE_BUF_SLOTS;
-            st_ref.slots_used += 1;
-            if t_last {
-                st_ref.blk_len_q.push_back(n_tok);
+                for b in 0..TILE_SIZE {
+                    let r = (b + TILE_SIZE - (ws % TILE_SIZE)) % TILE_SIZE;
+                    for c in 0..TILE_SIZE {
+                        st_ref.banks[b][ws][c] = in_tile.vals[r * TILE_SIZE + c];
+                    }
+                }
+                let blk_st = if batch_last {
+                    if rep_last { raw_st } else { raw_st.max(1) }
+                } else if t_last {
+                    1
+                } else {
+                    0
+                };
+                st_ref.slot_st[ws] = blk_st;
+                st_ref.slot_t_st[ws] = lt;
+                st_ref.slot_rows[ws] = TILE_SIZE;
+                st_ref.write_slot = (ws + 1) % RETILE_BUF_SLOTS;
+                st_ref.slots_used += 1;
+                if t_last {
+                    st_ref.blk_len_q.push_back(n_tok);
+                }
             }
             if batch_last {
                 if rep_last {
@@ -483,7 +568,7 @@ impl MemoryUnit {
             }
         }
 
-        // 3. Write incoming beat into mem_halves (rank >= 2) or 32-slot diagonal-banked buffer (1 beat/cycle II=1)
+        // 3. Write incoming beat into mem_halves or 32-slot diagonal-banked buffer (1 beat/cycle II=1)
         let can_write = if use_mem_stage {
             !st_ref.mem_half_ready[st_ref.mem_wr_half]
         } else {
@@ -501,12 +586,33 @@ impl MemoryUnit {
                             let wr_h = st_ref.mem_wr_half;
                             let blk = if rt.block_tiles == 0 { TILE_SIZE } else { rt.block_tiles.min(TILE_SIZE) };
                             if end_flag == 1 {
-                                if st_ref.mem_wr_t > 0 || st_ref.mem_wr_b > 0 {
+                                if is_accum2d {
+                                    if st_ref.mem_wr_b == 0 {
+                                        if st_ref.mem_wr_t > 0 {
+                                            st_ref.mem_half_tokens[wr_h] = st_ref.mem_wr_t;
+                                            st_ref.mem_half_hidden[wr_h] = 1;
+                                            st_ref.mem_half_ready[wr_h] = true;
+                                            st_ref.mem_wr_half = 1 - wr_h;
+                                            st_ref.mem_wr_t = 0;
+                                            st_ref.mem_wr_b = 0;
+                                        }
+                                    } else {
+                                        st_ref.mem_half_hidden[wr_h] = 1;
+                                        st_ref.mem_half_ready[wr_h] = true;
+                                        st_ref.mem_wr_half = 1 - wr_h;
+                                        st_ref.mem_wr_t = 0;
+                                        st_ref.mem_wr_b = 0;
+                                    }
+                                } else if st_ref.mem_wr_t > 0 || st_ref.mem_wr_b > 0 {
                                     if rt.mode == RetileOpMode::RetileUnblock {
                                         if st_ref.mem_wr_b == 0 && st_ref.mem_wr_t > 0 {
                                             st_ref.mem_half_tokens[wr_h] = st_ref.mem_wr_t;
                                         }
                                         st_ref.mem_half_hidden[wr_h] = st_ref.mem_wr_b + if st_ref.mem_wr_t > 0 { 1 } else { 0 };
+                                    } else if is_split2d {
+                                        let g_in = if rt.in_granularity == 0 { TILE_SIZE } else { rt.in_granularity.min(TILE_SIZE) };
+                                        st_ref.mem_half_hidden[wr_h] = g_in;
+                                        st_ref.mem_half_tokens[wr_h] = st_ref.mem_wr_t + if st_ref.mem_wr_b > 0 { 1 } else { 0 };
                                     } else {
                                         if st_ref.mem_wr_t == 0 && st_ref.mem_wr_b > 0 {
                                             st_ref.mem_half_hidden[wr_h] = st_ref.mem_wr_b;
@@ -519,12 +625,78 @@ impl MemoryUnit {
                                     st_ref.mem_wr_b = 0;
                                 }
                                 st_ref.end_seen = true;
+                            } else if is_accum2d {
+                                let g_in = if rt.in_granularity == 0 { 1 } else { rt.in_granularity.min(TILE_SIZE) };
+                                let g_out = if rt.out_granularity == 0 { TILE_SIZE } else { rt.out_granularity.min(TILE_SIZE) };
+                                let inner_last = st >= 2;
+                                let out_2d_st = accum2d_out_st(rt.rank, st);
+                                if st_ref.mem_wr_b == 0 {
+                                    let mut packed_t = Tile::zero();
+                                    for k in 0..TILE_SIZE {
+                                        if k < g_in && k < g_out {
+                                            for c in 0..TILE_SIZE {
+                                                packed_t.vals[k * TILE_SIZE + c] = in_tile.vals[k * TILE_SIZE + c];
+                                            }
+                                        }
+                                    }
+                                    let batch_last = inner_last && (g_in >= g_out || st >= rt.rank);
+                                    st_ref.mem_halves[wr_h].push((
+                                        packed_t,
+                                        if batch_last { out_2d_st } else { 0 },
+                                        if batch_last { lt } else { 0 },
+                                    ));
+                                    if inner_last {
+                                        st_ref.mem_half_tokens[wr_h] = st_ref.mem_wr_t + 1;
+                                    }
+                                    if batch_last {
+                                        st_ref.mem_half_hidden[wr_h] = 1;
+                                        st_ref.mem_half_ready[wr_h] = true;
+                                        st_ref.mem_wr_half = 1 - wr_h;
+                                        st_ref.mem_wr_t = 0;
+                                        st_ref.mem_wr_b = 0;
+                                    } else if inner_last {
+                                        st_ref.mem_wr_t = 0;
+                                        st_ref.mem_wr_b = 1;
+                                    } else {
+                                        st_ref.mem_wr_t += 1;
+                                    }
+                                } else {
+                                    let row_off = st_ref.mem_wr_b * g_in;
+                                    let next_rows = row_off + g_in;
+                                    let batch_last = inner_last && (next_rows >= g_out || st >= rt.rank);
+                                    let t_idx = st_ref.mem_wr_t;
+                                    if let Some((merged, entry_st, entry_lt)) = st_ref.mem_halves[wr_h].get_mut(t_idx) {
+                                        for k in 0..TILE_SIZE {
+                                            let dst_r = row_off + k;
+                                            if k < g_in && dst_r < g_out {
+                                                for c in 0..TILE_SIZE {
+                                                    merged.vals[dst_r * TILE_SIZE + c] = in_tile.vals[k * TILE_SIZE + c];
+                                                }
+                                            }
+                                        }
+                                        *entry_st = if batch_last { out_2d_st } else { 0 };
+                                        *entry_lt = if batch_last { lt } else { 0 };
+                                    }
+                                    if batch_last {
+                                        st_ref.mem_half_hidden[wr_h] = 1;
+                                        st_ref.mem_half_ready[wr_h] = true;
+                                        st_ref.mem_wr_half = 1 - wr_h;
+                                        st_ref.mem_wr_t = 0;
+                                        st_ref.mem_wr_b = 0;
+                                    } else if inner_last {
+                                        st_ref.mem_wr_t = 0;
+                                        st_ref.mem_wr_b += 1;
+                                    } else {
+                                        st_ref.mem_wr_t += 1;
+                                    }
+                                }
                             } else {
                                 st_ref.mem_halves[wr_h].push((in_tile, st, lt));
+                                let g_in = if rt.in_granularity == 0 { TILE_SIZE } else { rt.in_granularity.min(TILE_SIZE) };
                                 let inner_last = st >= 1;
                                 let is_unblock = rt.mode == RetileOpMode::RetileUnblock;
-                                let batch_last = if is_unblock {
-                                    inner_last && st >= rt.rank
+                                let batch_last = if is_unblock || is_split2d {
+                                    inner_last && (is_split2d || st >= rt.rank)
                                 } else {
                                     inner_last && (st_ref.mem_wr_t + 1 == blk || st >= rt.rank)
                                 };
@@ -545,10 +717,13 @@ impl MemoryUnit {
                                         st_ref.mem_wr_t += 1;
                                     }
                                 } else {
-                                    if st_ref.mem_wr_t == 0 && inner_last {
+                                    if !is_split2d && st_ref.mem_wr_t == 0 && inner_last {
                                         st_ref.mem_half_hidden[wr_h] = st_ref.mem_wr_b + 1;
                                     }
                                     if batch_last {
+                                        if is_split2d {
+                                            st_ref.mem_half_hidden[wr_h] = g_in;
+                                        }
                                         st_ref.mem_half_tokens[wr_h] = st_ref.mem_wr_t + 1;
                                         st_ref.mem_half_ready[wr_h] = true;
                                         st_ref.mem_wr_half = 1 - wr_h;
@@ -558,7 +733,11 @@ impl MemoryUnit {
                                         st_ref.mem_wr_b = 0;
                                         st_ref.mem_wr_t += 1;
                                     } else {
-                                        st_ref.mem_wr_b += 1;
+                                        if is_split2d {
+                                            st_ref.mem_wr_t += 1;
+                                        } else {
+                                            st_ref.mem_wr_b += 1;
+                                        }
                                     }
                                 }
                             }
@@ -589,19 +768,34 @@ impl MemoryUnit {
                         } else {
                             let g_in = if rt.in_granularity == 0 { 1 } else { rt.in_granularity.min(TILE_SIZE) };
                             let g_out = if rt.out_granularity == 0 { TILE_SIZE } else { rt.out_granularity.min(TILE_SIZE) };
-                            let slot_cap = if rt.mode == RetileOpMode::RetileSplitRows { g_in } else { g_out };
+                            let slot_cap = if matches!(
+                                rt.mode,
+                                RetileOpMode::RetileSplitRows | RetileOpMode::RetileSplitCols
+                            ) {
+                                g_in
+                            } else {
+                                g_out
+                            };
+                            let src_tile = if rt.mode == RetileOpMode::RetileSplitCols {
+                                transpose_tile(&in_tile)
+                            } else {
+                                in_tile
+                            };
                             let ws = st_ref.write_slot;
                             for b in 0..TILE_SIZE {
                                 let k = (b + TILE_SIZE * 2 - (st_ref.write_row % TILE_SIZE) - (ws % TILE_SIZE)) % TILE_SIZE;
                                 if k < g_in && st_ref.write_row + k < slot_cap {
                                     for c in 0..TILE_SIZE {
-                                        st_ref.banks[b][ws][c] = in_tile.vals[k * TILE_SIZE + c];
+                                        st_ref.banks[b][ws][c] = src_tile.vals[k * TILE_SIZE + c];
                                     }
                                 }
                             }
                             let next_row = st_ref.write_row + g_in;
                             if next_row >= slot_cap || st >= rt.rank {
-                                let out_st = if rt.mode == RetileOpMode::RetileSplitRows {
+                                let out_st = if matches!(
+                                    rt.mode,
+                                    RetileOpMode::RetileSplitRows | RetileOpMode::RetileSplitCols
+                                ) {
                                     st
                                 } else if st >= rt.rank {
                                     st - rt.rank
@@ -1311,5 +1505,368 @@ mod tests {
                 panic!("unexpected unblock msg at {idx}");
             }
         }
+    }
+
+    #[test]
+    fn retile_split_cols_slot_mode_transposes_and_sets_st_ge_2() {
+        let mut sim = Simulation::new();
+        let (mu, ins, outs) = build(&mut sim);
+        let split_g_out = (TILE_SIZE / 4).max(1);
+        let slices_per_tile = TILE_SIZE / split_g_out;
+        mu.reconfigure_mem(Some(ReconfigurableMemoryUnitConfig::RetileTranspose(
+            RetileTransposeConfig {
+                data_input_idx: 0,
+                data_output_idx: 1,
+                mode: RetileOpMode::RetileSplitCols,
+                in_granularity: TILE_SIZE,
+                out_granularity: split_g_out,
+                rank: 0,
+                block_tiles: TILE_SIZE,
+                repeat_count: 1,
+            },
+        )));
+
+        let input_sts = [1u8, 3u8];
+        let mut msgs = Vec::new();
+        for (t, &in_st) in input_sts.iter().enumerate() {
+            let mut tile = Tile::zero();
+            for r in 0..TILE_SIZE {
+                for c in 0..TILE_SIZE {
+                    tile.vals[r * TILE_SIZE + c] = ((t << 8) | (r * TILE_SIZE + c)) as i64;
+                }
+            }
+            msgs.push(ChannelMessage::inner(Data::Tile(tile), in_st, 0, 0, gid()));
+        }
+        msgs.push(ChannelMessage::inner(Data::Tile(Tile::zero()), 0, 1, 0, gid()));
+
+        let mut idx = 0usize;
+        let mut out = Vec::new();
+        for _ in 0..400 {
+            if idx < msgs.len() && ins[0].not_full() {
+                ins[0].enq(msgs[idx].clone());
+                ins[0].commit();
+                idx += 1;
+            }
+            if outs[1].not_empty() {
+                let m = outs[1].first();
+                outs[1].deq();
+                outs[1].commit();
+                let is_end = matches!(m.body, ChannelMessageBody::Inner((_, _, 1, _)));
+                out.push(m);
+                if is_end {
+                    break;
+                }
+            }
+            sim.run(1);
+        }
+
+        assert_eq!(out.len(), input_sts.len() * slices_per_tile + 1);
+        for i in 0..(input_sts.len() * slices_per_tile) {
+            let src_t = i / slices_per_tile;
+            let slice = i % slices_per_tile;
+            let last_slice = slice == slices_per_tile - 1;
+            let exp_st = if last_slice { input_sts[src_t].max(2) } else { 2 };
+            if let ChannelMessageBody::Inner((Data::Tile(got), st, 0, _)) = &out[i].body {
+                assert_eq!(*st, exp_st, "slice {i} st mismatch");
+                for k in 0..split_g_out {
+                    let orig_c = slice * split_g_out + k;
+                    for orig_r in 0..TILE_SIZE {
+                        let exp = ((src_t << 8) | (orig_r * TILE_SIZE + orig_c)) as i64;
+                        assert_eq!(
+                            got.vals[k * TILE_SIZE + orig_r],
+                            exp,
+                            "slice {i} ({k},{orig_r})"
+                        );
+                    }
+                }
+            } else {
+                panic!("unexpected split_cols msg at {i}");
+            }
+        }
+        assert!(matches!(
+            out.last().unwrap().body,
+            ChannelMessageBody::Inner((_, _, 1, _))
+        ));
+    }
+
+    #[test]
+    fn retile_accum2d_rank3_and_rank4_multi_col() {
+        let mut sim = Simulation::new();
+        let (mu, ins, outs) = build(&mut sim);
+        let feed_and_drain = |sim: &mut Simulation, msgs: Vec<ChannelMessage>| -> Vec<ChannelMessage> {
+            let mut idx = 0usize;
+            let mut got = Vec::new();
+            for _ in 0..1000 {
+                if idx < msgs.len() && ins[0].not_full() {
+                    ins[0].enq(msgs[idx].clone());
+                    ins[0].commit();
+                    idx += 1;
+                }
+                if outs[1].not_empty() {
+                    let m = outs[1].first();
+                    outs[1].deq();
+                    outs[1].commit();
+                    let is_end = matches!(m.body, ChannelMessageBody::Inner((_, _, 1, _)));
+                    got.push(m);
+                    if is_end {
+                        return got;
+                    }
+                }
+                sim.run(1);
+            }
+            got
+        };
+
+        // 1. rank == 3, g_in = 4 (or 1), g_out = TILE_SIZE, 2 columns per row-group.
+        // Batch 0: full TILE_SIZE rows (last beat st=2 -> out_2d_st=0).
+        // Batch 1: partial 1 row-group (last beat st=3 -> out_2d_st=2).
+        let g_in = if TILE_SIZE >= 4 { 4 } else { 1 };
+        let groups_per_tile = TILE_SIZE / g_in;
+        let n_cols = 2usize;
+        mu.reconfigure_mem(Some(ReconfigurableMemoryUnitConfig::RetileTranspose(
+            RetileTransposeConfig {
+                data_input_idx: 0,
+                data_output_idx: 1,
+                mode: RetileOpMode::RetileAccumRows,
+                in_granularity: g_in,
+                out_granularity: TILE_SIZE,
+                rank: 3,
+                block_tiles: TILE_SIZE,
+                repeat_count: 1,
+            },
+        )));
+
+        let mut msgs = Vec::new();
+        for row_grp in 0..(groups_per_tile + 1) {
+            for col in 0..n_cols {
+                let mut tile = Tile::zero();
+                for k in 0..g_in {
+                    for c in 0..TILE_SIZE {
+                        tile.vals[k * TILE_SIZE + c] =
+                            (((row_grp * g_in + k) << 8) | (col << 4) | c) as i64;
+                    }
+                }
+                let st = if col == n_cols - 1 {
+                    if row_grp == groups_per_tile { 3 } else { 2 }
+                } else {
+                    0
+                };
+                msgs.push(ChannelMessage::inner(Data::Tile(tile), st, 0, 0, gid()));
+            }
+        }
+        msgs.push(ChannelMessage::inner(Data::Tile(Tile::zero()), 0, 1, 0, gid()));
+
+        let out = feed_and_drain(&mut sim, msgs);
+        assert_eq!(out.len(), 2 * n_cols + 1);
+        for batch in 0..2 {
+            let valid_rows = if batch == 0 { TILE_SIZE } else { g_in };
+            let base_row = batch * TILE_SIZE;
+            for col in 0..n_cols {
+                let idx = batch * n_cols + col;
+                let exp_st = if col == n_cols - 1 {
+                    if batch == 1 { 2 } else { 0 }
+                } else {
+                    0
+                };
+                if let ChannelMessageBody::Inner((Data::Tile(got), st, 0, _)) = &out[idx].body {
+                    assert_eq!(*st, exp_st, "accum2d rank3 batch={batch} col={col}");
+                    for r in 0..TILE_SIZE {
+                        for c in 0..TILE_SIZE {
+                            let exp = if r < valid_rows {
+                                (((base_row + r) << 8) | (col << 4) | c) as i64
+                            } else {
+                                0
+                            };
+                            assert_eq!(got.vals[r * TILE_SIZE + c], exp);
+                        }
+                    }
+                } else {
+                    panic!("unexpected accum2d rank3 msg at {idx}");
+                }
+            }
+        }
+
+        // 2. rank == 4: verify out_2d_st for st=3 (== rank-1 -> keeps 3) and st=4 (== rank -> 3)
+        mu.reconfigure_mem(Some(ReconfigurableMemoryUnitConfig::RetileTranspose(
+            RetileTransposeConfig {
+                data_input_idx: 0,
+                data_output_idx: 1,
+                mode: RetileOpMode::RetileAccumRows,
+                in_granularity: g_in,
+                out_granularity: g_in,
+                rank: 4,
+                block_tiles: TILE_SIZE,
+                repeat_count: 1,
+            },
+        )));
+        let mut msgs4 = Vec::new();
+        for (batch, &end_st) in [2u8, 3u8, 4u8].iter().enumerate() {
+            for col in 0..n_cols {
+                let mut tile = Tile::zero();
+                tile.vals[0] = (batch * 10 + col) as i64;
+                let st = if col == n_cols - 1 { end_st } else { 0 };
+                msgs4.push(ChannelMessage::inner(Data::Tile(tile), st, 0, 0, gid()));
+            }
+        }
+        msgs4.push(ChannelMessage::inner(Data::Tile(Tile::zero()), 0, 1, 0, gid()));
+        let out4 = feed_and_drain(&mut sim, msgs4);
+        assert_eq!(out4.len(), 3 * n_cols + 1);
+        let exp_batch_sts = [0u8, 3u8, 3u8];
+        for (batch, &exp_last_st) in exp_batch_sts.iter().enumerate() {
+            for col in 0..n_cols {
+                let idx = batch * n_cols + col;
+                let exp_st = if col == n_cols - 1 { exp_last_st } else { 0 };
+                if let ChannelMessageBody::Inner((Data::Tile(got), st, 0, _)) = &out4[idx].body {
+                    assert_eq!(*st, exp_st, "accum2d rank4 batch={batch} col={col}");
+                    assert_eq!(got.vals[0], (batch * 10 + col) as i64);
+                } else {
+                    panic!("unexpected accum2d rank4 msg at {idx}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn retile_split2d_rank0_multi_col_row_order_and_st() {
+        let mut sim = Simulation::new();
+        let (mu, ins, outs) = build(&mut sim);
+        let g_in = (TILE_SIZE / 2).max(1);
+        let n_cols = 2usize;
+        mu.reconfigure_mem(Some(ReconfigurableMemoryUnitConfig::RetileTranspose(
+            RetileTransposeConfig {
+                data_input_idx: 0,
+                data_output_idx: 1,
+                mode: RetileOpMode::RetileSplitRows,
+                in_granularity: g_in,
+                out_granularity: 1,
+                rank: 0,
+                block_tiles: TILE_SIZE,
+                repeat_count: 1,
+            },
+        )));
+
+        // Two tile-rows, each with 2 column tiles.
+        // Tile-row 0 ends with st=1; tile-row 1 ends with st=3.
+        let row_end_sts = [1u8, 3u8];
+        let mut msgs = Vec::new();
+        for (tr, &end_st) in row_end_sts.iter().enumerate() {
+            for col in 0..n_cols {
+                let mut tile = Tile::zero();
+                for r in 0..g_in {
+                    for c in 0..TILE_SIZE {
+                        tile.vals[r * TILE_SIZE + c] =
+                            ((tr << 10) | (col << 8) | (r * TILE_SIZE + c)) as i64;
+                    }
+                }
+                let st = if col == n_cols - 1 { end_st } else { 0 };
+                msgs.push(ChannelMessage::inner(Data::Tile(tile), st, 0, 0, gid()));
+            }
+        }
+        msgs.push(ChannelMessage::inner(Data::Tile(Tile::zero()), 0, 1, 0, gid()));
+
+        let mut idx = 0usize;
+        let mut out = Vec::new();
+        for _ in 0..1000 {
+            if idx < msgs.len() && ins[0].not_full() {
+                ins[0].enq(msgs[idx].clone());
+                ins[0].commit();
+                idx += 1;
+            }
+            if outs[1].not_empty() {
+                let m = outs[1].first();
+                outs[1].deq();
+                outs[1].commit();
+                let is_end = matches!(m.body, ChannelMessageBody::Inner((_, _, 1, _)));
+                out.push(m);
+                if is_end {
+                    break;
+                }
+            }
+            sim.run(1);
+        }
+
+        assert_eq!(out.len(), row_end_sts.len() * g_in * n_cols + 1);
+        let mut pos = 0usize;
+        for (tr, &end_st) in row_end_sts.iter().enumerate() {
+            for r in 0..g_in {
+                let last_row = r == g_in - 1;
+                for col in 0..n_cols {
+                    let last_col = col == n_cols - 1;
+                    let exp_st = if last_col {
+                        if last_row { end_st } else { end_st.min(2) }
+                    } else {
+                        0
+                    };
+                    if let ChannelMessageBody::Inner((Data::Tile(got), st, 0, _)) = &out[pos].body {
+                        assert_eq!(*st, exp_st, "split2d tr={tr} r={r} col={col}");
+                        for c in 0..TILE_SIZE {
+                            let exp = ((tr << 10) | (col << 8) | (r * TILE_SIZE + c)) as i64;
+                            assert_eq!(got.vals[c], exp);
+                        }
+                        for rr in 1..TILE_SIZE {
+                            for c in 0..TILE_SIZE {
+                                assert_eq!(got.vals[rr * TILE_SIZE + c], 0);
+                            }
+                        }
+                    } else {
+                        panic!("unexpected split2d msg at {pos}");
+                    }
+                    pos += 1;
+                }
+            }
+        }
+        assert!(matches!(
+            out.last().unwrap().body,
+            ChannelMessageBody::Inner((_, _, 1, _))
+        ));
+    }
+
+    #[test]
+    fn retile_mem_stage_ragged_partial_batch_end_token_no_panic() {
+        let mut sim = Simulation::new();
+        let (mu, ins, outs) = build(&mut sim);
+        mu.reconfigure_mem(Some(ReconfigurableMemoryUnitConfig::RetileTranspose(
+            RetileTransposeConfig {
+                data_input_idx: 0,
+                data_output_idx: 1,
+                mode: RetileOpMode::RetileReblock,
+                in_granularity: TILE_SIZE,
+                out_granularity: TILE_SIZE,
+                rank: 2,
+                block_tiles: TILE_SIZE,
+                repeat_count: 1,
+            },
+        )));
+
+        // Token 0 has 3 hidden tiles (st=0,0,1); Token 1 has only 1 hidden tile (st=0)
+        // followed immediately by EndToken — previously panicked with index out of bounds.
+        let mut msgs = Vec::new();
+        for (i, st) in [0u8, 0, 1, 0].into_iter().enumerate() {
+            let mut tile = Tile::zero();
+            tile.vals[0] = (i + 1) as i64;
+            msgs.push(ChannelMessage::inner(Data::Tile(tile), st, 0, 0, gid()));
+        }
+        msgs.push(ChannelMessage::inner(Data::Tile(Tile::zero()), 0, 1, 0, gid()));
+
+        let mut idx = 0usize;
+        let mut saw_end = false;
+        for _ in 0..1000 {
+            if idx < msgs.len() && ins[0].not_full() {
+                ins[0].enq(msgs[idx].clone());
+                ins[0].commit();
+                idx += 1;
+            }
+            if outs[1].not_empty() {
+                let m = outs[1].first();
+                outs[1].deq();
+                outs[1].commit();
+                if matches!(m.body, ChannelMessageBody::Inner((_, _, 1, _))) {
+                    saw_end = true;
+                    break;
+                }
+            }
+            sim.run(1);
+        }
+        assert!(saw_end, "ragged partial batch should flush cleanly to EndToken");
     }
 }

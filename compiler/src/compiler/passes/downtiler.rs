@@ -4088,7 +4088,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 _ => unreachable!(),
             };
             let b_hidden = cols / hw_elems;
-            ([SymTileDim::Static(hw), SymTileDim::Static(hw)], if b_hidden > 1 { 2 } else { 0 })
+            ([SymTileDim::Static(hw), SymTileDim::Static(hw)], if b_hidden > 1 { 1 } else { 0 })
         } else {
             let scaled = self.scale_shape(&old);
             (Downtiler::crop_shape(&scaled), scaled.len() - old.len())
@@ -4625,6 +4625,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
 
         let direct_split_subtile = output_dimension_to_tile < self.physical_tile_size
             && *input_dimension_to_tile <= self.physical_tile_size
+            && *other_output_dimension <= self.physical_tile_size
             && (*input_dimension_to_tile % output_dimension_to_tile) == 0
             && node.filter_mask.is_none();
 
@@ -5926,16 +5927,16 @@ mod par_tests {
             false,
             Scalar::FP32(0.0),
         );
-        let retile = crate::hwsim::graph::nodes::RetileStreamify::new_with_tile_size(
+        let retile = crate::compiler::graph::nodes::RetileStreamify::new_with_tile_size(
             out_a,
             out_retile,
             true,
             None,
             [SymTileDim::Static(1), SymTileDim::Static(16)],
         );
-        let graph = Downtiler::downtile_uniform(vec![Box::new(a), Box::new(retile)], 16, 1);
+        let graph = Downtiler::downtile(vec![Box::new(a), Box::new(retile)], 16);
         assert!(
-            graph.iter().all(|n| !n.as_any().is::<crate::hwsim::graph::nodes::Bufferize>()),
+            graph.iter().all(|n| !n.as_any().is::<crate::compiler::graph::nodes::Bufferize>()),
             "unmasked RetileStreamify must not emit a replay Bufferize wrapper"
         );
         let ar = graph
@@ -5944,7 +5945,7 @@ mod par_tests {
             .expect("expected AddressReader in downtiled graph");
         let trs = graph
             .iter()
-            .find_map(|n| n.as_any().downcast_ref::<crate::hwsim::graph::nodes::TiledRetileStreamify>())
+            .find_map(|n| n.as_any().downcast_ref::<crate::compiler::graph::nodes::TiledRetileStreamify>())
             .expect("expected TiledRetileStreamify in downtiled graph");
         assert_eq!(trs.num_entries, 16);
         assert_eq!(trs.input, ar.output);
@@ -5964,21 +5965,21 @@ mod par_tests {
             false,
             Scalar::FP32(0.0),
         );
-        let retile = crate::hwsim::graph::nodes::RetileStreamify::new_with_tile_size(
+        let retile = crate::compiler::graph::nodes::RetileStreamify::new_with_tile_size(
             out_a,
             out_retile,
             true,
             None,
             [SymTileDim::Static(8), SymTileDim::Static(16)],
         );
-        let graph = Downtiler::downtile_uniform(vec![Box::new(a), Box::new(retile)], 16, 1);
+        let graph = Downtiler::downtile(vec![Box::new(a), Box::new(retile)], 16);
         assert!(
-            graph.iter().all(|n| !n.as_any().is::<crate::hwsim::graph::nodes::Bufferize>()),
+            graph.iter().all(|n| !n.as_any().is::<crate::compiler::graph::nodes::Bufferize>()),
             "16->8 RetileStreamify must not roundtrip through Bufferize"
         );
         let trs = graph
             .iter()
-            .find_map(|n| n.as_any().downcast_ref::<crate::hwsim::graph::nodes::TiledRetileStreamify>())
+            .find_map(|n| n.as_any().downcast_ref::<crate::compiler::graph::nodes::TiledRetileStreamify>())
             .expect("expected direct TiledRetileStreamify for 16->8");
         assert_eq!(trs.in_granularity, 16);
         assert_eq!(trs.out_granularity, 8);
@@ -6115,9 +6116,9 @@ pub fn lower_shuffle_retile_boundaries(
 #[cfg(test)]
 mod shuffle_retile_tests {
     use super::*;
-    use crate::hwsim::elasticy::configs::RetileOpMode;
-    use crate::hwsim::passes::codegen_config::{collect_pmu_cfg_for_group, PMUCfg};
-    use crate::hwsim::passes::nodetype::{NodeType, NodeTypeVisitor};
+    use crate::compiler::elasticy::configs::RetileOpMode;
+    use crate::compiler::passes::config_gen::config::{collect_pmu_cfg_for_group, PMUCfg};
+    use crate::compiler::graph::nodetype::{NodeType, NodeTypeVisitor};
 
     #[test]
     fn shuffle_packed_moe_inserts_reblock_with_repeat_and_unblock() {
@@ -6209,7 +6210,7 @@ mod shuffle_retile_tests {
             [SymTileDim::Static(1), SymTileDim::Static(2048)],
         );
 
-        let lowered = Downtiler::downtile_uniform(
+        let lowered = Downtiler::downtile(
             vec![
                 Box::new(rd_x),
                 Box::new(rd_w),
@@ -6221,7 +6222,6 @@ mod shuffle_retile_tests {
                 Box::new(sh2),
             ],
             16,
-            1,
         );
 
         // RepeatStatic must be folded into RetileReblock (no RepeatStatic node left)

@@ -1311,7 +1311,7 @@ mod tests {
             Box::new(nodes::Printer::new(channels[9])),
         ];
         let groups = (0..nodes.len()).map(|i| {
-            let nt = super::super::packed_packing::node_to_nodetype(&nodes[i]);
+            let nt = crate::compiler::passes::packing::node_to_nodetype(&nodes[i]);
             if nt == NodeType::PMU {
                 ("PMU_DIRECT".to_owned(), vec![i], vec![NodeType::PMU])
             } else {
