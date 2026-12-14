@@ -15,7 +15,8 @@ p.add_argument('--ramulator', type=Path, required=True)
 p.add_argument('--out', type=Path, required=True)
 p.add_argument('--tiles', type=int, default=1024)
 p.add_argument('--period-fs', type=int, default=1000000)
-p.add_argument('--rate', default='HBM3_6400Mbps')
+p.add_argument('--preset', default='hbm3', help='memory preset (default: hbm3; e.g. hbm2)')
+p.add_argument('--rate', default=None)
 p.add_argument('--refresh', choices=('per-bank', 'all-bank'), default='per-bank')
 p.add_argument('--address-order', choices=('bank-column-sid', 'bank-sid-column'), default='bank-column-sid')
 p.add_argument('--reuse-bsv', action='store_true', help='reuse source- and binary-hash-verified BSV build caches')
@@ -33,7 +34,7 @@ if actual != (here/'UPSTREAM_REVISION').read_text().strip():
     raise ValueError('Ramulator revision differs from pin')
 env = dict(os.environ, GHCRTS=os.environ.get('GHCRTS', '-M4G -K3G -A16M -c0'), LC_ALL='C', LANG='C',
            RAMULATOR_FABRIC_PERIOD_FS=str(a.period_fs))
-config = out/'hbm3.json'
+config = out/f'{a.preset}.json'
 
 def run(cmd, name, custom_env=None):
     print('Running', name, flush=True)
@@ -42,8 +43,17 @@ def run(cmd, name, custom_env=None):
                        stdout=log, stderr=subprocess.STDOUT, cwd=out, check=True)
     return (out/(name+'.log')).read_text()
 
-run([sys.executable, here/'hbm3_config.py', '--out', config, '--rate', a.rate, '--refresh', a.refresh, '--address-order', a.address_order],
-    'config', dict(env, PYTHONPATH=str(root/'python')))
+if a.preset == 'hbm3':
+    cfg_cmd = [sys.executable, here/'hbm3_config.py', '--out', config,
+               '--rate', a.rate or 'HBM3_6400Mbps', '--refresh', a.refresh,
+               '--address-order', a.address_order]
+else:
+    cfg_cmd = [sys.executable, here/'memory_config.py', '--preset', a.preset,
+               '--out', config, '--refresh', a.refresh,
+               '--address-order', a.address_order]
+    if a.rate:
+        cfg_cmd += ['--rate', a.rate]
+run(cfg_cmd, 'config', dict(env, PYTHONPATH=str(root/'python')))
 env['ELASTICY_RAMULATOR_CONFIG'] = str(config)
 cxx = os.environ.get('CXX', 'c++')
 bsc = os.environ.get('BSC', 'bsc')
