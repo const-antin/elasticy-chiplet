@@ -34,12 +34,22 @@ def parse_logs(retile_log: Path, ablation_log: Path) -> dict:
             metrics["retile_transpose"] = {
                 "reblock_32tiles_cycles": vals[0],
                 "reblock_32tiles_gaps_gt1": vals[1],
+                "reblock_32tiles_elements": 32 * 256,
+                "reblock_32tiles_elem_per_cycle": round((32 * 256) / vals[0], 2) if vals[0] else None,
                 "accum4_cycles": vals[2],
+                "accum4_elements": (16 + 4) * 16,
+                "accum4_elem_per_cycle": round(((16 + 4) * 16) / vals[2], 2) if vals[2] else None,
                 "split8_cycles": vals[3],
+                "split8_elements": 16 * 16,
+                "split8_elem_per_cycle": round((16 * 16) / vals[3], 2) if vals[3] else None,
                 "long2048_512tiles_cycles": vals[4],
                 "long2048_gaps_gt1": vals[5],
+                "long2048_512tiles_elements": 512 * 256,
+                "long2048_512tiles_elem_per_cycle": round((512 * 256) / vals[4], 2) if vals[4] else None,
                 "unblock2048_128tiles_cycles": vals[6],
                 "unblock2048_gaps_gt1": vals[7],
+                "unblock2048_128tiles_elements": 128 * 256,
+                "unblock2048_128tiles_elem_per_cycle": round((128 * 256) / vals[6], 2) if vals[6] else None,
             }
 
     if ablation_log.is_file():
@@ -54,11 +64,17 @@ def parse_logs(retile_log: Path, ablation_log: Path) -> dict:
         )
         if m:
             osplit, oaccum, nreb, nunb = map(int, m.groups())
+            moe_elems = 16 * 2048
             metrics["moe_ablation"] = {
+                "elements": moe_elems,
                 "old_split16to1_cycles": osplit,
+                "old_split16to1_elem_per_cycle": round(moe_elems / osplit, 2) if osplit else None,
                 "old_accum1to16_cycles": oaccum,
+                "old_accum1to16_elem_per_cycle": round(moe_elems / oaccum, 2) if oaccum else None,
                 "new_reblock_cycles": nreb,
+                "new_reblock_elem_per_cycle": round(moe_elems / nreb, 2) if nreb else None,
                 "new_unblock_cycles": nunb,
+                "new_unblock_elem_per_cycle": round(moe_elems / nunb, 2) if nunb else None,
                 "split_to_reblock_speedup": round(osplit / nreb, 3) if nreb else None,
                 "accum_to_unblock_speedup": round(oaccum / nunb, 3) if nunb else None,
             }
@@ -94,19 +110,22 @@ def render_plots(metrics: dict, out_png: Path) -> None:
         w = 0.34
         b1 = ax0.bar(x - w / 2, old_vals, w, label="Old (1-row beat)", color="#d95f02")
         b2 = ax0.bar(x + w / 2, new_vals, w, label="New (RetileTranspose)", color="#1b9e77")
+        moe_elems = ab.get("elements", 16 * 2048)
         for bar in b1:
             h = bar.get_height()
-            ax0.text(bar.get_x() + bar.get_width() / 2, h + 40, f"{int(h)}", ha="center", va="bottom", fontsize=9)
+            epc = moe_elems / h if h else 0.0
+            ax0.text(bar.get_x() + bar.get_width() / 2, h + 40, f"{int(h)} cyc\n({epc:.1f} elem/cyc)", ha="center", va="bottom", fontsize=8.3)
         for idx, bar in enumerate(b2):
             h = bar.get_height()
             sp = old_vals[idx] / h if h else 0.0
+            epc = moe_elems / h if h else 0.0
             ax0.text(
                 bar.get_x() + bar.get_width() / 2,
                 h + 40,
-                f"{int(h)}\n({sp:.2f}×)",
+                f"{int(h)} cyc\n{epc:.1f} elem/cyc\n({sp:.2f}×)",
                 ha="center",
                 va="bottom",
-                fontsize=9,
+                fontsize=8.3,
                 fontweight="bold",
                 color="#0f6b4e",
             )
@@ -114,7 +133,7 @@ def render_plots(metrics: dict, out_png: Path) -> None:
         ax0.set_xticklabels(labels, fontsize=9.5)
         ax0.set_ylabel("Cycles (lower is better)")
         ax0.set_title("MoE 16×2048 Retile Ablation", fontsize=11, fontweight="bold")
-        ax0.set_ylim(0, max(old_vals) * 1.22)
+        ax0.set_ylim(0, max(old_vals) * 1.28)
         ax0.grid(axis="y", linestyle="--", alpha=0.35)
         ax0.legend(frameon=False, fontsize=8.5, loc="upper right")
     else:
@@ -138,17 +157,30 @@ def render_plots(metrics: dict, out_png: Path) -> None:
             rt["unblock2048_128tiles_cycles"],
             rt["long2048_512tiles_cycles"],
         ]
+        op_epc = [
+            rt.get("split8_elem_per_cycle", 0.0),
+            rt.get("accum4_elem_per_cycle", 0.0),
+            rt.get("reblock_32tiles_elem_per_cycle", 0.0),
+            rt.get("unblock2048_128tiles_elem_per_cycle", 0.0),
+            rt.get("long2048_512tiles_elem_per_cycle", 0.0),
+        ]
         colors = ["#386cb0", "#7570b3", "#1b9e77", "#2b8cbe", "#0868ac"]
         y = np.arange(len(op_labels))
         bars = ax1.barh(y, op_cycles, color=colors, height=0.58)
-        for bar in bars:
+        for bar, epc in zip(bars, op_epc):
             w_val = bar.get_width()
-            ax1.text(w_val + max(op_cycles) * 0.02, bar.get_y() + bar.get_height() / 2, f"{int(w_val)} cyc", va="center", fontsize=9)
+            ax1.text(
+                w_val + max(op_cycles) * 0.02,
+                bar.get_y() + bar.get_height() / 2,
+                f"{int(w_val)} cyc ({epc:.1f} elem/cyc)",
+                va="center",
+                fontsize=8.3,
+            )
         ax1.set_yticks(y)
         ax1.set_yticklabels(op_labels, fontsize=9)
         ax1.set_xlabel("Total Cycles")
-        ax1.set_title("PMU RetileTranspose Latency by Mode", fontsize=11, fontweight="bold")
-        ax1.set_xlim(0, max(op_cycles) * 1.22)
+        ax1.set_title("PMU RetileTranspose Latency & Throughput", fontsize=11, fontweight="bold")
+        ax1.set_xlim(0, max(op_cycles) * 1.46)
         ax1.grid(axis="x", linestyle="--", alpha=0.35)
     else:
         ax1.text(0.5, 0.5, "No RetileTranspose data", ha="center", va="center")
@@ -173,19 +205,24 @@ def render_plots(metrics: dict, out_png: Path) -> None:
             pct = ii_one_pct[idx]
             gaps = stream_specs[idx][2]
             tiles = stream_specs[idx][1]
+            cyc = stream_specs[idx][3]
+            e2e_epc = (tiles * 256) / cyc if cyc else 0.0
+            steady_epc = 256.0 / eff_ii[idx]
             ax2.text(
                 bar.get_x() + bar.get_width() / 2,
                 pct + 1.5,
-                f"{pct:.1f}%\n(gaps={gaps}/{tiles}\nII≈{eff_ii[idx]:.2f})",
+                f"{pct:.1f}% (II≈{eff_ii[idx]:.2f})\n"
+                f"steady: {steady_epc:.0f} elem/cyc\n"
+                f"e2e: {e2e_epc:.1f} elem/cyc",
                 ha="center",
                 va="bottom",
-                fontsize=8.2,
+                fontsize=7.8,
                 fontweight="bold",
             )
         ax2.set_xticks(x)
         ax2.set_xticklabels(s_labels, fontsize=9)
         ax2.set_ylabel("Beats at II = 1 (%)")
-        ax2.set_ylim(0, 126)
+        ax2.set_ylim(0, 130)
         ax2.set_title("Streaming Throughput & II=1 Efficiency", fontsize=11, fontweight="bold")
         ax2.grid(axis="y", linestyle="--", alpha=0.35)
         ax2.legend(frameon=True, facecolor="white", framealpha=0.9, fontsize=8.5, loc="lower center")
@@ -257,9 +294,8 @@ def render_transformations(metrics: dict, out_png: Path) -> None:
             "in_desc": "Input stream: 16×128 sparse [1, 16] beats (row 0 valid, rows 1..15 empty)",
             "out_desc": "Output stream: 128 dense [16, 16] tiles (all 16 token rows packed)",
             "metric": (
-                f"32T: {rt.get('reblock_32tiles_cycles', '?')} cyc (II=1.00, gaps={rt.get('reblock_32tiles_gaps_gt1', '?')})\n"
-                f"2048: {ab.get('new_reblock_cycles', '?')} vs {ab.get('old_split16to1_cycles', '?')} cyc "
-                f"({ab.get('split_to_reblock_speedup', 0):.2f}× speedup)"
+                f"32T: {rt.get('reblock_32tiles_cycles', '?')} cyc · {rt.get('reblock_32tiles_elem_per_cycle', 0):.1f} elem/cyc (II=1.00)\n"
+                f"2048: {ab.get('new_reblock_cycles', '?')} cyc · {ab.get('new_reblock_elem_per_cycle', 0):.1f} vs {ab.get('old_split16to1_elem_per_cycle', 0):.1f} elem/cyc ({ab.get('split_to_reblock_speedup', 0):.2f}×)"
             ),
             "in_tiles": [
                 ([pal[0], None, None, None], "t0,c0", None),
@@ -283,10 +319,8 @@ def render_transformations(metrics: dict, out_png: Path) -> None:
             "in_desc": "Input stream: 128 dense [16, 16] tiles (rows = tokens t0..t15)",
             "out_desc": "Output stream: 16 token streams × 128 cols (token-major order)",
             "metric": (
-                f"128T: {rt.get('unblock2048_128tiles_cycles', '?')} cyc "
-                f"(95.3% II=1, gaps={rt.get('unblock2048_gaps_gt1', '?')})\n"
-                f"vs old {ab.get('old_accum1to16_cycles', '?')} cyc "
-                f"({ab.get('accum_to_unblock_speedup', 0):.2f}× speedup)"
+                f"128T: {rt.get('unblock2048_128tiles_cycles', '?')} cyc · {rt.get('unblock2048_128tiles_elem_per_cycle', 0):.1f} elem/cyc (II≈1.05)\n"
+                f"vs old {ab.get('old_accum1to16_cycles', '?')} cyc · {ab.get('old_accum1to16_elem_per_cycle', 0):.1f} elem/cyc ({ab.get('accum_to_unblock_speedup', 0):.2f}×)"
             ),
             "in_tiles": [
                 ([pal[0], pal[1], pal[2], pal[3]], "blk c0", None),
@@ -309,7 +343,7 @@ def render_transformations(metrics: dict, out_png: Path) -> None:
             "subtitle": "Stacks 4-row strips into full 16-row tiles; flushes partial tile early on st ≥ rank",
             "in_desc": "Input stream: 4-row beats ([4, 16]) + 1 partial beat with st=2",
             "out_desc": "Output stream: 1 packed [16, 16] tile + 1 zero-padded partial tile",
-            "metric": f"Total: {rt.get('accum4_cycles', '?')} cyc\n(slot-mode II=1 drain)",
+            "metric": f"Total: {rt.get('accum4_cycles', '?')} cyc · {rt.get('accum4_elem_per_cycle', 0):.1f} elem/cyc\n(slot-mode II=1 drain)",
             "in_tiles": [
                 ([pal[0], None, None, None], "rows 0..3", None),
                 ([pal[1], None, None, None], "rows 4..7", None),
@@ -329,7 +363,7 @@ def render_transformations(metrics: dict, out_png: Path) -> None:
             "subtitle": "Slices each 16-row tile into two 8-row output tiles at 1 slice/cycle (II=1)",
             "in_desc": "Input stream: 1 dense [16, 16] tile (top 8 + bottom 8 rows)",
             "out_desc": "Output stream: 2 sliced [8, 16] tiles (rows 8..15 zero-padded)",
-            "metric": f"Total: {rt.get('split8_cycles', '?')} cyc\n(1 slice / cycle, II=1)",
+            "metric": f"Total: {rt.get('split8_cycles', '?')} cyc · {rt.get('split8_elem_per_cycle', 0):.1f} elem/cyc\n(128 elem/beat out, II=1)",
             "in_tiles": [
                 ([pal[0], pal[0], pal[2], pal[2]], "in [16×16]", "st=1"),
             ],
