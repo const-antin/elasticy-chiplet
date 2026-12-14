@@ -7056,13 +7056,13 @@ module mkBSV_PMU#(
     Reg#(UInt#(TAdd#(ON_ADDR_W, 1))) rt_fifo_count[3] <- mkCReg(3, 0);
     Reg#(UInt#(4)) rt_fifo_in_flight[2] <- mkCReg(2, 0);
 
-    // 2D-strided mem_bram double-buffered staging for rank >= 2 (dynamic hidden_tiles B)
-    // (keeps rt_banks at 32 slots while supporting arbitrary t_hidden = B * 256).
-    Reg#(Bit#(1)) rt_mem_wr_half <- mkReg(0);
-    Reg#(Bit#(1)) rt_mem_rd_half <- mkReg(0);
-    Vector#(2, Reg#(Bool)) rt_mem_half_ready <- replicateM(mkReg(False));
-    Vector#(2, Reg#(UInt#(10))) rt_mem_half_tokens <- replicateM(mkReg(0));
-    Vector#(2, Reg#(UInt#(7))) rt_mem_half_hidden <- replicateM(mkReg(1));
+    // 2D-strided mem_bram multi-batch ring staging for rank >= 2 (dynamic hidden_tiles B)
+    // Absorbs downstream backpressure up to the full 1024-tile mem_bram (up to 16 batches).
+    Reg#(Bit#(ON_ADDR_W)) rt_mem_wr_base <- mkReg(0);
+    Reg#(UInt#(TAdd#(ON_ADDR_W, 1))) rt_mem_used[2] <- mkCReg(2, 0);
+    FIFOF#(Tuple4#(Bit#(ON_ADDR_W), UInt#(10), UInt#(7), UInt#(TAdd#(ON_ADDR_W, 1)))) rt_mem_batch_q <- mkSizedFIFOF(16);
+    Reg#(UInt#(10)) rt_mem_cur_tokens <- mkReg(0);
+    Reg#(UInt#(7)) rt_mem_cur_hidden <- mkReg(1);
     Reg#(UInt#(10)) rt_mem_wr_t <- mkReg(0);
     Reg#(UInt#(7)) rt_mem_wr_b <- mkReg(0);
     Reg#(Bit#(ON_ADDR_W)) rt_mem_wr_idx <- mkReg(0);
@@ -7113,7 +7113,7 @@ module mkBSV_PMU#(
     end
 
     rule rt_fifo_write (!rt_reconfiguring &&& rg_rt_cfg matches tagged Valid .rt
-        &&& !rt_is_block_mode &&& !rt_is_accum2d &&& !rt_is_split2d
+        &&& !rt_use_mem_stage
         &&& w_rt_data_in matches tagged Valid .cm
         &&& rt_fifo_count[1] < fromInteger(valueOf(ON_TOTAL_ENTRIES)));
         if (cm.body matches tagged Tag_Data {.data, .st, .lt} &&& data matches tagged Tag_Tile .in_tile) begin
@@ -7166,7 +7166,7 @@ module mkBSV_PMU#(
     endrule
 
     rule rt_fifo_read_req (!rt_reconfiguring &&& rg_rt_cfg matches tagged Valid .rt
-        &&& !rt_is_block_mode &&& !rt_is_accum2d &&& !rt_is_split2d
+        &&& !rt_use_mem_stage
         &&& rt_fifo_count[1] > zeroExtend(rt_fifo_in_flight[1])
         &&& (rt_slots_used[2] + zeroExtend(rt_fifo_in_flight[1]) + 1 < fromInteger(valueOf(RETILE_BUF_SLOTS))));
         mem_bram.portB.request.put(BRAMRequest {
@@ -7244,36 +7244,32 @@ module mkBSV_PMU#(
 
     rule rt_write_block_mode (!rt_reconfiguring &&& rg_rt_cfg matches tagged Valid .rt
         &&& rt_is_block_mode &&& !rt_use_mem_stage
-        &&& w_rt_data_in matches tagged Valid .cm
+        &&& rt_fifo_in_flight[0] > 0
         &&& rt_slots_used[0] < fromInteger(valueOf(RETILE_BUF_SLOTS)));
-        if (cm.body matches tagged Tag_Data {.data, .st, .lt} &&& data matches tagged Tag_Tile .in_tile) begin
-            for (Integer b = 0; b < valueOf(TILE_SIZE); b = b + 1) begin
-                RetileVecIdx r = fromInteger(b) - truncate(rt_write_slot);
-                rt_banks[b].upd(rt_write_slot, rtExtractVec(in_tile, zeroExtend(r)));
-            end
-            rt_slot_st[rt_write_slot] <= st;
-            rt_slot_lt[rt_write_slot] <= lt;
-            rt_slot_rows[rt_write_slot] <= fromInteger(valueOf(TILE_SIZE));
-            rt_write_slot <= rt_write_slot + 1;
-            rt_slots_used[0] <= rt_slots_used[0] + 1;
-            rt_last_id <= cm.id;
-            w_rt_data_accept <= True;
-        end else if (cm.body matches tagged Tag_EndToken) begin
-            rt_last_id <= cm.id;
-            rt_end_seen <= True;
-            w_rt_data_accept <= True;
+        let raw <- mem_bram.portB.response.get();
+        PMUTaggedTile ptt = unpack(raw);
+        rt_fifo_in_flight[0] <= rt_fifo_in_flight[0] - 1;
+        rt_fifo_count[0] <= rt_fifo_count[0] - 1;
+        for (Integer b = 0; b < valueOf(TILE_SIZE); b = b + 1) begin
+            RetileVecIdx r = fromInteger(b) - truncate(rt_write_slot);
+            rt_banks[b].upd(rt_write_slot, rtExtractVec(ptt.t, zeroExtend(r)));
         end
+        rt_slot_st[rt_write_slot] <= ptt.st;
+        rt_slot_lt[rt_write_slot] <= ptt.t_st;
+        rt_slot_rows[rt_write_slot] <= fromInteger(valueOf(TILE_SIZE));
+        rt_write_slot <= rt_write_slot + 1;
+        rt_slots_used[0] <= rt_slots_used[0] + 1;
     endrule
 
     rule rt_mem_write (!rt_reconfiguring &&& rg_rt_cfg matches tagged Valid .rt
         &&& rt_use_mem_stage
         &&& (!rt_is_accum2d || rt_mem_wr_b == 0)
         &&& !rt_accum_rmw_pend
-        &&& !rt_mem_half_ready[rt_mem_wr_half]
+        &&& rt_mem_batch_q.notFull
+        &&& rt_mem_used[0] < fromInteger(valueOf(ON_TOTAL_ENTRIES))
         &&& w_rt_data_in matches tagged Valid .cm);
         UInt#(5) blk = rt.block_tiles == 0 ? fromInteger(valueOf(TILE_SIZE)) : rt.block_tiles;
         if (cm.body matches tagged Tag_Data {.data, .st, .lt} &&& data matches tagged Tag_Tile .in_tile) begin
-            Bit#(ON_ADDR_W) base = (rt_mem_wr_half == 1) ? fromInteger(valueOf(ON_TOTAL_ENTRIES) / 2) : 0;
             if (rt_is_accum2d) begin
                 UInt#(5) g_in = rt.in_granularity == 0 ? 1 : rt.in_granularity;
                 UInt#(5) g_out = rt.out_granularity == 0 ? fromInteger(valueOf(TILE_SIZE)) : rt.out_granularity;
@@ -7290,16 +7286,17 @@ module mkBSV_PMU#(
                 mem_bram.portA.request.put(BRAMRequest {
                     write: True,
                     responseOnWrite: False,
-                    address: base + truncate(pack(rt_mem_wr_t)),
+                    address: rt_mem_wr_base + truncate(pack(rt_mem_wr_t)),
                     datain: pack(PMUTaggedTile { t: packed_t, st: batch_last ? out_2d_st : 0, t_st: batch_last ? lt : 0, et: 0 })
                 });
+                rt_mem_used[0] <= rt_mem_used[0] + 1;
                 if (inner_last) begin
-                    rt_mem_half_tokens[rt_mem_wr_half] <= rt_mem_wr_t + 1;
+                    rt_mem_cur_tokens <= rt_mem_wr_t + 1;
                 end
                 if (batch_last) begin
-                    rt_mem_half_hidden[rt_mem_wr_half] <= 1;
-                    rt_mem_half_ready[rt_mem_wr_half] <= True;
-                    rt_mem_wr_half <= ~rt_mem_wr_half;
+                    UInt#(TAdd#(ON_ADDR_W, 1)) entries = zeroExtend(rt_mem_wr_t + 1);
+                    rt_mem_batch_q.enq(tuple4(rt_mem_wr_base, rt_mem_wr_t + 1, 1, entries));
+                    rt_mem_wr_base <= rt_mem_wr_base + truncate(pack(entries));
                     rt_mem_wr_t <= 0;
                     rt_mem_wr_b <= 0;
                     rt_mem_wr_idx <= 0;
@@ -7313,9 +7310,10 @@ module mkBSV_PMU#(
                 mem_bram.portA.request.put(BRAMRequest {
                     write: True,
                     responseOnWrite: False,
-                    address: base + rt_mem_wr_idx,
+                    address: rt_mem_wr_base + rt_mem_wr_idx,
                     datain: pack(PMUTaggedTile { t: in_tile, st: st, t_st: lt, et: 0 })
                 });
+                rt_mem_used[0] <= rt_mem_used[0] + 1;
                 UInt#(5) g_in = rt.in_granularity == 0 ? fromInteger(valueOf(TILE_SIZE)) : rt.in_granularity;
                 Bool inner_last = (st >= 1);
                 Bool is_unblock = (rt.mode == Retile_Unblock);
@@ -7324,12 +7322,13 @@ module mkBSV_PMU#(
                     : (inner_last && ((rt_mem_wr_t + 1 == zeroExtend(blk)) || (st >= rt.rank)));
                 if (is_unblock) begin
                     if (rt_mem_wr_b == 0 && inner_last) begin
-                        rt_mem_half_tokens[rt_mem_wr_half] <= rt_mem_wr_t + 1;
+                        rt_mem_cur_tokens <= rt_mem_wr_t + 1;
                     end
                     if (batch_last) begin
-                        rt_mem_half_hidden[rt_mem_wr_half] <= rt_mem_wr_b + 1;
-                        rt_mem_half_ready[rt_mem_wr_half] <= True;
-                        rt_mem_wr_half <= ~rt_mem_wr_half;
+                        UInt#(TAdd#(ON_ADDR_W, 1)) entries = zeroExtend(unpack(rt_mem_wr_idx)) + 1;
+                        UInt#(10) n_tok_b = (rt_mem_wr_b == 0) ? (rt_mem_wr_t + 1) : rt_mem_cur_tokens;
+                        rt_mem_batch_q.enq(tuple4(rt_mem_wr_base, n_tok_b, rt_mem_wr_b + 1, entries));
+                        rt_mem_wr_base <= rt_mem_wr_base + truncate(pack(entries));
                         rt_mem_wr_t <= 0;
                         rt_mem_wr_b <= 0;
                         rt_mem_wr_idx <= 0;
@@ -7343,13 +7342,15 @@ module mkBSV_PMU#(
                     end
                 end else begin
                     if (!rt_is_split2d && rt_mem_wr_t == 0 && inner_last) begin
-                        rt_mem_half_hidden[rt_mem_wr_half] <= rt_mem_wr_b + 1;
+                        rt_mem_cur_hidden <= rt_mem_wr_b + 1;
                     end
                     if (batch_last) begin
-                        if (rt_is_split2d) rt_mem_half_hidden[rt_mem_wr_half] <= zeroExtend(g_in);
-                        rt_mem_half_tokens[rt_mem_wr_half] <= rt_mem_wr_t + 1;
-                        rt_mem_half_ready[rt_mem_wr_half] <= True;
-                        rt_mem_wr_half <= ~rt_mem_wr_half;
+                        UInt#(TAdd#(ON_ADDR_W, 1)) entries = zeroExtend(unpack(rt_mem_wr_idx)) + 1;
+                        UInt#(7) b_cnt_b = rt_is_split2d
+                            ? zeroExtend(g_in)
+                            : ((rt_mem_wr_t == 0) ? (rt_mem_wr_b + 1) : rt_mem_cur_hidden);
+                        rt_mem_batch_q.enq(tuple4(rt_mem_wr_base, rt_mem_wr_t + 1, b_cnt_b, entries));
+                        rt_mem_wr_base <= rt_mem_wr_base + truncate(pack(entries));
                         rt_mem_wr_t <= 0;
                         rt_mem_wr_b <= 0;
                         rt_mem_wr_idx <= 0;
@@ -7370,18 +7371,18 @@ module mkBSV_PMU#(
             if (rt_mem_wr_t > 0 || rt_mem_wr_b > 0) begin
                 UInt#(5) g_in_end = rt.in_granularity == 0 ? fromInteger(valueOf(TILE_SIZE)) : rt.in_granularity;
                 if (rt_is_accum2d) begin
-                    rt_mem_half_hidden[rt_mem_wr_half] <= 1;
-                    rt_mem_half_tokens[rt_mem_wr_half] <= rt_mem_wr_t;
+                    UInt#(TAdd#(ON_ADDR_W, 1)) entries = zeroExtend(rt_mem_wr_t);
+                    rt_mem_batch_q.enq(tuple4(rt_mem_wr_base, rt_mem_wr_t, 1, entries));
+                    rt_mem_wr_base <= rt_mem_wr_base + truncate(pack(entries));
                 end else begin
-                    if (rt_is_split2d) begin
-                        rt_mem_half_hidden[rt_mem_wr_half] <= zeroExtend(g_in_end);
-                    end else if (rt_mem_wr_t == 0 && rt_mem_wr_b > 0) begin
-                        rt_mem_half_hidden[rt_mem_wr_half] <= rt_mem_wr_b;
-                    end
-                    rt_mem_half_tokens[rt_mem_wr_half] <= rt_mem_wr_t + (rt_mem_wr_b > 0 ? 1 : 0);
+                    UInt#(TAdd#(ON_ADDR_W, 1)) entries = zeroExtend(unpack(rt_mem_wr_idx));
+                    UInt#(7) b_cnt_end = rt_is_split2d
+                        ? zeroExtend(g_in_end)
+                        : ((rt_mem_wr_t == 0 && rt_mem_wr_b > 0) ? rt_mem_wr_b : rt_mem_cur_hidden);
+                    UInt#(10) n_tok_end = rt_mem_wr_t + (rt_mem_wr_b > 0 ? 1 : 0);
+                    rt_mem_batch_q.enq(tuple4(rt_mem_wr_base, n_tok_end, b_cnt_end, entries));
+                    rt_mem_wr_base <= rt_mem_wr_base + truncate(pack(entries));
                 end
-                rt_mem_half_ready[rt_mem_wr_half] <= True;
-                rt_mem_wr_half <= ~rt_mem_wr_half;
                 rt_mem_wr_t <= 0;
                 rt_mem_wr_b <= 0;
                 rt_mem_wr_idx <= 0;
@@ -7397,14 +7398,13 @@ module mkBSV_PMU#(
         &&& rt_mem_wr_b > 0
         &&& !rt_accum_rmw_pend
         &&& rt_mem_in_flight[0] == 0
-        &&& !rt_mem_half_ready[rt_mem_wr_half]
+        &&& rt_mem_batch_q.notFull
         &&& w_rt_data_in matches tagged Valid .cm);
         if (cm.body matches tagged Tag_Data {.data, .st, .lt} &&& data matches tagged Tag_Tile .in_tile) begin
-            Bit#(ON_ADDR_W) base = (rt_mem_wr_half == 1) ? fromInteger(valueOf(ON_TOTAL_ENTRIES) / 2) : 0;
             mem_bram.portB.request.put(BRAMRequest {
                 write: False,
                 responseOnWrite: False,
-                address: base + truncate(pack(rt_mem_wr_t)),
+                address: rt_mem_wr_base + truncate(pack(rt_mem_wr_t)),
                 datain: 0
             });
             rt_accum_rmw_tile <= in_tile;
@@ -7414,9 +7414,9 @@ module mkBSV_PMU#(
             rt_last_id <= cm.id;
             w_rt_data_accept <= True;
         end else if (cm.body matches tagged Tag_EndToken) begin
-            rt_mem_half_hidden[rt_mem_wr_half] <= 1;
-            rt_mem_half_ready[rt_mem_wr_half] <= True;
-            rt_mem_wr_half <= ~rt_mem_wr_half;
+            UInt#(TAdd#(ON_ADDR_W, 1)) entries = zeroExtend(rt_mem_cur_tokens);
+            rt_mem_batch_q.enq(tuple4(rt_mem_wr_base, rt_mem_cur_tokens, 1, entries));
+            rt_mem_wr_base <= rt_mem_wr_base + truncate(pack(entries));
             rt_mem_wr_t <= 0;
             rt_mem_wr_b <= 0;
             rt_mem_wr_idx <= 0;
@@ -7446,19 +7446,17 @@ module mkBSV_PMU#(
         StopToken out_2d_st = (rt.rank == 3)
             ? ((rt_accum_rmw_st >= 3) ? (rt_accum_rmw_st - 1) : 0)
             : ((rt_accum_rmw_st >= rt.rank) ? (rt_accum_rmw_st - 1) : ((rt_accum_rmw_st >= rt.rank - 1) ? rt_accum_rmw_st : 0));
-        Bit#(ON_ADDR_W) base = (rt_mem_wr_half == 1) ? fromInteger(valueOf(ON_TOTAL_ENTRIES) / 2) : 0;
         mem_bram.portA.request.put(BRAMRequest {
             write: True,
             responseOnWrite: False,
-            address: base + truncate(pack(rt_mem_wr_t)),
+            address: rt_mem_wr_base + truncate(pack(rt_mem_wr_t)),
             datain: pack(PMUTaggedTile { t: merged, st: batch_last ? out_2d_st : 0, t_st: batch_last ? rt_accum_rmw_lt : 0, et: 0 })
         });
         rt_accum_rmw_pend <= False;
         if (batch_last) begin
-            rt_mem_half_hidden[rt_mem_wr_half] <= 1;
-            rt_mem_half_tokens[rt_mem_wr_half] <= rt_mem_wr_t + 1;
-            rt_mem_half_ready[rt_mem_wr_half] <= True;
-            rt_mem_wr_half <= ~rt_mem_wr_half;
+            UInt#(TAdd#(ON_ADDR_W, 1)) entries = zeroExtend(rt_mem_wr_t + 1);
+            rt_mem_batch_q.enq(tuple4(rt_mem_wr_base, rt_mem_wr_t + 1, 1, entries));
+            rt_mem_wr_base <= rt_mem_wr_base + truncate(pack(entries));
             rt_mem_wr_t <= 0;
             rt_mem_wr_b <= 0;
             rt_mem_wr_idx <= 0;
@@ -7473,12 +7471,10 @@ module mkBSV_PMU#(
     rule rt_mem_read_req (!rt_reconfiguring &&& rg_rt_cfg matches tagged Valid .rt
         &&& rt_use_mem_stage
         &&& !rt_accum_rmw_pend
-        &&& rt_mem_half_ready[rt_mem_rd_half]
+        &&& rt_mem_batch_q.notEmpty
         &&& (rt_slots_used[1] + rt_mem_in_flight[1] < fromInteger(valueOf(RETILE_BUF_SLOTS))));
-        UInt#(7) b_cnt = rt_mem_half_hidden[rt_mem_rd_half];
+        match {.base, .n_tok, .b_cnt, .batch_entries} = rt_mem_batch_q.first;
         UInt#(16) r_cnt = (rt.repeat_count == 0) ? 1 : rt.repeat_count;
-        UInt#(10) n_tok = rt_mem_half_tokens[rt_mem_rd_half];
-        Bit#(ON_ADDR_W) base = (rt_mem_rd_half == 1) ? fromInteger(valueOf(ON_TOTAL_ENTRIES) / 2) : 0;
         UInt#(16) t16 = zeroExtend(rt_mem_rd_t);
         UInt#(16) b16 = zeroExtend(b_cnt);
         UInt#(16) n16 = zeroExtend(n_tok);
@@ -7499,8 +7495,8 @@ module mkBSV_PMU#(
         rt_mem_in_flight[1] <= rt_mem_in_flight[1] + 1;
         if (t_last && b_last) begin
             if (rep_last) begin
-                rt_mem_half_ready[rt_mem_rd_half] <= False;
-                rt_mem_rd_half <= ~rt_mem_rd_half;
+                rt_mem_batch_q.deq;
+                rt_mem_used[1] <= rt_mem_used[1] - batch_entries;
                 rt_mem_rep_idx <= 0;
             end else begin
                 rt_mem_rep_idx <= rt_mem_rep_idx + 1;
@@ -7569,7 +7565,7 @@ module mkBSV_PMU#(
     Bool rt_blk_ready = rt_use_mem_stage
         ? (rt_blk_len_q.notEmpty && rt_slots_used[1] >= zeroExtend(rt_blk_len_q.first))
         : ((rt_slots_used[1] >= zeroExtend(rt_default_blk))
-           || (rt_end_seen && rt_slots_used[1] > 0));
+           || (rt_end_seen && rt_fifo_count[1] == 0 && rt_fifo_in_flight[1] == 0 && rt_slots_used[1] > 0));
 
     rule rt_read_block_mode (!rt_reconfiguring &&& rg_rt_cfg matches tagged Valid .rt
         &&& rt_is_block_mode
@@ -7621,7 +7617,7 @@ module mkBSV_PMU#(
     rule rt_emit_end (!rt_reconfiguring && isValid(rg_rt_cfg) && rt_end_seen && !rt_end_sent
         && rt_slots_used[1] == 0 && rt_write_row == 0 && rt_out_q.notFull
         && rt_fifo_count[1] == 0 && rt_fifo_in_flight[1] == 0
-        && !rt_mem_half_ready[0] && !rt_mem_half_ready[1] && !rt_accum_rmw_pend
+        && !rt_mem_batch_q.notEmpty && !rt_accum_rmw_pend
         && rt_mem_in_flight[1] == 0 && !rt_mem_resp_meta.notEmpty && !rt_blk_len_q.notEmpty);
         rt_out_q.enq(ChannelMessage { id: rt_last_id, body: tagged Tag_EndToken });
         rt_end_sent <= True;
@@ -13645,10 +13641,11 @@ module mkBSV_PMU#(
         rt_end_seen <= False;
         rt_end_sent <= False;
         rt_out_q.clear;
-        rt_mem_wr_half <= 0;
-        rt_mem_rd_half <= 0;
-        rt_mem_half_ready[0] <= False;
-        rt_mem_half_ready[1] <= False;
+        rt_mem_wr_base <= 0;
+        rt_mem_used[0] <= 0;
+        rt_mem_batch_q.clear;
+        rt_mem_cur_tokens <= 0;
+        rt_mem_cur_hidden <= 1;
         rt_mem_wr_t <= 0;
         rt_mem_wr_b <= 0;
         rt_mem_wr_idx <= 0;

@@ -338,6 +338,74 @@ module mkPMURetileTransposeTest(Empty);
         endcase
     endrule
 
+    // Phase 5: 1D-Block-Mode async backpressure (128 tiles = 4x rt_banks capacity)
+    // Read-side stays completely stalled until all 128 tiles + EndToken are accepted.
+    rule feed_bp1d (phase_active && test_phase == 5 && in_idx <= 128);
+        if (in_idx < 128) begin
+            StopToken st = ((in_idx % 16) == 15) ? 1 : 0;
+            dut.data_in.datain(pack(ChannelMessage {
+                id: gid, body: tagged Tag_Data tuple3(tagged Tag_Tile makeFullTile(in_idx), st, 0)
+            }));
+        end else begin
+            dut.data_in.datain(pack(ChannelMessage { id: gid, body: tagged Tag_EndToken }));
+        end
+    endrule
+    rule acc_bp1d (phase_active && test_phase == 5 && in_idx <= 128 && dut.data_in.accept);
+        in_idx <= in_idx + 1;
+    endrule
+    rule drain_bp1d (phase_active && test_phase == 5 && in_idx > 128 && !end_seen &&& dut.data_out.dataout matches tagged Valid .raw);
+        ChannelMessage cm = unpack(raw);
+        dut.data_out.ack;
+        case (cm.body) matches
+            tagged Tag_Data {.d, .st, .lt}: begin
+                Tile exp = expectedReblockTile(out_idx);
+                StopToken exp_st = ((out_idx % 16) == 15) ? 1 : 0;
+                if (d != tagged Tag_Tile exp || st != exp_st)
+                    $fatal(1, "BP1D mismatch at %0d st=%0d", out_idx, st);
+                out_idx <= out_idx + 1;
+            end
+            tagged Tag_EndToken: begin
+                if (out_idx != 128) $fatal(1, "BP1D early End at %0d", out_idx);
+                end_seen <= True;
+            end
+        endcase
+    endrule
+
+    // Phase 6: 2D-Mem-Stage multi-batch async backpressure (4 batches x 128 tiles = 512 tiles)
+    // Read-side stays completely stalled until all 4 batches + EndToken are accepted.
+    rule feed_bp2d (phase_active && test_phase == 6 && in_idx <= 512);
+        if (in_idx < 512) begin
+            UInt#(32) local_i = in_idx % 128;
+            StopToken st = (local_i == 127) ? 2 : ((local_i % 16 == 15) ? 1 : 0);
+            dut.data_in.datain(pack(ChannelMessage {
+                id: gid, body: tagged Tag_Data tuple3(tagged Tag_Tile makeFullTile(local_i), st, 0)
+            }));
+        end else begin
+            dut.data_in.datain(pack(ChannelMessage { id: gid, body: tagged Tag_EndToken }));
+        end
+    endrule
+    rule acc_bp2d (phase_active && test_phase == 6 && in_idx <= 512 && dut.data_in.accept);
+        in_idx <= in_idx + 1;
+    endrule
+    rule drain_bp2d (phase_active && test_phase == 6 && in_idx > 512 && !end_seen &&& dut.data_out.dataout matches tagged Valid .raw);
+        ChannelMessage cm = unpack(raw);
+        dut.data_out.ack;
+        case (cm.body) matches
+            tagged Tag_Data {.d, .st, .lt}: begin
+                UInt#(32) local_o = out_idx % 128;
+                Tile exp = expectedReblockTile(local_o);
+                StopToken exp_st = (local_o == 127) ? 2 : ((local_o % 16 == 15) ? 1 : 0);
+                if (d != tagged Tag_Tile exp || st != exp_st)
+                    $fatal(1, "BP2D mismatch at %0d st=%0d", out_idx, st);
+                out_idx <= out_idx + 1;
+            end
+            tagged Tag_EndToken: begin
+                if (out_idx != 512) $fatal(1, "BP2D early End at %0d", out_idx);
+                end_seen <= True;
+            end
+        endcase
+    endrule
+
     mkAutoFSM(seq
         // Phase 0: Retile_Reblock (32 tiles, II=1 Tile/cycle)
         dut.configure(mkRtCfg(Retile_Reblock, 16, 16, 1, 16));
@@ -374,8 +442,22 @@ module mkPMURetileTransposeTest(Empty);
         await(end_seen);
         action unblock_cycles <= cycle - phase_start; phase_active <= False; endaction
 
+        // Phase 5: 1D-Block-Mode async backpressure (128 tiles buffered while read-side stalled)
+        dut.configure(mkRtCfg(Retile_Reblock, 16, 16, 1, 16));
+        dut.configuration_applied();
+        action phase_start <= cycle; in_idx <= 0; out_idx <= 0; end_seen <= False; test_phase <= 5; phase_active <= True; endaction
+        await(end_seen);
+        action phase_active <= False; endaction
+
+        // Phase 6: 2D-Mem-Stage multi-batch async backpressure (4 batches = 512 tiles buffered while read-side stalled)
+        dut.configure(mkRtCfg(Retile_Unblock, 16, 16, 2, 16));
+        dut.configuration_applied();
+        action phase_start <= cycle; in_idx <= 0; out_idx <= 0; end_seen <= False; test_phase <= 6; phase_active <= True; endaction
+        await(end_seen);
+        action phase_active <= False; endaction
+
         action
-            $display("PASS RETILE_TRANSPOSE reblock_32tiles_cycles=%0d gaps_gt1=%0d accum4_cycles=%0d split8_cycles=%0d long2048_512tiles_cycles=%0d long_gaps_gt1=%0d unblock2048_128tiles_cycles=%0d unblock_gaps_gt1=%0d",
+            $display("PASS RETILE_TRANSPOSE reblock_32tiles_cycles=%0d gaps_gt1=%0d accum4_cycles=%0d split8_cycles=%0d long2048_512tiles_cycles=%0d long_gaps_gt1=%0d unblock2048_128tiles_cycles=%0d unblock_gaps_gt1=%0d bp1d_128tiles_ok=1 bp2d_4batches_ok=1",
                 reblock_cycles, reblock_gaps_gt1, accum4_cycles, split8_cycles, long_reblock_cycles, long_gaps_gt1, unblock_cycles, unblock_gaps_gt1);
             $finish(0);
         endaction
