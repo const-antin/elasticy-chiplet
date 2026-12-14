@@ -100,7 +100,7 @@ fn dfsim_uses_bluesim() -> bool {
 pub fn run_dfsim_only(
     pb_file: &str,
     graph: &[Box<dyn compiler::compiler::graph::nodes::Node>],
-    hardware_tile_size: usize,
+    physical_tile_size: usize,
 ) {
     if dfsim_uses_bluesim() {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -115,7 +115,7 @@ pub fn run_dfsim_only(
                     .unwrap()
                     .join("operator-dfsim")
             });
-        compiler::compiler::passes::config_gen::operator_dfsim::export(graph, &directory, hardware_tile_size)
+        compiler::compiler::passes::config_gen::operator_dfsim::export(graph, &directory, physical_tile_size)
             .unwrap_or_else(|e| {
                 eprintln!("Hardware dfsim: {e}");
                 process::exit(1)
@@ -183,7 +183,7 @@ pub fn run_dfsim_only(
     println!("DF sim: graph channel capacity = {channel_capacity}");
     let cfg = compiler::compiler::passes::prepack_df_sim::PrepackDfSimConfig {
         reader_hex_base_dir,
-        hardware_tile_size: Some(hardware_tile_size),
+        physical_tile_size: Some(physical_tile_size),
         channel_capacity,
         ..defaults
     };

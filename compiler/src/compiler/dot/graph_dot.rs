@@ -200,9 +200,9 @@ pub fn concise_label(node: &dyn Node) -> String {
             a.id, a.rank, fmt_tile(&a.tile_size),
         );
     }
-    if let Some(a) = any.downcast_ref::<nodes::AccumBigTile>() {
+    if let Some(a) = any.downcast_ref::<nodes::AccumLogicalTile>() {
         return format!(
-            "AccumBigTile(id={}, rank={}, tile={})",
+            "AccumLogicalTile(id={}, rank={}, tile={})",
             a.id, a.rank, fmt_tile(&a.tile_size),
         );
     }

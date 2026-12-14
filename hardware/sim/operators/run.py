@@ -89,7 +89,7 @@ def prepare_data(graph, origin, destination, scalar_bits, mock_tensor_io=False):
             rows,cols=f['tile_shape']
             grid=f.get('tensor_grid')
             if not grid or len(grid)!=data.ndim+2 or any(n<1 for n in grid):
-                raise ValueError(f'{src}: need a static tensor grid with two physical subtile axes, got {grid}')
+                raise ValueError(f'{src}: need a static tensor grid with two physical tile axes, got {grid}')
             logical_grid=grid[:-2]
             if tuple(data.shape[:-2])!=tuple(logical_grid[:-2]) or any(data.shape[-2+i]%logical_grid[-2+i] for i in range(2)):
                 raise ValueError(f'{src}: tensor {data.shape} incompatible with grid {grid}')
@@ -101,7 +101,7 @@ def prepare_data(graph, origin, destination, scalar_bits, mock_tensor_io=False):
             elif (sr,sc)!=(exp_sr,exp_sc):
                 raise ValueError(f'{src}: logical tile {lr}x{lc} incompatible with physical grid {grid}')
             # Preserve logical tiles, including padding when they are smaller
-            # than the hardware tile. Each logical tile owns its subtile grid.
+            # than the physical tile. Each logical tile owns its physical tile grid.
             logical=data.reshape(*data.shape[:-2],logical_grid[-2],lr,logical_grid[-1],lc)
             logical=logical.swapaxes(-3,-2).reshape(-1,lr,lc)
             padded=np.zeros((len(logical),sr*rows,sc*cols),dtype=data.dtype)

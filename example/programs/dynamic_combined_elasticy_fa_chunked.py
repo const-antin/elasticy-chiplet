@@ -20,7 +20,7 @@ Two things to expect when reading the results:
 
 - The accumulators move out of a PMU and into fabric-round-trip `Scan` loops. A
   `Scan` carries state through Select -> fold -> Select, so it runs at ~1/L for
-  L = that round trip unless the carried state tile spans several hardware tiles
+  L = that round trip unless the carried state tile spans several physical tiles
   and the downtiler can hand it that many independent contexts to interleave. At
   SmallerQwen1_5b's shapes the output accumulator is
   [query_per_kvhead, head_dim] = [1, 16], i.e. exactly one 16x16 tile, so every

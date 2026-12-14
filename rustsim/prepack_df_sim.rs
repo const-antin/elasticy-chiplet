@@ -51,8 +51,8 @@ use crate::compiler::{
     graph::{
         function::{Operation, BaseOp, Value, ValueType},
         nodes::{
-            Accum as GraphAccum, AccumBigTile, AccumRetile as GraphAccumRetile,
-            BigAccumRetile as GraphBigAccumRetile, AddressReader,
+            Accum as GraphAccum, AccumLogicalTile, AccumRetile as GraphAccumRetile,
+            LogicalTileAccumRetile as GraphLogicalTileAccumRetile, AddressReader,
             AddressReaderRef, AddressWriter,
             Broadcast as GraphBroadcast,
             Bufferize, Counter as GraphCounter, Counter2D as GraphCounter2D, Deparallelize as IrDeparallelize, EagerMerge as GraphEagerMerge,
@@ -79,9 +79,9 @@ use crate::compiler::{
             helpers::enqueue_now,
             trace::dam_channel_index,
             Accum as DfAccum,
-            AccumBigTile as DfAccumBigTile,
+            AccumLogicalTile as DfAccumLogicalTile,
             AccumRetile as DfAccumRetile,
-            BigAccumRetile as DfBigAccumRetile,
+            LogicalTileAccumRetile as DfLogicalTileAccumRetile,
             BinaryMap as DfBinaryMap,
             Broadcast as DfBroadcast,
             Counter as DfCounter,
@@ -232,8 +232,8 @@ pub struct PrepackDfSimConfig {
     pub max_reader_tiles: usize,
     /// Labels for [`Printer`] / orphan drains keyed by the **graph** edge id consumed by the printer.
     pub df_printer_edge_labels: HashMap<ChannelID, String>,
-    /// Hardware tile size used during downtiling; emitted into `HWSIM_DF_GRAPH_JSON` for downstream analysis.
-    pub hardware_tile_size: Option<usize>,
+    /// Physical tile size used during downtiling; emitted into `HWSIM_DF_GRAPH_JSON` for downstream analysis.
+    pub physical_tile_size: Option<usize>,
 }
 
 impl Default for PrepackDfSimConfig {
@@ -245,7 +245,7 @@ impl Default for PrepackDfSimConfig {
             reader_dynamic_extent: 8,
             max_reader_tiles: 16 * 1024 * 1024,
             df_printer_edge_labels: HashMap::new(),
-            hardware_tile_size: None,
+            physical_tile_size: None,
         }
     }
 }
@@ -529,8 +529,8 @@ fn map_ops_json(m: &Map) -> Vec<&'static str> {
 
 /// For [`PrepackDfSimError::UnknownOperator`]: `dyn Node` erases concrete types for `type_name_of_val`.
 fn prepack_unhandled_kind(n: &dyn Node) -> &'static str {
-    if n.as_any().downcast_ref::<AccumBigTile>().is_some() {
-        "AccumBigTile"
+    if n.as_any().downcast_ref::<AccumLogicalTile>().is_some() {
+        "AccumLogicalTile"
     } else if n.as_any().downcast_ref::<GraphAccumRetile>().is_some() {
         "AccumRetile"
     } else if n.as_any().downcast_ref::<GraphAccum>().is_some() {
@@ -1086,10 +1086,10 @@ pub fn attach_prepack_df_simulation<'a>(
             continue;
         }
 
-        if let Some(abt) = n.as_any().downcast_ref::<AccumBigTile>() {
+        if let Some(abt) = n.as_any().downcast_ref::<AccumLogicalTile>() {
             if inps.len() != 2 || outs.len() != 2 {
                 return Err(PrepackDfSimError::UnsupportedTopology {
-                    node_type: "AccumBigTile",
+                    node_type: "AccumLogicalTile",
                     node_id: id,
                     inputs: inps.len(),
                     outputs: outs.len(),
@@ -1101,7 +1101,7 @@ pub fn attach_prepack_df_simulation<'a>(
             let o1 = dam_of(&slots, abt.sum);
             df_nodes.push(json!({
                 "graph_node_id": id,
-                "operator": "AccumBigTile",
+                "operator": "AccumLogicalTile",
                 "in_channels": [i0, i1],
                 "out_channels": [o0, o1],
             }));
@@ -1110,7 +1110,7 @@ pub fn attach_prepack_df_simulation<'a>(
             let recv_pmu = take_recv(&mut slots, abt.input_partial_sum)?;
             let send_pmu = take_send(&mut slots, abt.output_partial_sum)?;
             let rank = abt.rank.min(255) as u8;
-            program_builder.add_child(DfAccumBigTile::new(
+            program_builder.add_child(DfAccumLogicalTile::new(
                 rank,
                 binary_stub_first_tile,
                 recv_ext,
@@ -1146,10 +1146,10 @@ pub fn attach_prepack_df_simulation<'a>(
             continue;
         }
 
-        if let Some(bar) = n.as_any().downcast_ref::<GraphBigAccumRetile>() {
+        if let Some(bar) = n.as_any().downcast_ref::<GraphLogicalTileAccumRetile>() {
             if inps.len() != 2 || outs.len() != 2 {
                 return Err(PrepackDfSimError::UnsupportedTopology {
-                    node_type: "BigAccumRetile",
+                    node_type: "LogicalTileAccumRetile",
                     node_id: id,
                     inputs: inps.len(),
                     outputs: outs.len(),
@@ -1161,7 +1161,7 @@ pub fn attach_prepack_df_simulation<'a>(
             let o1 = dam_of(&slots, bar.output);
             df_nodes.push(json!({
                 "graph_node_id": id,
-                "operator": "BigAccumRetile",
+                "operator": "LogicalTileAccumRetile",
                 "in_channels": [i0, i1],
                 "out_channels": [o0, o1],
             }));
@@ -1171,7 +1171,7 @@ pub fn attach_prepack_df_simulation<'a>(
             let send_pmu = take_send(&mut slots, bar.output_partial)?;
             let rank = bar.rank.min(255) as u8;
             let retile_until = bar.retile_until as u8;
-            program_builder.add_child(DfBigAccumRetile::new(
+            program_builder.add_child(DfLogicalTileAccumRetile::new(
                 rank,
                 retile_until,
                 recv_ext,
@@ -2124,7 +2124,7 @@ pub fn attach_prepack_df_simulation<'a>(
 
         if let Some(trs) = n.as_any().downcast_ref::<TiledRetileStreamify>() {
             // TODO(dfsim): trs.num_entries (physical input packing width - how many
-            // hardware-tile entries are bundled into each incoming stream element) is not
+            // physical-tile entries are bundled into each incoming stream element) is not
             // threaded through here. The `0` passed to DfTiledRetileStreamify::new below is
             // its unrelated `stage_filter` param; the runtime Context has no field or logic
             // for num_entries at all yet (see hwsim-df/operators/tiled_retile_streamify.rs).
@@ -2453,8 +2453,8 @@ pub fn attach_prepack_df_simulation<'a>(
                 "nodes": df_nodes,
                 "trace_hint": "Run with HWSIM_DF_TRACE=jsonl; field `ch` matches `dam_ch` here.",
             });
-            if let Some(hts) = cfg.hardware_tile_size {
-                doc["hardware_tile_size"] = json!(hts);
+            if let Some(hts) = cfg.physical_tile_size {
+                doc["physical_tile_size"] = json!(hts);
             }
             if let Ok(s) = serde_json::to_string_pretty(&doc) {
                 let _ = std::fs::write(path, s);
@@ -2758,8 +2758,8 @@ mod tests {
         );
 
         // Step 2: Run through downtiler
-        let hardware_tile_size = 16;
-        nodes = Downtiler::downtile(nodes, hardware_tile_size);
+        let physical_tile_size = 16;
+        nodes = Downtiler::downtile(nodes, physical_tile_size);
         assert!(
             !nodes.is_empty(),
             "Downtiler should produce non-empty graph"

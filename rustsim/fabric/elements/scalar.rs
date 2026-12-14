@@ -63,7 +63,7 @@ fn claimed_ports(cfg: &ReconfigurableComputeUnitConfig) -> [bool; NUM_PORTS] {
             mark(c.input_idx);
             mark(c.output_idx);
         }
-        ReconfigurableComputeUnitConfig::AccumBigTile(c) => {
+        ReconfigurableComputeUnitConfig::AccumLogicalTile(c) => {
             mark(c.input_idx);
             mark(c.partial_input_idx);
             mark(c.partial_output_idx);
@@ -430,7 +430,7 @@ impl Module for ScalarUnit {
                     inp.deq_index(idx);
                 }
             }
-            ReconfigurableComputeUnitConfig::AccumBigTile(_) => {
+            ReconfigurableComputeUnitConfig::AccumLogicalTile(_) => {
                 // PMU-backed; modelled in the SMU subsystem todo.
             }
         }

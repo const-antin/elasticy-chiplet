@@ -60,7 +60,7 @@ Vector#(NUM_PORTS, Maybe#(GlobalPortID)) targets_cu = replicate(tagged Invalid);
 targets_cu[2] = tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_IO }, pid: 2 };
 targets_cu[1] = tagged Valid GlobalPortID{ sid: StreamID{ id:0, compute_type:ComputeType_CU }, pid: 1 };
   ReconfigurableCOMPUTE_DIRECT_Config config_1 = ReconfigurableCOMPUTE_DIRECT_Config {
-    cu1: tagged Valid tagged Tag_AccumBigTile AccumulateBigTileConfig { 
+    cu1: tagged Valid tagged Tag_AccumLogicalTile AccumulateLogicalTileConfig { 
         opc: ADD_BF16, 
         rank: fromInteger(3), 
         input_idx: fromInteger(0), 

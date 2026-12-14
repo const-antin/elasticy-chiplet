@@ -8,7 +8,7 @@ The SCU directory contains all compute-side logic of the Elasticy architecture. 
 
 | Subdirectory | Description |
 |------|-------------|
-| `Operators/` | ~27 individual operator implementations: arithmetic (Accum, UnaryMap, BinaryMap), matrix multiply (GemmNode, SystolicArray), and stream manipulation (Broadcast, Reshape, Rotate, Promote, Partition, Reassemble, Flatten, RepeatStatic, RepeatRef, ExpandRef, TiledReshape, TiledRetileStreamify, AccumRetile, AccumBigTile, ParallelSync, Deparallelize, Threshold, EagerMerge, Printer, HwSimCounter). Each operator uses CommitIfc handshake and is configurable. |
+| `Operators/` | ~27 individual operator implementations: arithmetic (Accum, UnaryMap, BinaryMap), matrix multiply (GemmNode, SystolicArray), and stream manipulation (Broadcast, Reshape, Rotate, Promote, Partition, Reassemble, Flatten, RepeatStatic, RepeatRef, ExpandRef, TiledReshape, TiledRetileStreamify, AccumRetile, AccumLogicalTile, ParallelSync, Deparallelize, Threshold, EagerMerge, Printer, HwSimCounter). Each operator uses CommitIfc handshake and is configurable. |
 | `elements/` | 5 reconfigurable element wrappers that each instantiate all operator variants of a given type and select the active one via configuration: ReconfigurableIOUnit (off-chip IO), ReconfigurableMemoryUnit (PMU wrapper), ReconfigurableScalarUnit (element-wise ALU), ReconfigurableMatmulUnit (GEMM), ReconfigurableMetaUnit (stream manipulation). |
 | `Groups/` | ~6 compositions of elements into complete SCU tile configurations. Each group defines which elements are present, how their FIFOs are connected, and how configurations are dispatched to sub-elements. These are the units that get placed on the 2D mesh grid. |
 

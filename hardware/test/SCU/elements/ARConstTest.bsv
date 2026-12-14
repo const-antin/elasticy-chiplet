@@ -20,7 +20,7 @@ import CommitIfc::*;
 // Two properties are worth pinning down, and neither had any test before:
 //
 //  1. `count` copies, not one. Emitting a single copy starved every context
-//     after the first, wedging any multi-invocation or multi-subtile-state
+//     after the first, wedging any multi-invocation or multi-physical-tile-state
 //     Scan whose ctr came from a Literal.
 //
 //  2. ONE standalone Tag_EndToken after the whole burst -- not one per copy.

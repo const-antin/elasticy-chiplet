@@ -637,7 +637,7 @@ UNIT_PORTS = {
     # Compute
     "UnaryMap":    ([("scalar", "input_idx")], [("scalar", "output_idx")]),
     "BinaryMap":   ([("vec", "input_idx")], [("scalar", "output_idx")]),
-    "AccumBigTile": ([("scalar", "input_idx"), ("scalar", "partial_input_idx")],
+    "AccumLogicalTile": ([("scalar", "input_idx"), ("scalar", "partial_input_idx")],
                      [("scalar", "output_idx"), ("scalar", "partial_output_idx")]),
     "Accum":       ([("scalar", "input_idx")], [("scalar", "output_idx")]),
     # Matmul
@@ -649,10 +649,10 @@ UNIT_PORTS = {
 # boundary PEs (is_top/is_left) take their a/b/c operands from systolic edges
 # or zero-initialized partials, so requiring a feed would be a false positive.
 _EXEMPT_INPUT_TAGS = {"GemmNode"}
-# Per-field input exemptions: the AccumBigTile partial-sum port is a feedback
+# Per-field input exemptions: the AccumLogicalTile partial-sum port is a feedback
 # lane that may be looped back externally or zero-initialized.
 _EXEMPT_INPUT_FIELDS = {
-    "AccumBigTile": {"partial_input_idx"},
+    "AccumLogicalTile": {"partial_input_idx"},
 }
 
 
@@ -685,7 +685,7 @@ _CONFIG_STRUCT_TO_TAG = {
     "EagerMerge2": "EagerMerge",
     "UnaryMapConfig": "UnaryMap",
     "BinaryMapConfig": "BinaryMap",
-    "AccumulateBigTileConfig": "AccumBigTile",
+    "AccumulateLogicalTileConfig": "AccumLogicalTile",
     "AccumulateConfig": "Accum",
     "GemmNodeConfig": "GemmNode",
     "AR_LinearCfg": "AR_Linear",

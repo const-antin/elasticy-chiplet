@@ -106,7 +106,7 @@ def load_golden(out_dir: Path) -> dict:
 
 
 def get_dfsim_tile_size(graph_data: dict) -> int:
-    return graph_data.get("hardware_tile_size", 16)
+    return graph_data.get("physical_tile_size", 16)
 
 
 def get_step_tile_sizes(config: dict) -> dict:
@@ -422,7 +422,7 @@ def _dfsim_flops_per_tile(node: dict, tile_size: int) -> int:
     op = node.get("operator", "")
     if op == "Map":
         return _map_flops_per_tile(node, tile_size)
-    if op in ("Accum", "AccumBigTile"):
+    if op in ("Accum", "AccumLogicalTile"):
         return tile_size ** 2
     if op == "SystolicArray":
         n = node.get("n", 1)
@@ -532,7 +532,7 @@ def _backfill_context_from_events(graph_data: dict, events: list[dict]) -> bool:
 def _canonical_compute_input_ch(node: dict) -> int | None:
     """Input channel to count for achieved FLOPs (one credit per operator firing).
 
-    Binary ops (Map, AccumBigTile) receive one Tile per input channel per firing;
+    Binary ops (Map, AccumLogicalTile) receive one Tile per input channel per firing;
     attributing full FLOPs on every input channel double-counts work.
     """
     ins = [int(c) for c in node.get("in_channels", [])]
@@ -952,7 +952,7 @@ def _elasticy_roofline(graph_data: dict, dfsim_events: list[dict],
                         el_events: list[dict]) -> dict:
     """Compute elasticy roofline from chip parameters + dfsim tile counts.
 
-    Uses hardware_tile_size (from the compiler) for FLOPs accounting --
+    Uses physical_tile_size (from the compiler) for FLOPs accounting --
     the same tile size as dfsim.  Peak ceilings come from the full chip's
     architectural parameters; cycles come from the elasticy Bluesim trace.
     """

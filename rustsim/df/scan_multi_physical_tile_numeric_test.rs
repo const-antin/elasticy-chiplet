@@ -1,20 +1,20 @@
 //! Numeric oracle for a `Scan` whose carried state spans MULTIPLE hardware
-//! sub-tiles -- the regime where the single-context `Select` chaining bug
-//! lives (`docs/scan-multi-subtile-state-design.md` §5). This is the
+//! physical tiles -- the regime where the single-context `Select` chaining bug
+//! lives (`docs/scan-multi-physical-tile-state-design.md` §5). This is the
 //! smallest test that can distinguish correct from broken chaining: one
-//! scan, S=2 sub-tiles, 3 steps, hand-computable values.
+//! scan, S=2 physical tiles, 3 steps, hand-computable values.
 //!
 //! The wiring mirrors `Downtiler::visit_scan`'s lowered topology exactly
 //! (`Select` -> `Broadcast(map_input, prior)` -> fold `BinaryMap` ->
 //! `Broadcast(feedback, next)`), with the post-downtile stream layout the
 //! real compiler produces: the state's fold axes are appended *inside*
-//! the scanned axis, so sub-tiles arrive interleaved per step
-//! (`step0: subA subB, step1: subA subB, ...`) and each sub-tile is an
+//! the scanned axis, so physical tiles arrive interleaved per step
+//! (`step0: subA subB, step1: subA subB, ...`) and each physical tile is an
 //! independent recurrence.
 //!
 //! Two tests, same wiring, differing only in `Select`'s `num_contexts`:
 //!
-//! * S=2 -> per-sub-tile running max comes out RIGHT (checked against a
+//! * S=2 -> per-physical-tile running max comes out RIGHT (checked against a
 //!   plainly-computed reference).
 //! * S=1 (the pre-fix behaviour) -> the same stream comes out WRONG
 //!   (asserted wrong on purpose, same spirit as
@@ -24,8 +24,8 @@
 //! Like `flash_attention_numeric_test`, tiles here are scalar stand-ins:
 //! the low 32 bits of `Tile.data` hold an `f32`'s bit pattern (a private
 //! convention of these tests, not a general `hwsim-df` capability). A
-//! "sub-tile" is therefore represented by one scalar, which is exactly
-//! enough to detect cross-sub-tile chaining.
+//! "physical tile" is therefore represented by one scalar, which is exactly
+//! enough to detect cross-physical tile chaining.
 #![cfg(test)]
 
 use dam::{
@@ -101,9 +101,9 @@ impl Context for Collector {
     }
 }
 
-/// Per-step, per-sub-tile inputs. Values are chosen so the two sub-tiles'
+/// Per-step, per-physical-tile inputs. Values are chosen so the two physical tiles'
 /// running maxima evolve DIFFERENTLY (a stays at 5, b climbs to 20) --
-/// any cross-sub-tile chaining visibly corrupts the sequences.
+/// any cross-physical tile chaining visibly corrupts the sequences.
 const SUB_A: [f32; 3] = [5.0, 1.0, 3.0];
 const SUB_B: [f32; 3] = [10.0, 2.0, 20.0];
 
@@ -112,7 +112,7 @@ fn interleaved_input() -> Vec<f32> {
     (0..SUB_A.len()).flat_map(|j| [SUB_A[j], SUB_B[j]]).collect()
 }
 
-/// Independently-computed reference: each sub-tile's inclusive running max,
+/// Independently-computed reference: each physical tile's inclusive running max,
 /// re-interleaved into the same `(step, sub)` layout.
 fn reference_next() -> Vec<f32> {
     let run_max = |xs: &[f32]| -> Vec<f32> {
@@ -129,7 +129,7 @@ fn reference_next() -> Vec<f32> {
 }
 
 /// `prior[k]` is the running value BEFORE step k's fold: init at each
-/// sub-tile's step 0, then the previous step's max.
+/// physical tile's step 0, then the previous step's max.
 fn reference_prior() -> Vec<f32> {
     let next = reference_next();
     let s = 2;
@@ -143,7 +143,7 @@ fn reference_prior() -> Vec<f32> {
 /// returns `(prior, next)` payloads (trailing `End`s asserted+stripped).
 fn run_scan_loop(num_contexts: usize) -> (Vec<f32>, Vec<f32>) {
     let tc = SUB_A.len();
-    let s = 2usize; // sub-tiles in the stream, regardless of num_contexts
+    let s = 2usize; // physical tiles in the stream, regardless of num_contexts
     let mut pb = ProgramBuilder::default();
 
     // One trigger + one ctr_max tile per invocation; the downtiler's
@@ -207,11 +207,11 @@ fn run_scan_loop(num_contexts: usize) -> (Vec<f32>, Vec<f32>) {
     (prior, next)
 }
 
-/// S=2 contexts on the interleaved 2-sub-tile stream: both taps match the
-/// per-sub-tile reference exactly. This is the minimal numeric oracle for
-/// the multi-sub-tile `Scan` fix.
+/// S=2 contexts on the interleaved 2-physical tile stream: both taps match the
+/// per-physical-tile reference exactly. This is the minimal numeric oracle for
+/// the multi-physical tile `Scan` fix.
 #[test]
-fn multi_subtile_scan_with_contexts_computes_correct_numbers() {
+fn multi_physical_tile_scan_with_contexts_computes_correct_numbers() {
     let (prior, next) = run_scan_loop(2);
     let want_next = reference_next();
     let want_prior = reference_prior();
@@ -230,14 +230,14 @@ fn multi_subtile_scan_with_contexts_computes_correct_numbers() {
 
 /// Same stream through a SINGLE-context `Select` (the pre-fix behaviour):
 /// the output drains fully -- same message count -- but the values are
-/// WRONG, because consecutive arrivals belong to different sub-tiles and
-/// the single chain feeds sub-tile A's accumulator into sub-tile B's
+/// WRONG, because consecutive arrivals belong to different physical tiles and
+/// the single chain feeds physical tile A's accumulator into physical tile B's
 /// recurrence. Asserted wrong on purpose: empirical proof that (a) the §5
 /// bug is real and (b) this oracle can detect it. If this test ever FAILS,
 /// single-context chaining somehow produced the right numbers and the
 /// design doc's premise needs re-examining.
 #[test]
-fn multi_subtile_scan_single_context_drains_but_computes_wrong_numbers() {
+fn multi_physical_tile_scan_single_context_drains_but_computes_wrong_numbers() {
     let (_prior, next) = run_scan_loop(1);
     let want_next = reference_next();
     assert_eq!(
@@ -251,7 +251,7 @@ fn multi_subtile_scan_single_context_drains_but_computes_wrong_numbers() {
         .all(|(&g, &w)| (g - w).abs() < 1e-6);
     assert!(
         !all_match,
-        "single-context Select unexpectedly produced the correct per-sub-tile \
+        "single-context Select unexpectedly produced the correct per-physical-tile \
          numbers on an interleaved stream: got {next:?}"
     );
 }
