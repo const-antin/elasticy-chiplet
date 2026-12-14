@@ -1,0 +1,102 @@
+name: RetileTranspose PMU Performance & Correctness CI
+
+on:
+  pull_request:
+    branches:
+      - chiplet-main
+      - main
+  push:
+    branches:
+      - chiplet-main
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: retile-perf-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYO3_USE_ABI3_FORWARD_COMPATIBILITY: "1"
+  TMPDIR: /local/ssd/scratch/hossfeld/tmp
+  CARGO_TARGET_DIR: /local/ssd/scratch/hossfeld/cargo-target
+  CARGO_HOME: /local/ssd/scratch/hossfeld/cargo-home
+
+jobs:
+  pmu-retile-perf:
+    name: PMU RetileTranspose & MoE Ablation (Bluesim)
+    runs-on: [self-hosted, lagos, elasticy-chiplet]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Initialize submodules
+        run: |
+          git submodule update --init hardware/bsc-contrib compiler/step_perf_ir
+      - name: Run PMURetileTransposeTest (functional + II=1 streaming throughput)
+        run: |
+          mkdir -p "$TMPDIR" ci-out/retile-perf
+          make -C hardware b_compile_mono b_link b_sim \
+            TOPFILE=test/SMU/PMURetileTransposeTest.bsv \
+            TOPMODULE=mkPMURetileTransposeTest \
+            BSC_DEFS="-D SIM_SCALAR_BITS=4" | tee ci-out/retile-perf/retile_transpose.log
+          grep -q "PASS" ci-out/retile-perf/retile_transpose.log
+      - name: Run PMUMoEAblationTest (16-row split/accum vs Reblock/Unblock ablation)
+        run: |
+          make -C hardware b_compile_mono b_link b_sim \
+            TOPFILE=test/SMU/PMUMoEAblationTest.bsv \
+            TOPMODULE=mkPMUMoEAblationTest \
+            BSC_DEFS="-D SIM_SCALAR_BITS=4" | tee ci-out/retile-perf/moe_ablation.log
+          grep -q "PASS MOE_ABLATION" ci-out/retile-perf/moe_ablation.log
+      - name: Publish Retiling Performance Summary
+        if: always()
+        run: |
+          python3 - <<'EOF'
+          import os, re
+          from pathlib import Path
+
+          rt_log = Path("ci-out/retile-perf/retile_transpose.log")
+          moe_log = Path("ci-out/retile-perf/moe_ablation.log")
+
+          lines = ["## PMU RetileTranspose Performance Summary", ""]
+          if rt_log.is_file():
+              text = rt_log.read_text(errors="replace")
+              for m in re.finditer(r"PASS.*", text):
+                  lines.append(f"- `{m.group(0).strip()}`")
+          if moe_log.is_file():
+              text = moe_log.read_text(errors="replace")
+              m = re.search(
+                  r"PASS MOE_ABLATION old_split16to1=(\d+) old_accum1to16=(\d+) new_reblock=(\d+) new_unblock=(\d+)",
+                  text,
+              )
+              if m:
+                  osplit, oaccum, nreb, nunb = map(int, m.groups())
+                  lines += [
+                      "",
+                      "| Mode | Old (1-row beat) | New (RetileTranspose) | Speedup |",
+                      "|---|---:|---:|---:|",
+                      f"| Split / Reblock (16×2048) | `{osplit}` cycles | `{nreb}` cycles | `{osplit / nreb:.2f}×` |",
+                      f"| Accum / Unblock (16×2048) | `{oaccum}` cycles | `{nunb}` cycles | `{oaccum / nunb:.2f}×` |",
+                  ]
+          out = "\n".join(lines) + "\n"
+          print(out)
+          if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+              with open(summary, "a", encoding="utf-8") as f:
+                  f.write(out)
+          EOF
+
+  compiler-retile-tests:
+    name: Compiler & Rustsim Retile Tests
+    runs-on: [self-hosted, lagos, elasticy-chiplet]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Initialize submodules
+        run: |
+          git submodule update --init compiler/step_perf_ir
+      - name: Check compiler & rustsim build (pnr)
+        run: |
+          mkdir -p "$TMPDIR"
+          cd compiler && cargo check --bin pnr

@@ -2003,6 +2003,9 @@ module mkCachePMU#(
         method Action configure_small_chunk(Bool enabled, UInt#(32) slots, UInt#(16) repeats, UInt#(16) length);
             noAction;
         endmethod
+        method Action configure_retile_transpose(Maybe#(RetileTransposeConfig) cfg);
+            noAction;
+        endmethod
 
         method Action set_default();
             configured <= NOT_SELECTED;

@@ -717,6 +717,7 @@ pub fn io_cfg_to_config(cfg: &IOCfg) -> ReconfigurableAnyConfig {
 pub fn pmu_cfg_to_config(cfg: &PMUCfg) -> ReconfigurableAnyConfig {
     match cfg {
         PMUCfg::Shuffle { .. } => panic!("Shuffle requires the Bluespec PMU backend; the native Rust PMU only implements Bufferize"),
+        PMUCfg::RetileTranspose { .. } => panic!("RetileTranspose is configured directly on MemoryUnit::reconfigure_mem or Bluespec PMU"),
         PMUCfg::Bufferize {
             data_input_idx,
             data_output_idx,

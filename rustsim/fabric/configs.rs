@@ -1163,13 +1163,57 @@ frag_struct!(BufferizeConfig {
     passthrough,
 });
 
+/// `RetileOpMode` (`src/SCU/Configs.bsv`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub enum RetileOpMode {
+    RetileSplitRows = 0,
+    RetileSplitCols = 1,
+    RetileAccumRows = 2,
+    RetileAccumCols = 3,
+    RetileReblock = 4,
+    RetileUnblock = 5,
+}
+frag_fieldless_enum!(RetileOpMode {
+    RetileSplitRows = 0,
+    RetileSplitCols = 1,
+    RetileAccumRows = 2,
+    RetileAccumCols = 3,
+    RetileReblock = 4,
+    RetileUnblock = 5,
+});
+
+/// `RetileTransposeConfig` (`src/SCU/Configs.bsv`).
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct RetileTransposeConfig {
+    pub data_input_idx: usize,
+    pub data_output_idx: usize,
+    pub mode: RetileOpMode,
+    pub in_granularity: usize,
+    pub out_granularity: usize,
+    pub rank: StopToken,
+    pub block_tiles: usize,
+    pub repeat_count: usize,
+}
+frag_struct!(RetileTransposeConfig {
+    data_input_idx,
+    data_output_idx,
+    mode,
+    in_granularity,
+    out_granularity,
+    rank,
+    block_tiles,
+    repeat_count,
+});
+
 /// `ReconfigurableMemoryUnitConfig`.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum ReconfigurableMemoryUnitConfig {
     Bufferize(BufferizeConfig),
+    RetileTranspose(RetileTransposeConfig),
 }
 frag_enum_variants!(ReconfigurableMemoryUnitConfig {
     Bufferize(BufferizeConfig) = 0,
+    RetileTranspose(RetileTransposeConfig) = 2,
 });
 
 /// `AR_LinearCfg` (`src/SCU/Configs.bsv`) — nested-loop address-stream reader.

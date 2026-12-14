@@ -780,9 +780,30 @@ typedef union tagged {
     GemmNodeConfig  Tag_GemmNode;
 } ReconfigurableMatmulUnitConfig deriving (Bits, FShow, Eq);
 
+typedef enum {
+    Retile_SplitRows,
+    Retile_SplitCols,
+    Retile_AccumRows,
+    Retile_AccumCols,
+    Retile_Reblock,
+    Retile_Unblock
+} RetileOpMode deriving (Bits, Eq, FShow);
+
+typedef struct {
+    UInt#(TLog#(NUM_PORTS)) data_input_idx;
+    UInt#(TLog#(NUM_PORTS)) data_output_idx;
+    RetileOpMode            mode;
+    UInt#(5)                in_granularity;
+    UInt#(5)                out_granularity;
+    StopToken               rank;
+    UInt#(5)                block_tiles;
+    UInt#(16)               repeat_count;
+} RetileTransposeConfig deriving (Bits, Eq, FShow);
+
 typedef union tagged {
     BufferizeConfig Tag_Bufferize;
     ShuffleConfig Tag_Shuffle;
+    RetileTransposeConfig Tag_RetileTranspose;
 } ReconfigurableMemoryUnitConfig deriving (Bits, FShow, Eq);
 
 
