@@ -20,7 +20,7 @@ SPECS['Bufferize'] = ('ReconfigurableMemoryUnit', '', [], [], 'ReconfigurableMem
 for name in ('RowWiseAppend','ColWiseAppend'):
     SPECS[name] = (name,f'mk{name}(0)',['recv_tensor','recv_vector','recv_index'],['send'],COMPUTE)
 SPECS['RetileStreamify'] = ('TiledRetileStreamify','mkTiledRetileStreamify(0)',['recv'],['send'],COMPUTE)
-SPECS['AccumBigTile'] = ('AccumBigTile','mkAccumBigTile(alu.compute_binary, 0)',
+SPECS['AccumLogicalTile'] = ('AccumLogicalTile','mkAccumLogicalTile(alu.compute_binary, 0)',
                         ['recv_from_ext','recv_from_pmu'],['send_to_ext','send_to_pmu'],COMPUTE)
 
 
@@ -39,7 +39,7 @@ def source(kind):
     setup = ''
     done = 'op.all_outputs_end_token_dequeued'
     configure = 'op.set_new_config(cfg);'
-    if kind in ('UnaryMap', 'BinaryMap', 'Accum', 'AccumRetile', 'AccumBigTile'):
+    if kind in ('UnaryMap', 'BinaryMap', 'Accum', 'AccumRetile', 'AccumLogicalTile'):
         imports += ['ALU']; setup = 'ALU alu <- mkALU;'
     if kind == 'Matmul':
         imports += ['ALU', 'ReconfigurableMatmulUnit']; setup = 'ALU alu <- mkMatmulALU;'

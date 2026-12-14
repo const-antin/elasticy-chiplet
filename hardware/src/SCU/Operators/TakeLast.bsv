@@ -26,10 +26,10 @@ endinterface
 // Tag_EndToken, forwarded verbatim after the data.
 //
 // The test is on `t_st`, never on `st`. A logical tile that has been
-// downtiled arrives as several physical sub-tiles, each an independent loop
+// downtiled arrives as several physical tiles, each an independent loop
 // carry (its own Select control context), so ALL of them have to survive,
 // and `t_st` is the only token that identifies them as one group: it closes
-// logical levels only, so it is identical across a logical tile's sub-tiles
+// logical levels only, so it is identical across a logical tile's physical tiles
 // and unaffected by physical churn (downtiling, scatter, lane merges).
 //
 // `st` cannot express this, which is what an earlier version of this
@@ -38,7 +38,7 @@ endinterface
 // marks an invocation close. But `st` counts how many innermost PHYSICAL
 // dims roll over together, so for a downtiled (1,3,2,2) Scan output it
 // repeats 0,1,0,2 within every step: the drops inside a step read as
-// closes, and the final step's leading sub-tiles read as interior. That
+// closes, and the final step's leading physical tiles read as interior. That
 // emitted 6 tiles where the reader declared 4 and deadlocked flash
 // attention's multictx_s4 on the surplus. Holding one tile per context
 // instead is not an option either -- a Tile is 256 bits and there are

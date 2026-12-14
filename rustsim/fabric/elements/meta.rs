@@ -203,9 +203,9 @@ pub struct MetaUnitExtra {
     pub em_input_ended: [[Rc<Reg<bool>>; 2]; NUM_THREADS],
     pub em_any_data_output: [Rc<Reg<bool>>; NUM_THREADS],
     /// `Select`'s control state, per (thread, context): a `Scan` whose
-    /// carried state spans multiple hardware sub-tiles gets `S =
+    /// carried state spans multiple physical tiles gets `S =
     /// SelectConfig::num_contexts` independent control contexts, dealt
-    /// arriving messages round-robin (`docs/scan-multi-subtile-state-design.md`
+    /// arriving messages round-robin (`docs/scan-multi-physical-tile-state-design.md`
     /// §6). Banks are `RegFile`s of `NUM_THREADS * MAX_SCAN_CONTEXTS`
     /// entries, indexed `t * MAX_SCAN_CONTEXTS + ctx` (`RegFile` commit
     /// cost is O(staged writes), so the headroom is free when idle).
@@ -1571,8 +1571,8 @@ impl Module for MetaUnit {
             }
             // `Scan`-loop feedback register (`Select.bsv`), with
             // `c.num_contexts` independent control contexts per thread --
-            // one per hardware sub-tile of the carried state, dealt
-            // messages round-robin (`docs/scan-multi-subtile-state-design.md`
+            // one per physical tile of the carried state, dealt
+            // messages round-robin (`docs/scan-multi-physical-tile-state-design.md`
             // §6; `MetaUnitExtra::sel_awaiting_discard`'s doc for the
             // banking). Two mod-S counters schedule everything:
             // `sel_out_ctx` owns the next OUTPUT slot (init or forward),
@@ -1686,7 +1686,7 @@ impl Module for MetaUnit {
                     };
                     assert!(mx > 0, "Select: ctr_max must be at least 1, got 0");
                     // Concurrently-active contexts must share a trip count
-                    // (the interleaved sub-tile stream cannot express
+                    // (the interleaved physical tile stream cannot express
                     // anything else -- see the dfsim `select.rs` module
                     // doc); trip counts may still differ across sequential
                     // rounds.
@@ -1791,11 +1791,11 @@ impl Module for MetaUnit {
             // stream. A tile qualifies iff its `t_st >= rank`, an absolute
             // per-tile test like every other boundary-detecting operator's.
             // `t_st` closes logical levels only, so it is identical across
-            // all the physical sub-tiles of one logical tile -- which is the
-            // set that must survive, since downtiling makes each sub-tile an
+            // all the physical tiles of one logical tile -- which is the
+            // set that must survive, since downtiling makes each physical tile an
             // independent loop carry. `st` cannot express that: it counts
             // physical rollovers, so it repeats within every step and the
-            // final step's leading sub-tiles look interior.
+            // final step's leading physical tiles look interior.
             Cfg::TakeLast(c) => {
                 let out = &self.outputs[c.output_idx];
                 let pick = self.pick_single(c.input_idx, |_t, m| {
@@ -2379,7 +2379,7 @@ mod tests {
         /// fb4/fb5 (each context's stale final fold) discarded at the
         /// drain. Mirrors the dfsim `select.rs` test of the same name; the
         /// single-context chaining would have produced
-        /// `[init, fb0, fb1, init, fb3, fb4]` (the §5 sub-tile mixing bug).
+        /// `[init, fb0, fb1, init, fb3, fb4]` (the §5 physical tile mixing bug).
         #[test]
         fn select_two_contexts_interleave_round_robin() {
             let got = run_select_contexts(
@@ -2537,16 +2537,16 @@ mod tests {
         }
 
         /// A downtiled multi-context Scan output (`out_shape (1,3,2,2)`):
-        /// every step's 2x2 logical tile arrives as 4 physical sub-tiles,
+        /// every step's 2x2 logical tile arrives as 4 physical tiles,
         /// one per control context, so `st` repeats 0,1,0,2 within each step
-        /// while `t_st` stays constant across the step. All four sub-tiles of
+        /// while `t_st` stays constant across the step. All four physical tiles of
         /// the final step must come out, since each is an independent loop
         /// carry. Judging by `st` instead read the interior drops as six
         /// invocation closes and over-fed a writer expecting four, which is
         /// what deadlocked flash attention's `multictx_s4`. Mirrors
-        /// `take_last.rs`'s `keeps_every_sub_tile_of_the_final_logical_tile`.
+        /// `take_last.rs`'s `keeps_every_physical_tile_of_the_final_logical_tile`.
         #[test]
-        fn take_last_keeps_every_sub_tile_of_the_final_logical_tile() {
+        fn take_last_keeps_every_physical_tile_of_the_final_logical_tile() {
             let mut sim = Simulation::new();
             let (unit, inputs, outputs) = build_wide(&mut sim, 16);
             unit.reconfigure(Some(Cfg::TakeLast(TakeLastConfig {
@@ -2572,11 +2572,11 @@ mod tests {
             assert_eq!(
                 got,
                 vec![(30, 0), (31, 0), (32, 0), (33, 1)],
-                "the final logical tile's 4 sub-tiles, end flag only on the last"
+                "the final logical tile's 4 physical tiles, end flag only on the last"
             );
             sim.run(5);
             assert!(unit.all_outputs_end_token_dequeued());
-            assert!(!outputs[1].not_empty(), "no interior sub-tile leaked out");
+            assert!(!outputs[1].not_empty(), "no interior physical tile leaked out");
         }
 
         /// Rustsim's inline-end model has no separate "empty stream" case

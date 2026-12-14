@@ -208,7 +208,7 @@ ReconfigurableMATMUL_0PRE_0POST_Config config_16 = ReconfigurableMATMUL_0PRE_0PO
     placement: tagged Valid Location{ x: fromInteger(3), y: fromInteger(5) }
  };
 ReconfigurableCOMPUTE_DIRECT_Config config_17 = ReconfigurableCOMPUTE_DIRECT_Config {
-    cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 3, partial_input_idx: 0, partial_output_idx: 2, output_idx: 1 }),
+    cu1: tagged Valid (tagged Tag_AccumLogicalTile AccumulateLogicalTileConfig { opc: ADD_BF16, rank: 3, input_idx: 3, partial_input_idx: 0, partial_output_idx: 2, output_idx: 1 }),
     cu2: tagged Invalid /* no compute node in group */,
     mu1: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:0, compute_type: ComputeType_CU },
@@ -239,7 +239,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_19 = ReconfigurablePMU_3META_COMPU
     placement: tagged Valid Location{ x: fromInteger(4), y: fromInteger(7) }
  };
 ReconfigurableCOMPUTE_DIRECT_Config config_20 = ReconfigurableCOMPUTE_DIRECT_Config {
-    cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 0, partial_input_idx: 1, partial_output_idx: 1, output_idx: 2 }),
+    cu1: tagged Valid (tagged Tag_AccumLogicalTile AccumulateLogicalTileConfig { opc: ADD_BF16, rank: 3, input_idx: 0, partial_input_idx: 1, partial_output_idx: 1, output_idx: 2 }),
     cu2: tagged Invalid /* no compute node in group */,
     mu1: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:1, compute_type: ComputeType_CU },
@@ -270,7 +270,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_22 = ReconfigurablePMU_3META_COMPU
     placement: tagged Valid Location{ x: fromInteger(2), y: fromInteger(3) }
  };
 ReconfigurableCOMPUTE_DIRECT_Config config_23 = ReconfigurableCOMPUTE_DIRECT_Config {
-    cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 3, partial_input_idx: 0, partial_output_idx: 1, output_idx: 0 }),
+    cu1: tagged Valid (tagged Tag_AccumLogicalTile AccumulateLogicalTileConfig { opc: ADD_BF16, rank: 3, input_idx: 3, partial_input_idx: 0, partial_output_idx: 1, output_idx: 0 }),
     cu2: tagged Invalid /* no compute node in group */,
     mu1: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:2, compute_type: ComputeType_CU },
@@ -386,7 +386,7 @@ ReconfigurableMATMUL_0PRE_0POST_Config config_33 = ReconfigurableMATMUL_0PRE_0PO
     placement: tagged Valid Location{ x: fromInteger(5), y: fromInteger(5) }
  };
 ReconfigurableCOMPUTE_DIRECT_Config config_34 = ReconfigurableCOMPUTE_DIRECT_Config {
-    cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 0, partial_input_idx: 1, partial_output_idx: 0, output_idx: 1 }),
+    cu1: tagged Valid (tagged Tag_AccumLogicalTile AccumulateLogicalTileConfig { opc: ADD_BF16, rank: 3, input_idx: 0, partial_input_idx: 1, partial_output_idx: 0, output_idx: 1 }),
     cu2: tagged Invalid /* no compute node in group */,
     mu1: tagged Invalid /* no meta node in group */,
     id: StreamID{ id:3, compute_type: ComputeType_CU },
@@ -453,7 +453,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_40 = ReconfigurablePMU_3META_COMPU
     placement: tagged Valid Location{ x: fromInteger(6), y: fromInteger(7) }
  };
 ReconfigurableCOMPUTE_DIRECT_Config config_41 = ReconfigurableCOMPUTE_DIRECT_Config {
-    cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 1, partial_input_idx: 0, partial_output_idx: 0, output_idx: 1 }),
+    cu1: tagged Valid (tagged Tag_AccumLogicalTile AccumulateLogicalTileConfig { opc: ADD_BF16, rank: 3, input_idx: 1, partial_input_idx: 0, partial_output_idx: 0, output_idx: 1 }),
     cu2: tagged Valid (tagged Tag_Accum AccumulateConfig { opc: ADD_BF16, rank: 1, init: 0, input_idx: 1, output_idx: 1 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 1, num_repeats: 2 }),
     id: StreamID{ id:8, compute_type: ComputeType_CU },
@@ -600,7 +600,7 @@ ReconfigurableMATMUL_0PRE_0POST_Config config_54 = ReconfigurableMATMUL_0PRE_0PO
     placement: tagged Valid Location{ x: fromInteger(5), y: fromInteger(3) }
  };
 ReconfigurableCOMPUTE_DIRECT_Config config_55 = ReconfigurableCOMPUTE_DIRECT_Config {
-    cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 0, partial_input_idx: 1, partial_output_idx: 1, output_idx: 0 }),
+    cu1: tagged Valid (tagged Tag_AccumLogicalTile AccumulateLogicalTileConfig { opc: ADD_BF16, rank: 3, input_idx: 0, partial_input_idx: 1, partial_output_idx: 1, output_idx: 0 }),
     cu2: tagged Invalid /* no compute node in group */,
     mu1: tagged Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 0, output_idx: vecFromListPad(Cons(tagged Valid 2, Cons(tagged Valid 3, Nil)), tagged Invalid) }),
     id: StreamID{ id:10, compute_type: ComputeType_CU },
@@ -631,7 +631,7 @@ ReconfigurablePMU_3META_COMPUTE_Config config_57 = ReconfigurablePMU_3META_COMPU
     placement: tagged Valid Location{ x: fromInteger(4), y: fromInteger(3) }
  };
 ReconfigurableCOMPUTE_DIRECT_Config config_58 = ReconfigurableCOMPUTE_DIRECT_Config {
-    cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 0, partial_input_idx: 3, partial_output_idx: 0, output_idx: 1 }),
+    cu1: tagged Valid (tagged Tag_AccumLogicalTile AccumulateLogicalTileConfig { opc: ADD_BF16, rank: 3, input_idx: 0, partial_input_idx: 3, partial_output_idx: 0, output_idx: 1 }),
     cu2: tagged Valid (tagged Tag_Accum AccumulateConfig { opc: ADD_BF16, rank: 1, init: 0, input_idx: 1, output_idx: 1 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 1, num_repeats: 2 }),
     id: StreamID{ id:11, compute_type: ComputeType_CU },
@@ -680,7 +680,7 @@ ReconfigurableCOMPUTE_DIRECT_Config config_62 = ReconfigurableCOMPUTE_DIRECT_Con
     placement: tagged Valid Location{ x: fromInteger(2), y: fromInteger(6) }
  };
 ReconfigurableCOMPUTE_DIRECT_Config config_63 = ReconfigurableCOMPUTE_DIRECT_Config {
-    cu1: tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig { opc: ADD_BF16, rank: 3, input_idx: 0, partial_input_idx: 2, partial_output_idx: 0, output_idx: 1 }),
+    cu1: tagged Valid (tagged Tag_AccumLogicalTile AccumulateLogicalTileConfig { opc: ADD_BF16, rank: 3, input_idx: 0, partial_input_idx: 2, partial_output_idx: 0, output_idx: 1 }),
     cu2: tagged Valid (tagged Tag_Accum AccumulateConfig { opc: ADD_BF16, rank: 1, init: 0, input_idx: 1, output_idx: 1 }),
     mu1: tagged Valid (tagged Tag_RepeatStatic RepeatStaticConfig { input_idx: 1, output_idx: 1, num_repeats: 2 }),
     id: StreamID{ id:14, compute_type: ComputeType_CU },

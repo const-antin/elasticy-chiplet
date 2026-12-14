@@ -181,13 +181,13 @@ pub const SELECTGEN_CHUNK_BITS: usize = 8;
 pub const MAX_STREAM_IDS_PER_TYPE: usize = 16;
 
 /// `MAX_SCAN_CONTEXTS` — hardware bound on `Select`'s independent control
-/// contexts (one per hardware sub-tile of a `Scan`'s carried state; see
-/// `docs/scan-multi-subtile-state-design.md` §6). Bounds the BSV register
+/// contexts (one per physical tile of a `Scan`'s carried state; see
+/// `docs/scan-multi-physical-tile-state-design.md` §6). Bounds the BSV register
 /// vector in `Select.bsv`, which costs one phase bit per context; the step
 /// index and trip count are shared across a round rather than banked, so
 /// this is the only per-context cost. 256 covers a full-size attention
-/// accumulator (a `[32, 64]` state at 4x4 hardware tiles folds to
-/// 8 x 16 = 128 sub-tiles). The downtiler asserts a graph's fold fits; the
+/// accumulator (a `[32, 64]` state at 4x4 physical tiles folds to
+/// 8 x 16 = 128 physical tiles). The downtiler asserts a graph's fold fits; the
 /// sims size their context state from the config, so only the BSV needs the
 /// bound.
 pub const MAX_SCAN_CONTEXTS: usize = 256;

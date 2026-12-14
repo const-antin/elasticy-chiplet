@@ -5,7 +5,7 @@ Reconstruction of the `tiny_linear_two` program from GH #2, whose source lived
 outside the repo (only the packed configs were committed). The structure is
 recovered from `elasticy/debug/PackedConfigsTinyLinearTwo.bsv`: three linear
 address readers (input, weight 1, weight 2), two matmuls each with a rank-3
-AccumBigTile, and one writer -- i.e. two chained Linear kernels feeding an
+AccumLogicalTile, and one writer -- i.e. two chained Linear kernels feeding an
 OffChipStore.
 
 Shapes here are deliberately smaller than the original. The committed config has

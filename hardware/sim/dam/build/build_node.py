@@ -579,17 +579,23 @@ def main():
             '-I'+str(ramulator_root/'src'),'-I'+str(ramulator_root/'ext/fmt/include'),
             '-c',str(ELASTICY/'sim/ramulator_io/ramulator_io.cpp'),'-o',str(memory_obj)],check=True)
         memory_link=['-L',str(ramulator_root),'-l','ramulator','-Xl','-Wl,-rpath,'+str(ramulator_root),str(memory_obj)]
-    cxx_wrapper = ELASTICY / 'sim/dam/build/cxx_wrapper.py'
-    if ' ' in str(cxx_wrapper):
-        link = Path(tempfile.gettempdir()) / f'dam_cxx_wrapper_{os.getpid()}.py'
-        link.unlink(missing_ok=True)
-        link.symlink_to(cxx_wrapper)
-        cxx_wrapper = link
-    env = dict(os.environ, CXX=str(cxx_wrapper),
+    wrapper_dir = str(ELASTICY / 'sim/dam/build')
+    env = dict(os.environ,
+               PATH=wrapper_dir + os.pathsep + os.environ.get('PATH', ''),
+               CXX='cxx_wrapper.py',
                DAM_CXX=compiler, DAM_BUILD_JOBS=str(args.jobs), DAM_LINK_MODE=args.link_mode)
     subprocess.run([bsc, *common, '-e', top, '-o', 'node',
                     '-parallel-sim-link', str(args.jobs), '-Xc++', f'-O{args.opt_level}', *memory_link, 'node_bridge.o'],
                    cwd=build, env=env, check=True)
+    # BSC's generated shell launcher leaves $0.so and `basename $0` unquoted,
+    # which breaks when the repository path contains spaces.
+    launcher = build / 'node'
+    launcher_text = launcher.read_text()
+    launcher_text = (launcher_text
+                     .replace('$BLUESPECDIR/tcllib/bluespec/bluesim.tcl', '"$BLUESPECDIR/tcllib/bluespec/bluesim.tcl"')
+                     .replace(' $0.so ', ' "$0.so" ')
+                     .replace('`basename $0`', '"$(basename "$0")"'))
+    launcher.write_text(launcher_text)
     # Verify selection against compiled packages, before accepting the model.
     # A misspelled/ignored flag must never qualify a PMU as a cache model.
     if args.l2_node:

@@ -698,9 +698,9 @@ impl Node for RandomAddressWriter {
     }
 }
 
-// This one is used in addition to a bufferize to accumulate big tiles.
+// This one is used in addition to a bufferize to accumulate logical tiles.
 #[derive(Debug, Clone)]
-pub struct AccumBigTile {
+pub struct AccumLogicalTile {
     pub input_in: EdgeID,
     pub input_partial_sum: EdgeID,
     pub output_partial_sum: EdgeID,
@@ -712,7 +712,7 @@ pub struct AccumBigTile {
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
-impl AccumBigTile {
+impl AccumLogicalTile {
     pub fn new(
         input_in: EdgeID,
         input_partial_sum: EdgeID,
@@ -757,8 +757,8 @@ impl AccumBigTile {
     }
 }
 
-impl Node for AccumBigTile {
-    impl_default_functions!(visit_accum_big_tile);
+impl Node for AccumLogicalTile {
+    impl_default_functions!(visit_accum_logical_tile);
 
     fn get_inputs(&self) -> Vec<EdgeID> {
         vec![self.input_in, self.input_partial_sum]
@@ -950,10 +950,10 @@ impl Node for AccumRetile {
 }
 
 /// PMU-backed retile accumulator (the "big" version of [`AccumRetile`]).
-/// Uses a buffer to accumulate `retile_until` sub-tiles into one big tile by
-/// stacking rows, analogous to how [`AccumBigTile`] wraps [`crate::compiler::graph::nodes::Accum`].
+/// Uses a buffer to accumulate `retile_until` physical tiles into one logical tile by
+/// stacking rows, analogous to how [`AccumLogicalTile`] wraps [`crate::compiler::graph::nodes::Accum`].
 #[derive(Debug, Clone)]
-pub struct BigAccumRetile {
+pub struct LogicalTileAccumRetile {
     pub input_in: EdgeID,
     pub input_partial: EdgeID,
     pub output_partial: EdgeID,
@@ -966,7 +966,7 @@ pub struct BigAccumRetile {
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
-impl BigAccumRetile {
+impl LogicalTileAccumRetile {
     pub fn new(
         input_in: EdgeID,
         input_partial: EdgeID,
@@ -1015,8 +1015,8 @@ impl BigAccumRetile {
     }
 }
 
-impl Node for BigAccumRetile {
-    impl_default_functions!(visit_big_accum_retile);
+impl Node for LogicalTileAccumRetile {
+    impl_default_functions!(visit_logical_tile_accum_retile);
 
     fn get_inputs(&self) -> Vec<EdgeID> {
         vec![self.input_in, self.input_partial]
@@ -1230,7 +1230,7 @@ pub struct Bufferize {
     /// at SystolicArray gather/scatter sites; `None` elsewhere.
     pub retile: Option<RetileConfig>,
 
-    /// Tile-grid extents (in hw-tile units) of the region this node's `retile`
+    /// Tile-grid extents (in physical tile units) of the region this node's `retile`
     /// reorders: `[tile_rows, tile_cols]` = `[tile_size_y, tile_size_x]`.
     /// Set by the downtiler at SystolicArray gather/scatter sites; `None`
     /// elsewhere. packed_codegen derives BSV `ParallelConfig` as
@@ -2133,12 +2133,12 @@ impl Node for Filter {
 /// already knows are final -- e.g. reading FlashAttention's `l_i`/`O_i`
 /// after the KV loop completes, without needing every intermediate value.
 ///
-/// A downtiled logical tile arrives as several physical sub-tiles, each an
+/// A downtiled logical tile arrives as several physical tiles, each an
 /// independent loop carry (one `Select` control context each), so all of
 /// them must survive. `rank` says which logical level the scanned axis
 /// closes at and is compared against `t_st`, never `st`: `t_st` closes
 /// logical levels only and is therefore constant across a logical tile's
-/// sub-tiles, while `st` counts physical rollovers and repeats within
+/// physical tiles, while `st` counts physical rollovers and repeats within
 /// every step. That also means `rank` needs no downtiling correction --
 /// unlike `Promote`'s `rank`, which `visit_promote` shifts by
 /// `num_added_dims` -- because `t_st` excludes the dims downtiling adds.
@@ -3870,7 +3870,7 @@ impl Node for Counter {
 /// counter so we can causal-mask logical tiles").
 ///
 /// The coordinates are **logical**-tile coordinates. A logical tile spans
-/// several hardware tiles and the predicate compares positions in logical
+/// several physical tiles and the predicate compares positions in logical
 /// space, so this is one node rather than two independent `Counter`s sharing
 /// a trigger -- the two indices must stay aligned position-for-position, and
 /// only a single node can guarantee that.
@@ -4148,7 +4148,7 @@ pub struct Scan {
     /// via STRIDED DEALING — chunk `c` owns stream elements `j ≡ c (mod
     /// C)` — so the input stream's order is UNCHANGED and each chunk
     /// becomes an extra `Select` context (multiplying the state's own
-    /// sub-tile fold contexts). Contract: when `chunk_factor > 1`, the
+    /// physical tile fold contexts). Contract: when `chunk_factor > 1`, the
     /// `ctr` edge must already carry the PER-CHUNK trip count
     /// (`ceil(total/C)`; whoever sets this field divides — see
     /// `step_perf_parser`'s `HWSIM_SCAN_CHUNK_FACTOR` handling) and
@@ -4406,14 +4406,14 @@ pub struct Select {
     /// of whichever invocation `trigger` marks as final, rather than
     /// waiting for `feedback` to signal it.
     pub ctr_max: EdgeID,
-    /// Number of independent control contexts -- one per hardware sub-tile
+    /// Number of independent control contexts -- one per physical tile
     /// of the `Scan`'s carried state (`S = fold_r * fold_c` of the state
-    /// tile after downtiling). The downtiler delivers the state's sub-tiles
-    /// interleaved per scanned step, and each sub-tile is an independent
+    /// tile after downtiling). The downtiler delivers the state's physical tiles
+    /// interleaved per scanned step, and each physical tile is an independent
     /// loop carry, so `Select` deals arriving messages to contexts
     /// round-robin (`arrival_index mod S`). `1` (the default) for a state
-    /// that fits one hardware tile. Set by `Downtiler::visit_scan`; see
-    /// `docs/scan-multi-subtile-state-design.md` §6.
+    /// that fits one physical tile. Set by `Downtiler::visit_scan`; see
+    /// `docs/scan-multi-physical-tile-state-design.md` §6.
     pub num_contexts: usize,
     /// OPTIONAL per-step index port (GH#3). `None` creates no port at all.
     /// Mirrors `hwsim-df/operators/select.rs`'s `index_output` and, on the

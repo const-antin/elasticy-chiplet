@@ -47,7 +47,7 @@ function Tile add_tile (Tile a, Tile b);
   end
 endfunction
 
-function Tile sub_tile (Tile a, Tile b);
+function Tile physical_tile (Tile a, Tile b);
   Integer w = valueOf(SCALAR_W);
   Integer n = valueOf(TMul#(TILE_SIZE, TILE_SIZE));
   Tile out = 0;

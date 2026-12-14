@@ -14,7 +14,7 @@ use crate::compiler::df::{
 };
 
 // TODO(dfsim): the graph-IR TiledRetileStreamify now carries a `num_entries` field
-// (physical input packing width - how many hardware-tile entries are bundled into each
+// (physical input packing width - how many physical-tile entries are bundled into each
 // incoming stream element), but this Context has no field or logic for it: `run()` just
 // forwards tiles through unchanged (bumping `t.st` once) regardless of packing width.
 // Design + implement the runtime behavior num_entries is meant to drive, then thread it

@@ -59,7 +59,7 @@ endinterface
 `ifdef RTL_FREEZE
 // Grants arbitrate arithmetic fairly; downstream priority also lets End-only
 // rules drain when BSC conservatively conflicts their conditional ALU calls.
-(* descending_urgency = "cu2_accum_run_accum, cu2_accumbigtile_compute, cu2_unarymap_compute, cu2_binarymap_compute, cu1_accum_run_accum, cu1_accumbigtile_compute, cu1_unarymap_compute, cu1_binarymap_compute" *)
+(* descending_urgency = "cu2_accum_run_accum, cu2_accumlogicaltile_compute, cu2_unarymap_compute, cu2_binarymap_compute, cu1_accum_run_accum, cu1_accumlogicaltile_compute, cu1_unarymap_compute, cu1_binarymap_compute" *)
 `endif
 (* synthesize *)
 module mkReconfigurableCOMPUTE_DIRECT#(Location location) (ReconfigurableCOMPUTE_DIRECT);
