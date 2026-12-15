@@ -827,6 +827,11 @@ def _run_config_body(config: dict, config_path: Path, root: Path, n: int, nx: in
                                      + (' >= 1' if key.endswith('period') else ''))
                 config[key] = int(value)
         model_dirs = sorted({Path(entry['model']).parent for entry in config['nodes']})
+    min_start_cycle = os.environ.get('DAM_MIN_START_CYCLE')
+    if min_start_cycle is not None:
+        if not min_start_cycle.isdigit():
+            raise ValueError('DAM_MIN_START_CYCLE must be a non-negative integer')
+        config['min_start_cycle'] = int(min_start_cycle)
     for directory in model_dirs:
         validate_io_memory_metadata(json.loads((directory / 'model.json').read_text()))
     driver = ensure_driver(root)

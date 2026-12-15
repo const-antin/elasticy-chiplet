@@ -1,0 +1,6 @@
+workload,sweep_param,sweep_value,shapes,tile_config,design,read_credits,write_credits,status,cycles,pnr_wirelength,pnr_secs,sim_wall_secs,offchip_read_grants,offchip_write_grants,notes
+gated_mlp,M,64,"X[64,256],W_gate[256,512],W_up[256,512],W_down[512,256],Y[64,256]","m=16,k=256,n=32,n_down=256",monolithic-n4-2x2,2,1,ok,4236,18,24.96,68.62,8224,71,"min_start_cycle=1200; start=1200,done=5436; dam_wall=54.21s; host=edo"
+gated_mlp,M,128,"X[128,256],W_gate[256,512],W_up[256,512],W_down[512,256],Y[128,256]","m=16,k=256,n=32,n_down=256",monolithic-n4-2x2,2,1,ok,8332,18,28.91,113.35,16416,135,"min_start_cycle=1200; start=1200,done=9532; dam_wall=92.92s; host=edo"
+gated_mlp,M,256,"X[256,256],W_gate[256,512],W_up[256,512],W_down[512,256],Y[256,256]","m=16,k=256,n=32,n_down=256",monolithic-n4-2x2,2,1,ok,16524,18,38.57,203.00,32800,263,"min_start_cycle=1200; start=1200,done=17724; dam_wall=183.02s; host=edo"
+gated_mlp,M,512,"X[512,256],W_gate[256,512],W_up[256,512],W_down[512,256],Y[512,256]","m=16,k=256,n=32,n_down=256",monolithic-n4-2x2,2,1,ok,32908,18,46.30,414.91,65568,519,"min_start_cycle=1200; start=1200,done=34108; dam_wall=388.44s; host=edo"
+gated_mlp,M,1024,"X[1024,256],W_gate[256,512],W_up[256,512],W_down[512,256],Y[1024,256]","m=16,k=256,n=32,n_down=256",monolithic-n4-2x2,2,1,timeout,,18,31.01,615.72,,,DAM simulation exceeded 600s (min_start_cycle=1200)

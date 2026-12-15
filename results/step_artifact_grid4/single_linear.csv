@@ -1,0 +1,9 @@
+workload,sweep_param,sweep_value,shapes,tile_config,design,read_credits,write_credits,status,cycles,pnr_wirelength,pnr_secs,sim_wall_secs,offchip_read_grants,offchip_write_grants,notes
+single_linear,M,64,"input=[64,256];weight=[256,128];output=[64,128];Float32","m=16,k=256,n=32",monolithic-n4-2x2,2,1,ok,616,5,24.06,33.02,784,38,host=edo;min_start_cycle=1200;start_cycle=1200;dam_wall=19.77s;refill=2r/1w
+single_linear,M,128,"input=[128,256];weight=[256,128];output=[128,128];Float32","m=16,k=256,n=32",monolithic-n4-2x2,2,1,ok,1128,5,24.32,35.75,1552,68,host=edo;min_start_cycle=1200;start_cycle=1200;dam_wall=23.39s;refill=2r/1w
+single_linear,M,256,"input=[256,256];weight=[256,128];output=[256,128];Float32","m=16,k=256,n=32",monolithic-n4-2x2,2,1,ok,2152,5,23.12,48.08,3088,134,host=edo;min_start_cycle=1200;start_cycle=1200;dam_wall=34.85s;refill=2r/1w
+single_linear,M,512,"input=[512,256];weight=[256,128];output=[512,128];Float32","m=16,k=256,n=32",monolithic-n4-2x2,2,1,ok,4200,5,4.80,69.38,6160,260,host=edo;min_start_cycle=1200;start_cycle=1200;dam_wall=56.08s;refill=2r/1w
+single_linear,M,1024,"input=[1024,256];weight=[256,128];output=[1024,128];Float32","m=16,k=256,n=32",monolithic-n4-2x2,2,1,ok,8296,5,35.44,116.87,12304,518,host=edo;min_start_cycle=1200;start_cycle=1200;dam_wall=95.29s;refill=2r/1w
+single_linear,M,2048,"input=[2048,256];weight=[256,128];output=[2048,128];Float32","m=16,k=256,n=32",monolithic-n4-2x2,2,1,ok,16488,5,44.64,189.38,24592,1028,host=edo;min_start_cycle=1200;start_cycle=1200;dam_wall=189.38s;refill=2r/1w
+single_linear,M,4096,"input=[4096,256];weight=[256,128];output=[4096,128];Float32","m=16,k=256,n=32",monolithic-n4-2x2,2,1,ok,32872,5,21.90,394.94,49168,2054,host=edo;min_start_cycle=1200;start_cycle=1200;dam_wall=380.63s;refill=2r/1w
+single_linear,M,8192,"input=[8192,256];weight=[256,128];output=[8192,128];Float32","m=16,k=256,n=32",monolithic-n4-2x2,2,1,timeout,,5,33.70,615.02,,,dam timeout (>600s)
