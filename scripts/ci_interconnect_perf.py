@@ -25,6 +25,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 SETTING_META = {
@@ -105,23 +106,34 @@ def collect_bsv_paths(repo_root: Path, bsc_contrib: Path | None) -> str:
 
 def run_cmd(argv: list[str], cwd: Path, log_path: Path, timeout: int) -> str:
     env = dict(os.environ, LC_ALL="C")
-    with log_path.open("w", encoding="utf-8") as log:
-        proc = subprocess.run(
-            argv,
-            cwd=cwd,
-            env=env,
-            stdout=log,
-            stderr=subprocess.STDOUT,
-            text=True,
-            timeout=timeout,
+    t0 = time.monotonic()
+    try:
+        with log_path.open("w", encoding="utf-8") as log:
+            proc = subprocess.run(
+                argv,
+                cwd=cwd,
+                env=env,
+                stdout=log,
+                stderr=subprocess.STDOUT,
+                text=True,
+                timeout=timeout,
+            )
+    except subprocess.TimeoutExpired:
+        text = log_path.read_text(encoding="utf-8", errors="replace") if log_path.exists() else ""
+        tail = "\n".join(text.splitlines()[-60:])
+        raise SystemExit(
+            f"Command timed out after {timeout}s: {' '.join(argv)}\n"
+            f"Log: {log_path}\n{tail}"
         )
+    elapsed = time.monotonic() - t0
     text = log_path.read_text(encoding="utf-8", errors="replace")
     if proc.returncode != 0:
         tail = "\n".join(text.splitlines()[-60:])
         raise SystemExit(
-            f"Command failed (rc={proc.returncode}): {' '.join(argv)}\n"
+            f"Command failed (rc={proc.returncode}, {elapsed:.1f}s): {' '.join(argv)}\n"
             f"Log: {log_path}\n{tail}"
         )
+    print(f"[interconnect-perf] Done in {elapsed:.1f}s (log: {log_path.name})", flush=True)
     return text
 
 
@@ -467,7 +479,13 @@ def main() -> None:
         "--bsc-contrib", type=Path, help="Explicit path to bsc-contrib directory"
     )
     parser.add_argument("--compile-timeout", type=int, default=2400)
-    parser.add_argument("--sim-timeout", type=int, default=300)
+    parser.add_argument("--sim-timeout", type=int, default=1200)
+    parser.add_argument(
+        "--link-jobs",
+        type=int,
+        default=min(os.cpu_count() or 1, 16),
+        help="Parallel C++ compile jobs for bsc -parallel-sim-link",
+    )
     args = parser.parse_args()
 
     repo_root = Path(__file__).resolve().parents[1]
@@ -496,7 +514,7 @@ def main() -> None:
     ]
     common = [
         bsc,
-        "+RTS", "-K256M", "-RTS",
+        "+RTS", "-K1G", "-RTS",
         "-sim", "-cpp", "-Xcpp", "-Wno-invalid-pp-token",
         "-bdir", str(build_dir),
         "-simdir", str(build_dir),
@@ -504,8 +522,17 @@ def main() -> None:
         "-p", bsv_paths,
         *defines,
     ]
+    link_flags = [
+        "-parallel-sim-link", str(max(1, args.link_jobs)),
+        "-Xc++", "-O0",
+    ]
+    if sys.platform.startswith("linux") and shutil.which("ld.lld"):
+        link_flags += ["-Xl", "-fuse-ld=lld"]
 
-    print(f"[interconnect-perf] Compiling {test_bsv.name} (tiles={args.tiles})...")
+    print(
+        f"[interconnect-perf] Compiling {test_bsv.name} (tiles={args.tiles})...",
+        flush=True,
+    )
     run_cmd(
         [*common, "-u", "-g", "mkPrivateLinkPerfTest", str(test_bsv)],
         cwd=build_dir,
@@ -513,15 +540,18 @@ def main() -> None:
         timeout=args.compile_timeout,
     )
 
-    print("[interconnect-perf] Linking Bluesim executable...")
+    print(
+        f"[interconnect-perf] Linking Bluesim executable (jobs={max(1, args.link_jobs)}, -O0)...",
+        flush=True,
+    )
     run_cmd(
-        [*common, "-e", "mkPrivateLinkPerfTest", "-o", str(sim_exe)],
+        [*common, *link_flags, "-e", "mkPrivateLinkPerfTest", "-o", str(sim_exe)],
         cwd=build_dir,
         log_path=out_dir / "bsc_link.log",
         timeout=args.compile_timeout,
     )
 
-    print("[interconnect-perf] Running Bluesim...")
+    print("[interconnect-perf] Running Bluesim...", flush=True)
     sim_out = run_cmd(
         [str(sim_exe)],
         cwd=build_dir,
