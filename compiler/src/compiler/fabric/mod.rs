@@ -188,6 +188,39 @@ impl CgraFabric {
         }
         counts
     }
+
+    /// Minimum per-chiplet tile count per type across all chiplets, or `None`
+    /// in monolithic (non-chiplet) mode.
+    pub fn per_chiplet_type_counts(&self) -> Option<HashMap<TileType, usize>> {
+        let topo = self.chiplets.as_ref()?;
+        let mut per_chip: HashMap<(usize, usize), HashMap<TileType, usize>> = HashMap::new();
+        for (r, row) in self.grid.iter().enumerate() {
+            for (c, &t) in row.iter().enumerate() {
+                let chip = (r / topo.local_height, c / topo.local_width);
+                *per_chip.entry(chip).or_default().entry(t).or_insert(0) += 1;
+            }
+        }
+        let mut out: HashMap<TileType, usize> = HashMap::new();
+        for ty in [
+            TileType::IO,
+            TileType::PMU,
+            TileType::MU,
+            TileType::CU,
+            TileType::Collective,
+            TileType::MMU,
+            TileType::Reserved,
+        ] {
+            let min_cnt = per_chip
+                .values()
+                .map(|m| m.get(&ty).copied().unwrap_or(0))
+                .min()
+                .unwrap_or(0);
+            if min_cnt > 0 {
+                out.insert(ty, min_cnt);
+            }
+        }
+        Some(out)
+    }
 }
 
 impl fmt::Display for CgraFabric {

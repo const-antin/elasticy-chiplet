@@ -1060,6 +1060,19 @@ typedef struct {
     Bool      promotes;
 } RepeatConfig deriving (Bits, Eq, FShow);
 
+// Static per-PMU boundary buffer table size for tagged cross-phase handoffs.
+// A boundary PMU writes into slot `idx` and signals done without emitting
+// data; intermediate phases reuse the PMU normally while the slot's pages stay
+// resident; a later phase reads slot `idx` (with ready=True) and frees it.
+typedef 2 NUM_BOUNDARY_BUFS;
+typedef UInt#(TMax#(1, TLog#(NUM_BOUNDARY_BUFS))) BoundaryBufIdx;
+
+typedef union tagged {
+    void           Boundary_None;
+    BoundaryBufIdx Boundary_TaggedWrite;
+    BoundaryBufIdx Boundary_TaggedRead;
+} BoundaryMode deriving (Bits, Eq, FShow);
+
 typedef struct {
     UInt#(TLog#(NUM_PORTS))  data_input_idx;
     StopToken rank;
@@ -1101,6 +1114,7 @@ typedef struct {
     // repeat/parallel/accum transforms are disabled in this mode.
     // See CrossChipCompilerRequirements.md.
     Bool passthrough;
+    BoundaryMode boundary;
 } BufferizeConfig deriving (Bits, FShow, Eq);
 
 // Source compatibility for previously emitted PackedConfigs with numeric lanes.

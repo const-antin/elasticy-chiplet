@@ -1166,6 +1166,14 @@ pub enum BufferizeAccumFn {
     Sum, RetileRow, RetileCol,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum BoundaryMode {
+    #[default]
+    None,
+    TaggedWrite(u8),
+    TaggedRead(u8),
+}
+
 #[derive(Debug, Clone)]
 pub struct Bufferize {
     pub data_inputs: Vec<EdgeID>,
@@ -1242,6 +1250,10 @@ pub struct Bufferize {
     /// alongside `retile_tile_dims`; `None` elsewhere (and for trivial
     /// passthrough retiles that need no reorder).
     pub parallel_reorder: Option<ParallelReorder>,
+    /// Tagged boundary PMU mode (None for ordinary Bufferize; TaggedWrite(idx)
+    /// stores into internal boundary slot `idx` and signals done; TaggedRead(idx)
+    /// reads from slot `idx` in a later phase with ready=True).
+    pub boundary_mode: BoundaryMode,
 }
 
 impl Bufferize {
@@ -1270,6 +1282,7 @@ impl Bufferize {
             retile: None,
             retile_tile_dims: None,
             parallel_reorder: None,
+            boundary_mode: BoundaryMode::None,
         }
     }
 
@@ -1303,6 +1316,7 @@ impl Bufferize {
             retile: None,
             retile_tile_dims: None,
             parallel_reorder: None,
+            boundary_mode: BoundaryMode::None,
         }
     }
 
@@ -1340,6 +1354,7 @@ impl Bufferize {
             retile: None,
             retile_tile_dims: None,
             parallel_reorder: None,
+            boundary_mode: BoundaryMode::None,
             accum_fn: None,
         }
     }
@@ -1379,6 +1394,7 @@ impl Bufferize {
             retile: None,
             retile_tile_dims: None,
             parallel_reorder: None,
+            boundary_mode: BoundaryMode::None,
             accum_fn: None,
         }
     }

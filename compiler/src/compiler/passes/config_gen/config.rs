@@ -1222,6 +1222,8 @@ pub enum PMUCfg {
         parallel: Option<ParallelCfg>,
         /// Drives `BufferizeConfig.passthrough`. See `nodes::Bufferize::passthrough`.
         passthrough: bool,
+        /// Drives `BufferizeConfig.boundary` for tagged cross-phase boundary PMUs.
+        boundary_mode: nodes::BoundaryMode,
     },
 }
 
@@ -1306,15 +1308,20 @@ fn collect_pmu_cfg_for_group_inner(
             m.insert(id, PMUCfg::Shuffle { data_input_idx: input(s.input), index_input_idx: input(s.index), data_output_idx: output(s.output), index_output_idx: output(s.index_output), rank: s.rank as u32, logical_rank: s.logical_rank as u32, num_buckets: s.num_buckets as u32 });
         }
         if let Some(b) = n.as_any().downcast_ref::<nodes::Bufferize>() {
-            let di = in_lane.get(&b.get_inputs()[0]).copied().unwrap_or(reserved_neighbor_port as u32) as i32;
-            let do_ = ch_k.get(&b.get_outputs()[1]).copied().unwrap_or(reserved_neighbor_port as u32) as i32;
+            let is_tagged_boundary = b.boundary_mode != nodes::BoundaryMode::None;
+            let di = b.data_inputs.first()
+                .and_then(|ch| in_lane.get(ch).copied())
+                .unwrap_or(if is_tagged_boundary { 0 } else { reserved_neighbor_port as u32 }) as i32;
+            let do_ = b.data_outputs.first()
+                .and_then(|ch| ch_k.get(ch).copied())
+                .unwrap_or(if is_tagged_boundary { 0 } else { reserved_neighbor_port as u32 }) as i32;
 
-            let ti = if internal_tokens.contains(&b.token_requests[0]) {
+            let ti = if is_tagged_boundary || b.token_requests.is_empty() || internal_tokens.contains(&b.token_requests[0]) {
                 DISABLED_PMU_TOKEN_PORT
             } else {
                 in_lane.get(&b.token_requests[0]).copied().unwrap_or(reserved_neighbor_port as u32) as i32
             };
-            let to = if internal_tokens.contains(&b.token_outputs[0]) {
+            let to = if is_tagged_boundary || b.token_outputs.is_empty() || internal_tokens.contains(&b.token_outputs[0]) {
                 DISABLED_PMU_TOKEN_PORT
             } else {
                 ch_k.get(&b.token_outputs[0]).copied().unwrap_or(reserved_neighbor_port as u32) as i32
@@ -1328,7 +1335,7 @@ fn collect_pmu_cfg_for_group_inner(
                 Some(cc) => closed_direct_pmu_token_loop_with_consumers(idx, b, cc),
                 None => closed_direct_pmu_token_loop(nodes, b),
             };
-            let identity_feedback = !b.passthrough && b.self_loop_repeat == 0
+            let identity_feedback = !b.passthrough && !is_tagged_boundary && b.self_loop_repeat == 0
                 && token_repeat == 0 && direct_loop;
             let repeat_count = if identity_feedback {
                 1
@@ -1511,8 +1518,8 @@ fn collect_pmu_cfg_for_group_inner(
             }
 
 
-            eprintln!("Group {} Bufferize node {}: data_in={:?}->port {}, data_out={:?}->port {}, token_in={:?}->port {}, token_out={:?}->port {}, evict_priority={}, storage_limit={}, accum_rank={:?}, repeat_count={} (token_repeat_static={}), accum_reduces_t_st={}, token_promotes_t_st={}, parallel={:?}",
-                sid, id, b.get_inputs()[0], di, b.get_outputs()[1], do_, b.get_inputs()[1], ti, b.get_outputs()[0], to, ep, storage_limit, accum_rank, repeat_count, token_repeat, b.accum_reduces_t_st_level, b.token_promotes_t_st_level, parallel);
+            eprintln!("Group {} Bufferize node {}: data_in={:?}->port {}, data_out={:?}->port {}, token_in={:?}->port {}, token_out={:?}->port {}, evict_priority={}, storage_limit={}, accum_rank={:?}, repeat_count={} (token_repeat_static={}), accum_reduces_t_st={}, token_promotes_t_st={}, parallel={:?}, boundary={:?}",
+                sid, id, b.data_inputs.first(), di, b.data_outputs.first(), do_, b.token_requests.first(), ti, b.token_outputs.first(), to, ep, storage_limit, accum_rank, repeat_count, token_repeat, b.accum_reduces_t_st_level, b.token_promotes_t_st_level, parallel, b.boundary_mode);
 
             m.insert(id, PMUCfg::Bufferize{
                 data_input_idx: di,
@@ -1549,6 +1556,7 @@ fn collect_pmu_cfg_for_group_inner(
                 token_promotes_t_st_level: b.token_promotes_t_st_level,
                 parallel,
                 passthrough: b.passthrough,
+                boundary_mode: b.boundary_mode,
             });
         }
     }

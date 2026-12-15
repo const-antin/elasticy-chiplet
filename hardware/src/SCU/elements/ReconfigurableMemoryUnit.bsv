@@ -59,7 +59,7 @@ function Bool useSmallPool(BufferizeConfig b);
     // bound outstanding references and retire their results automatically.
     return b.size_hint >= 2 && b.size_hint <= fromInteger(valueOf(FRAMES_PER_SET)) && b.repeat_cfg.count > 0
                 && (!isValid(b.accum_rank) || pooledAccum(b)) && !isValid(b.parallel)
-                && !b.passthrough && b.rank > 0 && !isReleaseOnEndTokenRank(b.rank)
+                && !b.passthrough && b.boundary == tagged Boundary_None && b.rank > 0 && !isReleaseOnEndTokenRank(b.rank)
                 && b.storage_limit > 0 && b.storage_limit <= fromInteger(valueOf(SETS))
                 && valueOf(FRAMES_PER_SET) >= 2;
 endfunction
@@ -141,6 +141,16 @@ module mkMemoryUnit#(
     // PMU's final-read refund is visible in the cycle it happens; this unit
     // derives the per-configuration parameters (SynthPMUCapacityConfig).
     Reg#(Bool) rg_passthrough_mode <- mkConfigReg(False);
+    Reg#(BoundaryMode) rg_boundary_mode <- mkConfigReg(tagged Boundary_None);
+    Bool is_boundary_write = case (rg_boundary_mode) matches
+        tagged Boundary_TaggedWrite .*: True;
+        default: False;
+    endcase;
+    Bool is_boundary_read = case (rg_boundary_mode) matches
+        tagged Boundary_TaggedRead .*: True;
+        default: False;
+    endcase;
+    Bool is_boundary_tagged = is_boundary_write || is_boundary_read;
 
     // Cut-through bypass arming (passthrough only).
     //
@@ -251,7 +261,7 @@ module mkMemoryUnit#(
     // FIFO. Ignoring token indices in these modes also keeps an aliased data
     // End from being consumed by both the data and external-token rules.
     function Bool isExternalTokenInput(ChannelMessage cm);
-        return !rg_passthrough_mode && rg_self_loop_repeat == 0 && ((rg_shuffle ? isMyTile(cm) : isMyRef(cm)) || isMyEndToken(cm));
+        return !rg_passthrough_mode && !is_boundary_tagged && rg_self_loop_repeat == 0 && ((rg_shuffle ? isMyTile(cm) : isMyRef(cm)) || isMyEndToken(cm));
     endfunction
 
     // Read external FIFO contents independently of internal token presentation.
@@ -334,7 +344,7 @@ module mkMemoryUnit#(
                 && fromInteger(i) == rg_token_in_idx;
             Bool external_ref = token_port && input_fifos[i].notEmpty
                 && isExternalTokenInput(unpack(input_fifos[i].first));
-            Bool data_port = configured == CONFIGURED && fromInteger(i) == rg_data_in_idx;
+            Bool data_port = configured == CONFIGURED && !is_boundary_read && fromInteger(i) == rg_data_in_idx;
             if (!external_ref && data_port && !pt_bypass_now && input_fifos[i].notEmpty) begin
                 ChannelMessage cm = unpack(input_fifos[i].first);
                 // The PMU core applies storage_limit admission to tiles.
@@ -349,7 +359,7 @@ module mkMemoryUnit#(
     // token-in / data-out / token-out implicit guards cannot block
     // the data FIFO dequeue.
     // ================================================================
-    rule dequeue_data_tile if (!reconfiguring && configured == CONFIGURED && pmu.data_in.accept);
+    rule dequeue_data_tile if (!reconfiguring && configured == CONFIGURED && !is_boundary_read && pmu.data_in.accept);
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             if (fromInteger(i) == rg_data_in_idx
                 && input_fifos[i].notEmpty
@@ -459,13 +469,13 @@ module mkMemoryUnit#(
 
     function Bool dequeueAndPassHasWork();
         Bool has_work = False;
-        Bool can_forward_ref = rg_self_loop_repeat == 0;
+        Bool can_forward_ref = rg_self_loop_repeat == 0 && !is_boundary_tagged;
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            Bool is_data_in_port = configured == CONFIGURED && fromInteger(i) == rg_data_in_idx;
+            Bool is_data_in_port = configured == CONFIGURED && !is_boundary_read && fromInteger(i) == rg_data_in_idx;
             Bool is_ref_input = w_external_ref[i];
             Bool has_ref_output = can_forward_ref && fromInteger(i) == rg_token_out_idx
                 && output_fifos[i].notFull && isValid(pmu.token_out.dataout);
-            Bool has_tile_output = fromInteger(i) == rg_data_out_idx
+            Bool has_tile_output = !is_boundary_write && fromInteger(i) == rg_data_out_idx
                 && output_fifos[i].notFull && isValid(pmu.data_out.dataout);
             Bool has_passthrough = !is_data_in_port && !is_ref_input
                 && !has_ref_output && !has_tile_output
@@ -488,10 +498,10 @@ module mkMemoryUnit#(
 
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             Bool is_for_ref_in = w_external_ref[i];
-            Bool is_data_in_port = configured == CONFIGURED && (fromInteger(i) == rg_data_in_idx);
+            Bool is_data_in_port = configured == CONFIGURED && !is_boundary_read && (fromInteger(i) == rg_data_in_idx);
 
-            let has_ref_out = (rg_self_loop_repeat == 0 &&& fromInteger(i) == rg_token_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.token_out.dataout));
-            let has_tile_out = (fromInteger(i) == rg_data_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.data_out.dataout));
+            let has_ref_out = (rg_self_loop_repeat == 0 && !is_boundary_tagged &&& fromInteger(i) == rg_token_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.token_out.dataout));
+            let has_tile_out = (!is_boundary_write &&& fromInteger(i) == rg_data_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.data_out.dataout));
 
             Bool bypass_input = pt_bypass_now && is_data_in_port;
             Bool bypass_output = pt_bypass_now && fromInteger(i) == rg_data_out_idx;
@@ -589,6 +599,7 @@ module mkMemoryUnit#(
 `endif
 
                     rg_passthrough_mode <= False;
+                    rg_boundary_mode <= tagged Boundary_None;
                     rg_pt_bypass_armed <= False;
                     rank <= sh.rank;
                     new_rank = tagged Valid sh.rank;
@@ -607,7 +618,7 @@ module mkMemoryUnit#(
                     rg_token_in_idx  <= buff.token_input_idx;
                     rg_token_out_idx <= buff.token_output_idx;
                     rg_data_out_idx  <= buff.data_output_idx;
-                    if (!buff.passthrough && buff.storage_limit == 0)
+                    if (!buff.passthrough && buff.boundary == tagged Boundary_None && buff.storage_limit == 0)
 
 `ifdef RTL_FREEZE
                         pw_internal_errors[2].send();
@@ -678,24 +689,34 @@ module mkMemoryUnit#(
                     Bool external_accum = !buff.passthrough && isValid(buff.accum_rank)
                         && buff.repeat_cfg.count == 0;
                     UInt#(64) unit_limit = zeroExtend(unit_count) * zeroExtend(unit);
+                    Bool b_write = case (buff.boundary) matches
+                        tagged Boundary_TaggedWrite .*: True;
+                        default: False;
+                    endcase;
+                    Bool b_read = case (buff.boundary) matches
+                        tagged Boundary_TaggedRead .*: True;
+                        default: False;
+                    endcase;
+                    Bool b_tagged = b_write || b_read;
                     capacity = SynthPMUCapacityConfig {
                         limit: useSmallPool(buff) ? smallPoolSlots(buff)
                             : (unit_limit > zeroExtend(UInt#(32)'(maxBound)) ? maxBound : truncate(unit_limit)),
                         unit: unit,
                         tiles: tile_capacity,
                         rank: cr,
-                        accum: !buff.passthrough && isValid(buff.accum_rank),
-                        exempt: buff.passthrough || external_accum,
-                        refunds: !external_accum,
+                        accum: !buff.passthrough && !b_tagged && isValid(buff.accum_rank),
+                        exempt: buff.passthrough || external_accum || b_tagged,
+                        refunds: !external_accum && !b_tagged,
                         pool: useSmallPool(buff) };
-                    rg_passthrough_mode  <= buff.passthrough;
-                    rg_pt_bypass_armed <= buff.passthrough;
+                    rg_passthrough_mode  <= buff.passthrough && !b_tagged;
+                    rg_boundary_mode     <= buff.boundary;
+                    rg_pt_bypass_armed   <= buff.passthrough && !b_tagged;
                     rank             <= buff.rank;
                     new_evict_priority = buff.evict_priority;
                     new_rank          = tagged Valid buff.rank;
-                    new_accum_rank    = buff.accum_rank;
-                    rg_accum_rank     <= buff.passthrough ? tagged Invalid : buff.accum_rank;
-                    if (buff.passthrough) begin
+                    new_accum_rank    = b_tagged ? tagged Invalid : buff.accum_rank;
+                    rg_accum_rank     <= (buff.passthrough || b_tagged) ? tagged Invalid : buff.accum_rank;
+                    if (buff.passthrough || b_tagged) begin
                         rg_self_loop_repeat <= 0;
                     end else if (buff.repeat_cfg.count > 1) begin
                         rg_self_loop_repeat <= 1;
@@ -706,20 +727,19 @@ module mkMemoryUnit#(
                     rg_self_loop_end_pending[1] <= False;
                     rg_self_loop_promotes <= buff.repeat_cfg.promotes;
 
-                    rg_data_end_token_acked[0] <= False;
-                    // A passthrough bufferize is a data-only self-draining FIFO: the
-                    // PMU suppresses store-side token emit and the self-read drains
-                    // solely through data_out, so no ref/token stream (and thus no ref
-                    // end token) is ever produced. Pre-ack it here so the unit's done
-                    // gate depends only on the data end token; otherwise done never
-                    // asserts and the scheduler hangs waiting on this unit.
-                    rg_ref_end_token_acked[0] <= buff.passthrough;
-                    rg_data_input_ended[0] <= False;
-                    rg_token_input_ended[0] <= buff.passthrough;
+                    rg_data_end_token_acked[0] <= b_write;
+                    // A passthrough or tagged-boundary bufferize has no external
+                    // ref/token stream. TaggedWrite signals done as soon as data_in
+                    // finishes; TaggedRead has no data_in and signals done once
+                    // data_out emits its trailing EndToken.
+                    rg_ref_end_token_acked[0] <= buff.passthrough || b_tagged;
+                    rg_data_input_ended[0] <= b_read;
+                    rg_token_input_ended[0] <= buff.passthrough || b_tagged;
                 end
             endcase
         end else begin
             rg_passthrough_mode <= False;
+            rg_boundary_mode <= tagged Boundary_None;
             rg_pt_bypass_armed <= False;
             rg_data_end_token_acked[0] <= True;
             rg_ref_end_token_acked[0] <= True;
@@ -741,8 +761,10 @@ module mkMemoryUnit#(
         Bool pmu_accum_reduces_t_st = False;
         Bool pmu_token_promotes_t_st = False;
         Bool pmu_passthrough = False;
+        BoundaryMode pmu_boundary_mode = tagged Boundary_None;
         if (new_cfg matches tagged Valid .cfg2 &&& cfg2 matches tagged Tag_Bufferize .b2) begin
-            pmu_passthrough = b2.passthrough;
+            pmu_boundary_mode = b2.boundary;
+            pmu_passthrough = b2.passthrough && (b2.boundary == tagged Boundary_None);
             small_pool = useSmallPool(b2);
             small_length = b2.size_hint;
             small_repeats = max(1, b2.repeat_cfg.count);
@@ -773,6 +795,7 @@ module mkMemoryUnit#(
             accum_reduces_t_st_level: pmu_accum_reduces_t_st,
             token_promotes_t_st_level: pmu_token_promotes_t_st,
             passthrough_in: pmu_passthrough,
+            boundary_mode: pmu_boundary_mode,
             small_enabled: small_pool,
             small_slots: small_slots,
             small_repeats: small_repeats,
@@ -908,7 +931,7 @@ function Bool useSmallPool(BufferizeConfig b);
     // bound outstanding references and retire their results automatically.
     return b.size_hint >= 2 && b.size_hint <= fromInteger(valueOf(FRAMES_PER_SET)) && b.repeat_cfg.count > 0
                 && (!isValid(b.accum_rank) || pooledAccum(b)) && !isValid(b.parallel)
-                && !b.passthrough && b.rank > 0 && !isReleaseOnEndTokenRank(b.rank)
+                && !b.passthrough && b.boundary == tagged Boundary_None && b.rank > 0 && !isReleaseOnEndTokenRank(b.rank)
                 && b.storage_limit > 0 && b.storage_limit <= fromInteger(valueOf(SETS))
                 && valueOf(FRAMES_PER_SET) >= 2;
 endfunction
@@ -1010,6 +1033,16 @@ module mkMemoryUnitWithPoolPolicy#(
     // PMU's final-read refund is visible in the cycle it happens; this unit
     // derives the per-configuration parameters (SynthPMUCapacityConfig).
     Reg#(Bool) rg_passthrough_mode <- mkConfigReg(False);
+    Reg#(BoundaryMode) rg_boundary_mode <- mkConfigReg(tagged Boundary_None);
+    Bool is_boundary_write = case (rg_boundary_mode) matches
+        tagged Boundary_TaggedWrite .*: True;
+        default: False;
+    endcase;
+    Bool is_boundary_read = case (rg_boundary_mode) matches
+        tagged Boundary_TaggedRead .*: True;
+        default: False;
+    endcase;
+    Bool is_boundary_tagged = is_boundary_write || is_boundary_read;
     // Optional bounded FIFO mode. 0x8000_NNNN in the otherwise ignored
     // passthrough storage_limit opts in without changing the instruction ABI.
     // Legacy passthrough configurations retain their unbounded-spill contract.
@@ -1138,7 +1171,7 @@ module mkMemoryUnitWithPoolPolicy#(
     // FIFO. Ignoring token indices in these modes also keeps an aliased data
     // End from being consumed by both the data and external-token rules.
     function Bool isExternalTokenInput(ChannelMessage cm);
-        return !rg_passthrough_mode && rg_self_loop_repeat == 0 && ((rg_shuffle ? isMyTile(cm) : isMyRef(cm)) || isMyEndToken(cm));
+        return !rg_passthrough_mode && !is_boundary_tagged && rg_self_loop_repeat == 0 && ((rg_shuffle ? isMyTile(cm) : isMyRef(cm)) || isMyEndToken(cm));
     endfunction
 
     // Read external FIFO contents independently of internal token presentation.
@@ -1424,13 +1457,13 @@ module mkMemoryUnitWithPoolPolicy#(
 
     function Bool dequeueAndPassHasWork();
         Bool has_work = False;
-        Bool can_forward_ref = rg_self_loop_repeat == 0;
+        Bool can_forward_ref = rg_self_loop_repeat == 0 && !is_boundary_tagged;
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
-            Bool is_data_in_port = configured == CONFIGURED && fromInteger(i) == rg_data_in_idx;
+            Bool is_data_in_port = configured == CONFIGURED && !is_boundary_read && fromInteger(i) == rg_data_in_idx;
             Bool is_ref_input = w_external_ref[i];
             Bool has_ref_output = can_forward_ref && rg_token_out_idx == tagged Valid fromInteger(i)
                 && output_fifos[i].notFull && isValid(pmu.token_out.dataout);
-            Bool has_tile_output = fromInteger(i) == rg_data_out_idx
+            Bool has_tile_output = !is_boundary_write && fromInteger(i) == rg_data_out_idx
                 && output_fifos[i].notFull && isValid(pmu.data_out.dataout);
             Bool has_passthrough = !isFifoInput(i) && !is_data_in_port && !is_ref_input
                 && !has_ref_output && !has_tile_output
@@ -1454,10 +1487,10 @@ module mkMemoryUnitWithPoolPolicy#(
 
         for (Integer i = 0; i < valueOf(NUM_PORTS); i = i + 1) begin
             Bool is_for_ref_in = w_external_ref[i];
-            Bool is_data_in_port = configured == CONFIGURED && (fromInteger(i) == rg_data_in_idx);
+            Bool is_data_in_port = configured == CONFIGURED && !is_boundary_read && (fromInteger(i) == rg_data_in_idx);
 
-            let has_ref_out = (rg_self_loop_repeat == 0 &&& rg_token_out_idx == tagged Valid fromInteger(i) &&& output_fifos[i].notFull &&& isValid(pmu.token_out.dataout));
-            let has_tile_out = (fromInteger(i) == rg_data_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.data_out.dataout));
+            let has_ref_out = (rg_self_loop_repeat == 0 && !is_boundary_tagged &&& rg_token_out_idx == tagged Valid fromInteger(i) &&& output_fifos[i].notFull &&& isValid(pmu.token_out.dataout));
+            let has_tile_out = (!is_boundary_write &&& fromInteger(i) == rg_data_out_idx &&& output_fifos[i].notFull &&& isValid(pmu.data_out.dataout));
 
             Bool bypass_input = pt_bypass_now && is_data_in_port;
             Bool bypass_output = pt_bypass_now && fromInteger(i) == rg_data_out_idx;
@@ -1552,6 +1585,7 @@ module mkMemoryUnitWithPoolPolicy#(
                     if (sh.data_output_idx == sh.index_output_idx)
                         $fatal(1, "shuffle data and index outputs must use distinct ports");
                     rg_passthrough_mode <= False;
+                    rg_boundary_mode <= tagged Boundary_None;
                     rg_pt_bypass_armed <= False;
                     rank <= sh.rank;
                     new_rank = tagged Valid sh.rank;
@@ -1576,7 +1610,7 @@ module mkMemoryUnitWithPoolPolicy#(
                     rg_token_in_idx  <= buff.passthrough ? tagged Invalid : buff.token_input_idx;
                     rg_token_out_idx <= buff.passthrough ? tagged Invalid : buff.token_output_idx;
                     rg_data_out_idx  <= buff.data_output_idx;
-                    if (!buff.passthrough && buff.storage_limit == 0)
+                    if (!buff.passthrough && buff.boundary == tagged Boundary_None && buff.storage_limit == 0)
                         $fatal(1, "Bufferize storage_limit must be positive");
                     if (!buff.passthrough && !isValid(buff.accum_rank)
                         &&& buff.parallel matches tagged Valid .pc) begin
@@ -1629,24 +1663,34 @@ module mkMemoryUnitWithPoolPolicy#(
                     Bool external_accum = !buff.passthrough && isValid(buff.accum_rank)
                         && buff.repeat_cfg.count == 0;
                     UInt#(64) unit_limit = zeroExtend(unit_count) * zeroExtend(unit);
+                    Bool b_write = case (buff.boundary) matches
+                        tagged Boundary_TaggedWrite .*: True;
+                        default: False;
+                    endcase;
+                    Bool b_read = case (buff.boundary) matches
+                        tagged Boundary_TaggedRead .*: True;
+                        default: False;
+                    endcase;
+                    Bool b_tagged = b_write || b_read;
                     capacity = SynthPMUCapacityConfig {
                         limit: (allowSmallPool && useSmallPool(buff)) ? smallPoolSlots(buff)
                             : (unit_limit > zeroExtend(UInt#(32)'(maxBound)) ? maxBound : truncate(unit_limit)),
                         unit: unit,
                         tiles: tile_capacity,
                         rank: cr,
-                        accum: !buff.passthrough && isValid(buff.accum_rank),
-                        exempt: buff.passthrough || external_accum,
-                        refunds: !external_accum,
+                        accum: !buff.passthrough && !b_tagged && isValid(buff.accum_rank),
+                        exempt: buff.passthrough || external_accum || b_tagged,
+                        refunds: !external_accum && !b_tagged,
                         pool: (allowSmallPool && useSmallPool(buff)) };
-                    rg_passthrough_mode  <= buff.passthrough;
-                    rg_pt_bypass_armed <= buff.passthrough;
+                    rg_passthrough_mode  <= buff.passthrough && !b_tagged;
+                    rg_boundary_mode     <= buff.boundary;
+                    rg_pt_bypass_armed   <= buff.passthrough && !b_tagged;
                     rank             <= buff.rank;
                     new_evict_priority = buff.evict_priority;
                     new_rank          = tagged Valid buff.rank;
-                    new_accum_rank    = buff.accum_rank;
-                    rg_accum_rank     <= buff.passthrough ? tagged Invalid : buff.accum_rank;
-                    if (buff.passthrough) begin
+                    new_accum_rank    = b_tagged ? tagged Invalid : buff.accum_rank;
+                    rg_accum_rank     <= (buff.passthrough || b_tagged) ? tagged Invalid : buff.accum_rank;
+                    if (buff.passthrough || b_tagged) begin
                         rg_self_loop_repeat <= 0;
                     end else if (buff.repeat_cfg.count > 1) begin
                         rg_self_loop_repeat <= 1;
@@ -1657,20 +1701,19 @@ module mkMemoryUnitWithPoolPolicy#(
                     rg_self_loop_end_pending[1] <= False;
                     rg_self_loop_promotes <= buff.repeat_cfg.promotes;
 
-                    rg_data_end_token_acked[0] <= False;
-                    // A passthrough bufferize is a data-only self-draining FIFO: the
-                    // PMU suppresses store-side token emit and the self-read drains
-                    // solely through data_out, so no ref/token stream (and thus no ref
-                    // end token) is ever produced. Pre-ack it here so the unit's done
-                    // gate depends only on the data end token; otherwise done never
-                    // asserts and the scheduler hangs waiting on this unit.
-                    rg_ref_end_token_acked[0] <= buff.passthrough;
-                    rg_data_input_ended[0] <= False;
-                    rg_token_input_ended[0] <= buff.passthrough;
+                    rg_data_end_token_acked[0] <= b_write;
+                    // A passthrough or tagged-boundary bufferize has no external
+                    // ref/token stream. TaggedWrite signals done as soon as data_in
+                    // finishes; TaggedRead has no data_in and signals done once
+                    // data_out emits its trailing EndToken.
+                    rg_ref_end_token_acked[0] <= buff.passthrough || b_tagged;
+                    rg_data_input_ended[0] <= b_read;
+                    rg_token_input_ended[0] <= buff.passthrough || b_tagged;
                 end
             endcase
         end else begin
             rg_passthrough_mode <= False;
+            rg_boundary_mode <= tagged Boundary_None;
             rg_pt_bypass_armed <= False;
             rg_data_end_token_acked[0] <= True;
             rg_ref_end_token_acked[0] <= True;
@@ -1693,8 +1736,10 @@ module mkMemoryUnitWithPoolPolicy#(
         Bool pmu_accum_reduces_t_st = False;
         Bool pmu_token_promotes_t_st = False;
         Bool pmu_passthrough = False;
+        BoundaryMode pmu_boundary_mode = tagged Boundary_None;
         if (new_cfg matches tagged Valid .cfg2 &&& cfg2 matches tagged Tag_Bufferize .b2) begin
-            pmu_passthrough = b2.passthrough;
+            pmu_boundary_mode = b2.boundary;
+            pmu_passthrough = b2.passthrough && (b2.boundary == tagged Boundary_None);
             small_pool = allowSmallPool && useSmallPool(b2);
             small_length = b2.size_hint;
             small_repeats = max(1, b2.repeat_cfg.count);
@@ -1725,6 +1770,7 @@ module mkMemoryUnitWithPoolPolicy#(
             accum_reduces_t_st_level: pmu_accum_reduces_t_st,
             token_promotes_t_st_level: pmu_token_promotes_t_st,
             passthrough_in: pmu_passthrough,
+            boundary_mode: pmu_boundary_mode,
             small_enabled: small_pool,
             small_slots: small_slots,
             small_repeats: small_repeats,

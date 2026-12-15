@@ -734,6 +734,7 @@ pub fn pmu_cfg_to_config(cfg: &PMUCfg) -> ReconfigurableAnyConfig {
             token_promotes_t_st_level,
             parallel,
             passthrough,
+            boundary_mode: _,
         } => {
             let parallel_cfg = parallel.as_ref().map(|p: &ParallelCfg| {
                 ParallelConfig {

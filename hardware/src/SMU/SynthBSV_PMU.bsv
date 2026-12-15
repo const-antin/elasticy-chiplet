@@ -50,6 +50,7 @@ typedef struct {
     Bool accum_reduces_t_st_level;
     Bool token_promotes_t_st_level;
     Bool passthrough_in;
+    BoundaryMode boundary_mode;
     Bool small_enabled;
     UInt#(32) small_slots;
     UInt#(16) small_repeats;
@@ -281,6 +282,7 @@ module mkSynthBSV_PMU#(
     rule apply_ordinary (transaction_busy && !ordinary_applied);
         let c = pending.first;
         pmu.configure_small_chunk(c.small_enabled, c.small_slots, c.small_repeats, c.small_length);
+        pmu.configure_boundary(c.boundary_mode);
         pmu.reconfigure(c.new_rank, c.new_evict_priority, c.new_accum_rank,
             c.internal_repeat, c.repeat_rank_in, c.repeat_promotes_in, c.parallel_cfg,
             c.accum_reduces_t_st_level, c.token_promotes_t_st_level, c.passthrough_in);
@@ -424,6 +426,7 @@ typedef struct {
     Bool accum_reduces_t_st_level;
     Bool token_promotes_t_st_level;
     Bool passthrough_in;
+    BoundaryMode boundary_mode;
     Bool small_enabled;
     UInt#(32) small_slots;
     UInt#(16) small_repeats;
@@ -742,6 +745,7 @@ module mkSynthBSV_PMU#(
     rule apply_ordinary (transaction_busy && !ordinary_applied);
         let c = pending.first;
         pmu.configure_small_chunk(c.small_enabled, c.small_slots, c.small_repeats, c.small_length);
+        pmu.configure_boundary(c.boundary_mode);
         pmu.reconfigure(c.new_rank, c.new_evict_priority, c.new_accum_rank,
             c.internal_repeat, c.repeat_rank_in, c.repeat_promotes_in, c.parallel_cfg,
             c.accum_reduces_t_st_level, c.token_promotes_t_st_level, c.passthrough_in);
