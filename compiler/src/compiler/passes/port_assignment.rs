@@ -104,7 +104,20 @@ pub fn scan_layout(nodes: &[Box<dyn Node>], ids: &[usize], cuts: &[ChannelID]) -
             }
         }
     }
-    fn finish(_nodes:&[Box<dyn Node>],slots:&[Option<usize>],sources:&HashMap<ChannelID,usize>,sinks:&HashMap<ChannelID,usize>,cuts:&[ChannelID])->Option<CommLayout>{
+    let allow_pmu_feedback = sorted
+        .iter()
+        .any(|&n| nodes[n].as_any().is::<crate::compiler::graph::nodes::Select>());
+    if !allow_pmu_feedback {
+        // Without a Select scan recurrence, routing a downstream stage out over
+        // the network and back into pmu1 (slot 0) deadlocks the tile's own
+        // passthrough FIFOs. Only Select recurrences may wrap back into PMU.
+        for (idx, &ty) in sorted_types.iter().enumerate() {
+            if ty == NodeType::PMU && pred_mask[idx] != 0 {
+                return None;
+            }
+        }
+    }
+    fn finish(_nodes:&[Box<dyn Node>],slots:&[Option<usize>],sources:&HashMap<ChannelID,usize>,sinks:&HashMap<ChannelID,usize>,cuts:&[ChannelID],allow_pmu_feedback:bool)->Option<CommLayout>{
         let pos:HashMap<_,_>=slots.iter().enumerate().filter_map(|(p,n)|n.map(|n|(n,p+1))).collect();
         let mut channels:Vec<_>=sources.keys().chain(sinks.keys()).copied().collect();
         channels.sort();channels.dedup();
@@ -126,29 +139,31 @@ pub fn scan_layout(nodes: &[Box<dyn Node>], ids: &[usize], cuts: &[ChannelID]) -
             LaneRole::Out=>{l.output_lanes.insert(r.ch,p);l.local_outputs.insert(r.ch,p);},
             LaneRole::Internal=>{l.local_inputs.insert(r.ch,p);l.local_outputs.insert(r.ch,p);},
         }}
-        // At most one tile-wide recurrence stream uses the feedback link.
-        if l.input_lanes.keys().filter(|c|l.output_lanes.contains_key(c)).count()>1{return None;}
+        // At most one tile-wide recurrence stream uses the feedback link, and
+        // only when the group contains a Select recurrence.
+        let max_loopbacks = usize::from(allow_pmu_feedback);
+        if l.input_lanes.keys().filter(|c|l.output_lanes.contains_key(c)).count()>max_loopbacks{return None;}
         Some(l)
     }
     #[allow(clippy::too_many_arguments)]
-    fn place(nodes:&[Box<dyn Node>],ids:&[usize],sorted_types:&[NodeType],pred_mask:&[u32],types:&[NodeType],sources:&HashMap<ChannelID,usize>,sinks:&HashMap<ChannelID,usize>,cuts:&[ChannelID],slots:&mut Vec<Option<usize>>,placed_mask:u32,budget:&mut usize)->Option<CommLayout>{
+    fn place(nodes:&[Box<dyn Node>],ids:&[usize],sorted_types:&[NodeType],pred_mask:&[u32],types:&[NodeType],sources:&HashMap<ChannelID,usize>,sinks:&HashMap<ChannelID,usize>,cuts:&[ChannelID],allow_pmu_feedback:bool,slots:&mut Vec<Option<usize>>,placed_mask:u32,budget:&mut usize)->Option<CommLayout>{
         if *budget==0{return None;}*budget-=1;
         let placed_count = placed_mask.count_ones() as usize;
-        if slots.len()==types.len(){return if placed_count==ids.len(){finish(nodes,slots,sources,sinks,cuts)}else{None};}
+        if slots.len()==types.len(){return if placed_count==ids.len(){finish(nodes,slots,sources,sinks,cuts,allow_pmu_feedback)}else{None};}
         if ids.len()-placed_count>types.len()-slots.len(){return None;}
         let ty=types[slots.len()];
         for (idx, &n) in ids.iter().enumerate() {
             let bit = 1u32 << idx;
             if (placed_mask & bit) != 0 || sorted_types[idx] != ty {continue;}
-            if ty != NodeType::PMU && (pred_mask[idx] & !placed_mask) != 0 {continue;}
+            if (!allow_pmu_feedback || ty != NodeType::PMU) && (pred_mask[idx] & !placed_mask) != 0 {continue;}
             slots.push(Some(n));
-            if let Some(l)=place(nodes,ids,sorted_types,pred_mask,types,sources,sinks,cuts,slots,placed_mask | bit,budget){return Some(l);}
+            if let Some(l)=place(nodes,ids,sorted_types,pred_mask,types,sources,sinks,cuts,allow_pmu_feedback,slots,placed_mask | bit,budget){return Some(l);}
             slots.pop();
         }
-        {slots.push(None);if let Some(l)=place(nodes,ids,sorted_types,pred_mask,types,sources,sinks,cuts,slots,placed_mask,budget){return Some(l);}slots.pop();}
+        {slots.push(None);if let Some(l)=place(nodes,ids,sorted_types,pred_mask,types,sources,sinks,cuts,allow_pmu_feedback,slots,placed_mask,budget){return Some(l);}slots.pop();}
         None
     }
-    place(nodes,&sorted,&sorted_types,&pred_mask,&types,&sources,&sinks,cuts,&mut Vec::with_capacity(types.len()),0,&mut 20000)
+    place(nodes,&sorted,&sorted_types,&pred_mask,&types,&sources,&sinks,cuts,allow_pmu_feedback,&mut Vec::with_capacity(types.len()),0,&mut 20000)
 }
 
 /// Reorders a group's `node_ids` to match its ACTUAL fixed physical
@@ -485,11 +500,22 @@ impl<'a> CandidatePortChecker<'a> {
                 }
             }
         }
+        let allow_pmu_feedback = sorted
+            .iter()
+            .any(|&n| self.nodes[n].as_any().is::<crate::compiler::graph::nodes::Select>());
+        if !allow_pmu_feedback {
+            for (idx, &ty) in sorted_types.iter().enumerate() {
+                if ty == NodeType::PMU && pred_mask[idx] != 0 {
+                    return None;
+                }
+            }
+        }
         fn finish(
             slots: &[Option<usize>],
             sources: &HashMap<ChannelID, usize>,
             sinks: &HashMap<ChannelID, usize>,
             cuts: &[ChannelID],
+            allow_pmu_feedback: bool,
         ) -> Option<CommLayout> {
             let pos: HashMap<_, _> = slots.iter().enumerate().filter_map(|(p, n)| n.map(|n| (n, p + 1))).collect();
             let mut channels: Vec<_> = sources.keys().chain(sinks.keys()).copied().collect();
@@ -528,7 +554,8 @@ impl<'a> CandidatePortChecker<'a> {
                     LaneRole::Internal => { l.local_inputs.insert(r.ch, p); l.local_outputs.insert(r.ch, p); }
                 }
             }
-            if l.input_lanes.keys().filter(|c| l.output_lanes.contains_key(c)).count() > 1 { return None; }
+            let max_loopbacks = usize::from(allow_pmu_feedback);
+            if l.input_lanes.keys().filter(|c| l.output_lanes.contains_key(c)).count() > max_loopbacks { return None; }
             Some(l)
         }
         #[allow(clippy::too_many_arguments)]
@@ -540,6 +567,7 @@ impl<'a> CandidatePortChecker<'a> {
             sources: &HashMap<ChannelID, usize>,
             sinks: &HashMap<ChannelID, usize>,
             cuts: &[ChannelID],
+            allow_pmu_feedback: bool,
             slots: &mut Vec<Option<usize>>,
             placed_mask: u32,
             budget: &mut usize,
@@ -548,28 +576,28 @@ impl<'a> CandidatePortChecker<'a> {
             *budget -= 1;
             let placed_count = placed_mask.count_ones() as usize;
             if slots.len() == types.len() {
-                return if placed_count == ids.len() { finish(slots, sources, sinks, cuts) } else { None };
+                return if placed_count == ids.len() { finish(slots, sources, sinks, cuts, allow_pmu_feedback) } else { None };
             }
             if ids.len() - placed_count > types.len() - slots.len() { return None; }
             let ty = types[slots.len()];
             for (idx, &n) in ids.iter().enumerate() {
                 let bit = 1u32 << idx;
                 if (placed_mask & bit) != 0 || sorted_types[idx] != ty { continue; }
-                if ty != NodeType::PMU && (pred_mask[idx] & !placed_mask) != 0 { continue; }
+                if (!allow_pmu_feedback || ty != NodeType::PMU) && (pred_mask[idx] & !placed_mask) != 0 { continue; }
                 slots.push(Some(n));
-                if let Some(l) = place(ids, sorted_types, pred_mask, types, sources, sinks, cuts, slots, placed_mask | bit, budget) {
+                if let Some(l) = place(ids, sorted_types, pred_mask, types, sources, sinks, cuts, allow_pmu_feedback, slots, placed_mask | bit, budget) {
                     return Some(l);
                 }
                 slots.pop();
             }
             slots.push(None);
-            if let Some(l) = place(ids, sorted_types, pred_mask, types, sources, sinks, cuts, slots, placed_mask, budget) {
+            if let Some(l) = place(ids, sorted_types, pred_mask, types, sources, sinks, cuts, allow_pmu_feedback, slots, placed_mask, budget) {
                 return Some(l);
             }
             slots.pop();
             None
         }
-        place(&sorted, &sorted_types, &pred_mask, &types, &sources, &sinks, cuts, &mut Vec::with_capacity(types.len()), 0, &mut 20000)
+        place(&sorted, &sorted_types, &pred_mask, &types, &sources, &sinks, cuts, allow_pmu_feedback, &mut Vec::with_capacity(types.len()), 0, &mut 20000)
     }
 
     /// Populate `out` with the exact same channel set as `internal_pmu_token_channels(nodes, node_ids)`.
