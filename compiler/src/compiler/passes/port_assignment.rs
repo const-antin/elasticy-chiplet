@@ -717,7 +717,7 @@ impl<'a> CandidatePortChecker<'a> {
         true
     }
 
-    fn fits_with_cuts(&mut self, node_ids: &[usize], types: &[NodeType], usable_ports: u32,
+    pub(crate) fn fits_with_cuts(&mut self, node_ids: &[usize], types: &[NodeType], usable_ports: u32,
                       cuts: &[ChannelID]) -> bool {
         if is_scan(types) { return self.scan_layout_fast(node_ids, cuts).is_some(); }
         if is_comm(types) { return self.comm_layout_fast(node_ids, cuts).is_some(); }

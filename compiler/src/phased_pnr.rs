@@ -2843,6 +2843,9 @@ fn phase_concat_with_policy(
     }
 
     let mut boundary_groups = Vec::new();
+    let mmu_template = (!mmu_crossings.is_empty())
+        .then(|| hardware_groups().into_iter().find(|t| t.name == "MATMUL_2BUF_1BUF").unwrap());
+    let mut mmu_spliced_gids = Vec::new();
     for &ci in &splice_order {
         let gid = splice_boundary_pmu(
             &mut packed.all_nodes, &mut packed.safe_packed, &mut packed.group_ctxs,
@@ -2850,12 +2853,23 @@ fn phase_concat_with_policy(
         );
         boundary_groups.push(gid);
         if mmu_crossings.contains(&ci) {
-            let template = hardware_groups().into_iter().find(|t| t.name == "MATMUL_2BUF_1BUF").unwrap();
-            assert!(crate::compiler::passes::port_assignment::group_fits_ports(
-                &packed.all_nodes, &packed.safe_packed[gid].1, &template.types, 4));
-            packed.safe_packed[gid].0 = template.name;
-            packed.safe_packed[gid].2 = template.types;
-            assert!(reservations.iter().any(|r| r.gid == gid && r.tile_type == TileType::MMU));
+            let tpl = mmu_template.as_ref().unwrap();
+            packed.safe_packed[gid].0 = tpl.name.clone();
+            packed.safe_packed[gid].2 = tpl.types.clone();
+            mmu_spliced_gids.push(gid);
+        }
+    }
+    if !mmu_spliced_gids.is_empty() {
+        let tpl = mmu_template.as_ref().unwrap();
+        let mut checker = crate::compiler::passes::port_assignment::CandidatePortChecker::new(&packed.all_nodes);
+        let mmu_res_gids: HashSet<usize> = reservations
+            .iter()
+            .filter(|r| r.tile_type == TileType::MMU)
+            .map(|r| r.gid)
+            .collect();
+        for &gid in &mmu_spliced_gids {
+            assert!(checker.fits_with_cuts(&packed.safe_packed[gid].1, &tpl.types, 4, &[]));
+            assert!(mmu_res_gids.contains(&gid));
         }
     }
 
