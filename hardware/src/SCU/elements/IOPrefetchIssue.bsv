@@ -79,6 +79,9 @@ interface IOPrefetchIssue;
     method UInt#(32) reserved_slots();
     method Int#(32) request_file_id();
     method Bool request_scalar_metadata();
+    method Bit#(MAX_STREAM_IDS_PER_TYPE) empty_pending_orders();
+    method PrefetchOrder trigger_order();
+    method Action trigger_ctx_room(Bool ok);
 endinterface
 
 module mkIOPrefetchIssue(IOPrefetchIssue);
@@ -103,6 +106,8 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
     Wire#(UInt#(32)) available <- mkDWire(0);
     FIFOF#(PrefetchOrder) storeOrders <- mkSizedFIFOF(valueOf(MAX_STREAM_IDS_PER_TYPE));
     Reg#(Maybe#(PrefetchOrder)) lastStoreOrder <- mkReg(tagged Invalid);
+    Reg#(Bit#(MAX_STREAM_IDS_PER_TYPE)) emptyPendingMask <- mkReg(0);
+    Wire#(Bool) trigCtxRoom <- mkDWire(False);
     // Ragged descriptor preparation may run while instructions are being
     // programmed or while earlier descriptors issue. These tables hold only
     // shape metadata, never tensor payloads.
@@ -172,7 +177,7 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
     Bool trigSelfStart = selfStartMask[triggerOrder] == 1;
     Bool trigMetadataReady = raggedMask[triggerOrder] == 0 || prepared[triggerOrder] == 1;
 
-    let order = earliest(readyMask);
+    let order = hasReady ? earliest(readyMask) : triggerOrder;
     let descriptor = descriptors.sub(order);
     let cfg = descriptor.stream;
     let suffixes = suffixTables.sub(order);
@@ -215,13 +220,14 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
         if(a.sid!=trigDescriptor.sid || (pair && b.sid!=trigDescriptor.sid)) $fatal(1,"prefetch trigger SID mismatch");
         if(pair && a.eof!=b.eof) $fatal(1,"prefetch KV control End mismatch");
         if(a.eof) begin
-            if(slots<fromInteger(readWindow)) begin
+            if(slots<fromInteger(readWindow) && trigCtxRoom) begin
                 PortID port=0;
                 if(trigCfg.direction matches tagged Read .r) port=zeroExtend(r.output_idx);
                 responses.enq(PrefetchResponseMeta{order:triggerOrder,id:GlobalPortID{sid:trigDescriptor.sid,pid:port},bits:trigCfg.bits_per_beat,
                     transposed:trigCfg.transposed,st:0,lt:0,last:True,emptyEnd:True});
                 if(lastStoreOrder != tagged Valid triggerOrder) begin
                     storeOrders.enq(triggerOrder);
+                    Bit#(MAX_STREAM_IDS_PER_TYPE) ebits=emptyPendingMask;ebits[triggerOrder]=1;emptyPendingMask<=ebits;
                 end
                 lastStoreOrder <= tagged Invalid;
                 slots_added<=1;
@@ -314,6 +320,7 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
                 transposed:cfg.transposed,st:0,lt:0,last:True,emptyEnd:True});
             if(lastStoreOrder != tagged Valid order) begin
                 storeOrders.enq(order);
+                Bit#(MAX_STREAM_IDS_PER_TYPE) ebits=emptyPendingMask;ebits[order]=1;emptyPendingMask<=ebits;
             end
             lastStoreOrder <= tagged Invalid;
             slots_added<=1;
@@ -387,6 +394,7 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
         Bit#(MAX_STREAM_IDS_PER_TYPE) fbits=firstMask; fbits[d.order]=1;
         present<=bits;pending<=bits;
         selfStartMask<=sbits;raggedMask<=rbits;firstMask<=fbits;
+        if (addressStreamRagged(d.stream)) preparation.enq(d.order);
     endmethod
     method Action start() if(!running);
 `ifdef IO_ASYNC_DIAGNOSTICS
@@ -525,6 +533,7 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
     interface Get store_context;
         method ActionValue#(PrefetchDescriptor) get;
             let n=storeOrders.first;storeOrders.deq;
+            Bit#(MAX_STREAM_IDS_PER_TYPE) ebits=emptyPendingMask;ebits[n]=0;emptyPendingMask<=ebits;
             return descriptors.sub(n);
         endmethod
     endinterface
@@ -602,5 +611,8 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
     method UInt#(32) reserved_slots=slots;
     method Int#(32) request_file_id=cfg.file_path_id;
     method Bool request_scalar_metadata=cfg.scalar_metadata;
+    method Bit#(MAX_STREAM_IDS_PER_TYPE) empty_pending_orders=emptyPendingMask;
+    method PrefetchOrder trigger_order=triggerOrder;
+    method Action trigger_ctx_room(Bool ok); trigCtxRoom <= ok; endmethod
 endmodule
 endpackage

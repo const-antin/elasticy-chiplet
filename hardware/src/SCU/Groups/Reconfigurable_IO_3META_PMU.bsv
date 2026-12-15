@@ -335,7 +335,7 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
             ? pmu1.fifo_context.output_released : 0;
         UInt#(32) own_exact = issued_req > released_req ? issued_req - released_req : 0;
         UInt#(32) own = min(live, own_exact);
-        Bit#(MAX_STREAM_IDS_PER_TYPE) active_ctx_mask = loaded_orders | issued_context_orders;
+        Bit#(MAX_STREAM_IDS_PER_TYPE) active_ctx_mask = loaded_orders | issued_context_orders | queued_io.empty_pending_orders;
         UInt#(32) active_ctx_cnt = zeroExtend(countOnes(active_ctx_mask)) + local_pend;
         UInt#(32) max_ctxs = fromInteger(valueOf(MAX_FIFO_CONTEXTS));
         Bool is_new_ctx = (active_ctx_mask[req_ord] == 0);
@@ -380,6 +380,7 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
             if(quota != 0) room = min(room, own < quota ? quota - own : 0);
         end
         queued_io.storage_space(room);
+        queued_io.trigger_ctx_room(active_ctx_mask[queued_io.trigger_order] == 1 || active_ctx_cnt < max_ctxs);
         Bool want_reservation = queued_io.has_unissued
             && (!is_speculative || (isValid(queued_io.request_ooo_quota) && !ctx_limit_hit));
         pmu1.fifo_context.reservation_demand(want_reservation);
@@ -393,7 +394,7 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
     endrule
 
     rule drive_can_rewind;
-        pmu1.fifo_context.set_can_rewind(w_can_rewind_base && !pw_prefetch_issued);
+        pmu1.fifo_context.set_can_rewind(w_can_rewind_base && !pw_prefetch_issued && !queued_io.local_issued_now);
     endrule
 
     Reg#(Bool) ooo_tail_drop_inited <- mkConfigReg(False);
@@ -570,9 +571,11 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
         for(Integer stage=0;stage<=valueOf(NUM_STAGES);stage=stage+1)
             for(Integer p=0;p<valueOf(NUM_PORTS);p=p+1)
                 empty=empty && !internal_fifos[stage][p].notEmpty;
-        for(Integer p=0;p<valueOf(NUM_PORTS);p=p+1)
-            if(!output_prefetched) empty=empty && !input_fifos[p].notEmpty && (output_shared || !pmu_inputs[p].notEmpty || pmu_input_is_prefetch[p])
+        for(Integer p=0;p<valueOf(NUM_PORTS);p=p+1) begin
+            empty=empty && (output_shared || !pmu_inputs[p].notEmpty || pmu_input_is_prefetch[p]);
+            if(!output_prefetched) empty=empty && !input_fifos[p].notEmpty
                 && input_handshakes[p].ready_for_new_data && !input_handshakes[p].has_response;
+        end
         return empty;
     endfunction
     // Bypassed lanes have no operator tracking their End. Keep their output

@@ -33,6 +33,10 @@ interface QueuedIOPrefetch;
     method Bool issued(PrefetchOrder order);
     interface Get#(PrefetchOrder) local_issued;
     method UInt#(32) local_issued_pending();
+    method Bool local_issued_now();
+    method Bit#(MAX_STREAM_IDS_PER_TYPE) empty_pending_orders();
+    method PrefetchOrder trigger_order();
+    method Action trigger_ctx_room(Bool ok);
 endinterface
 
 // RAM/DAM candidate adapter. It replaces, rather than supplements, io1's
@@ -98,6 +102,7 @@ module mkQueuedIOPrefetch#(FIFOF#(ChannelMessageBits) output_fifo)(QueuedIOPrefe
     Reg#(UInt#(3)) local_issued_cnt <- mkReg(0);
     PulseWire local_issued_enq <- mkPulseWire;
     PulseWire local_issued_deq <- mkPulseWire;
+    PulseWire local_req_issued <- mkPulseWire;
     rule count_local_issued;
         local_issued_cnt <= local_issued_cnt + (local_issued_enq ? 1 : 0) - (local_issued_deq ? 1 : 0);
     endrule
@@ -114,6 +119,7 @@ module mkQueuedIOPrefetch#(FIFOF#(ChannelMessageBits) output_fifo)(QueuedIOPrefe
 `ifndef QUEUED_IO_EXTERNAL
             local_issued_q.enq(reqOrder);
             local_issued_enq.send;
+            local_req_issued.send;
 `endif
             return req;
         endmethod
@@ -196,12 +202,17 @@ module mkQueuedIOPrefetch#(FIFOF#(ChannelMessageBits) output_fifo)(QueuedIOPrefe
         endmethod
     endinterface
     method UInt#(32) local_issued_pending = zeroExtend(local_issued_cnt);
+    method Bool local_issued_now = local_req_issued;
 `else
     interface Get local_issued;
         method ActionValue#(PrefetchOrder) get if(False);return 0;endmethod
     endinterface
     method UInt#(32) local_issued_pending = 0;
+    method Bool local_issued_now = False;
 `endif
+    method Bit#(MAX_STREAM_IDS_PER_TYPE) empty_pending_orders = engine.empty_pending_orders;
+    method PrefetchOrder trigger_order = engine.trigger_order;
+    method Action trigger_ctx_room(Bool ok); engine.trigger_ctx_room(ok); endmethod
 `ifdef QUEUED_IO_EXTERNAL
 `undef QUEUED_IO_EXTERNAL
 `endif

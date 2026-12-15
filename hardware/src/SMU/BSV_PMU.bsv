@@ -10214,6 +10214,13 @@ module mkBSV_PMU#(
                     && rg_last_written.Valid.idx == pt_loc.idx);
             pt_issue_stalled = pt_tail && !(rg_pt_end_stored && pt_nk == NEXT_NONE)
                                && !pt_preview_open;
+        end else if (vpLocIsLocal(pt_loc, px, py) && pt_map.kind == LOC_OFFCHIP) begin
+            Bool pt_tail = !isValid(rg_last_written)
+                || (rg_last_written.Valid.x == pt_loc.x
+                    && rg_last_written.Valid.y == pt_loc.y
+                    && rg_last_written.Valid.vp == pt_loc.vp
+                    && rg_last_written.Valid.idx == pt_loc.idx);
+            pt_issue_stalled = pt_tail && (!rg_pt_end_stored || isValid(rg_pending_nk_none_oc[0]));
         end
     end
 
@@ -11117,18 +11124,16 @@ module mkBSV_PMU#(
         // Every response consumed here is a physical read, even when its
         // unresolved metadata prevents publishing a logical payload.
         cnt_offchip_tiles_read <= cnt_offchip_tiles_read + 1;
-        Bool terminal_committed = False;
-        if (nk_val == NEXT_PENDING && rg_oc_nbr_discard_successor
-            && rg_oc_nbr_frames_left == 1) begin
-            let committed = offchip_hosted_last_committed.sub(truncate(pack(loc_map.set)));
-            terminal_committed = isValid(committed) && loc.idx <= fromMaybe(0, committed);
-        end
+        let committed = offchip_hosted_last_committed.sub(truncate(pack(loc_map.set)));
+        Bool frame_committed = isValid(committed) && loc.idx <= fromMaybe(0, committed);
+        Bool terminal_committed = nk_val == NEXT_PENDING && rg_oc_nbr_discard_successor
+            && rg_oc_nbr_frames_left == 1 && frame_committed;
         NextKind effective_nk = nk_val == NEXT_PENDING && terminal_committed
             ? NEXT_NONE : nk_val;
 
         `PMU_L2(("[%0t] PMU[%0d,%0d] OFFCHIP READ NEIGHBOR: for (%0d,%0d) vp=%0d set=%0d idx=%0d tile=%h nk=%0d",
                  $time, px, py, rg_oc_nbr_ox, rg_oc_nbr_oy, loc.vp, loc_map.set, loc.idx, tt.t, nk_val));
-        if (effective_nk == NEXT_PENDING) begin
+        if (!frame_committed || effective_nk == NEXT_PENDING) begin
             // Keep the cursor, origin, remaining bound, and terminal policy.
             // Release the memory port so an independent link update can land.
             // Retrying is a new physical burst, not a paid backpressure resume.
@@ -11321,7 +11326,7 @@ module mkBSV_PMU#(
         PMUTaggedTile rsp_data = sl.data;
         Bool frame_done = !isValid(sl.next);
         if (sl.next matches tagged Valid .nloc)
-            frame_done = frame_done || nloc.vp != sl.loc.vp;
+            frame_done = frame_done || !vpLocSamePage(nloc, sl.loc);
 
         if (rg_pr_reading) begin
             Bool last_repeat = (rg_internal_repeat_max == 0)
@@ -11440,6 +11445,7 @@ module mkBSV_PMU#(
     endrule
 
     rule process_staged_dealloc (!fifo_nbr_evict_insert.notEmpty
+            && !link_upd_fifo.notEmpty
             && (!rg_evicting || fifo_staged_dealloc.first != rg_evict_vp));
         let vp = fifo_staged_dealloc.first;
         fifo_staged_dealloc.deq;
@@ -11450,6 +11456,10 @@ module mkBSV_PMU#(
         if (v2p_read_A(vp) matches tagged Valid .dref_map) begin
             if (dref_map.kind == LOC_OFFCHIP) begin
                 oc_freelist.free_safe(dref_map.set);
+                oc_nk_bram.portA.request.put(BRAMRequest {
+                    write: True, responseOnWrite: False,
+                    address: ocAddr(dref_map.set, 0), datain: NEXT_PENDING
+                });
             end else begin
                 if (ec_member.sub(ec_idx(dref_map.set)) == tagged Valid vp)
                     fifo_evict_remove.enq(dref_map.set);
@@ -11546,15 +11556,17 @@ module mkBSV_PMU#(
     // This includes partial pages and singletons. A pending link alone cannot
     // prove that the payload has arrived, so consult the current lease's frontier.
     HostedPageProgress neighbor_progress = hosted_page_progress.sub(truncate(pack(neighbor_req_map.set)));
+    Bool neighbor_frame_committed = isValid(neighbor_progress.last_committed)
+        && neighbor_req_loc.idx <= fromMaybe(0, neighbor_progress.last_committed);
     Bool neighbor_terminal_committed = neighbor_req_msg.body.discard_successor
         && neighbor_frames_left == 1
-        && isValid(neighbor_progress.last_committed)
-        && neighbor_req_loc.idx <= fromMaybe(0, neighbor_progress.last_committed);
+        && neighbor_frame_committed;
     NextKind neighbor_effective_nk = neighbor_req_nk == NEXT_PENDING
         && neighbor_terminal_committed ? NEXT_NONE : neighbor_req_nk;
     Bool neighbor_req_ready = isValid(neighbor_req_dir)
         && (neighbor_req_map.kind == LOC_ONCHIP
-            ? neighbor_effective_nk != NEXT_PENDING : (!oc_read_active && oc_rd_grant_w));
+            ? (neighbor_frame_committed && neighbor_effective_nk != NEXT_PENDING)
+            : (!oc_read_active && oc_rd_grant_w));
     // Charge the storage owner for each admitted off-chip tile, just like
     // a local read. Parking before BRAM issue retains that paid admission;
     // continuing after a response requires a new credit for the next frame.
@@ -12244,6 +12256,7 @@ module mkBSV_PMU#(
         offchip_hosted_last_committed.upd(truncate(pack(rg_evict_dst_set)),
             hosted_page_progress.sub(truncate(pack(rg_evict_src_set))).last_committed);
         v2p_write(pack(rg_evict_vp), tagged Valid VPMapping { kind: LOC_OFFCHIP, set: rg_evict_dst_set });
+        mem_nk_head.upd(truncate(pack(rg_evict_src_set)), NEXT_PENDING);
         freelist.free_safe(rg_evict_src_set);
         fifo_pending_vp_free.enq(rg_evict_nf_vp);
         cnt_evictions <= cnt_evictions + 1;
