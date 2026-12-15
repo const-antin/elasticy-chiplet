@@ -84,6 +84,315 @@ fn physical_route(p:&PlacementProblem,a:(usize,usize),b:(usize,usize))->Vec<((us
     if upper(b) {edges.push((bb,b));}
     edges
 }
+fn for_each_route(a: (usize, usize), b: (usize, usize), mut f: impl FnMut(((usize, usize), (usize, usize)))) {
+    let (mut r, mut c) = a;
+    // Hardware uses X (column), then Y (row).
+    while c != b.1 {
+        let n = if c < b.1 { c + 1 } else { c - 1 };
+        f(((r, c), (r, n)));
+        c = n;
+    }
+    while r != b.0 {
+        let n = if r < b.0 { r + 1 } else { r - 1 };
+        f(((r, c), (n, c)));
+        r = n;
+    }
+}
+
+fn for_each_physical_link(
+    p: &PlacementProblem,
+    a: (usize, usize),
+    b: (usize, usize),
+    mut f: impl FnMut(((usize, usize), (usize, usize))),
+) {
+    let Some(t) = p.fabric.chiplets.as_ref() else {
+        for_each_route(a, b, f);
+        return;
+    };
+    if a == b {
+        return;
+    }
+    let origin = |v: (usize, usize)| (v.0 / t.local_height * t.local_height, v.1 / t.local_width * t.local_width);
+    let upper = |v: (usize, usize)| p.fabric.tile_type_at(v.0, v.1) == TileType::Collective;
+    let mut aa = a;
+    let mut bb = b;
+    if upper(a) {
+        aa = origin(a);
+        f((a, aa));
+    }
+    if upper(b) {
+        bb = origin(b);
+    }
+    for_each_route(aa, bb, &mut f);
+    if upper(b) {
+        f((bb, b));
+    }
+}
+
+/// Incremental dense-array evaluator for `congestion_score`, producing bit-identical
+/// `(peak, worst_scan, energy)` while avoiding per-proposal `HashMap`/`Vec` allocations.
+pub(super) struct ScanTrafficCache {
+    r0: usize,
+    c0: usize,
+    h: usize,
+    w: usize,
+    local_chip: Option<(usize, usize)>,
+    loads: Vec<u64>,
+    crit_count: Vec<u32>,
+    extra_links: HashMap<((usize, usize), (usize, usize)), usize>,
+    energy: u128,
+    rec_edges: Vec<(usize, usize)>,
+    incident_conns: HashMap<usize, Vec<usize>>,
+    incident_rec_edges: HashMap<usize, Vec<usize>>,
+    affected_conns: Vec<usize>,
+    affected_recs: Vec<usize>,
+}
+
+impl ScanTrafficCache {
+    pub(super) fn new(p: &PlacementProblem, s: &PlacementState, recurrences: &[ScanRecurrence]) -> Self {
+        let (r0, c0, h, w, local_chip) = if let Some(t) = p.fabric.chiplets.as_ref() {
+            if let Some(first) = p.groups.first() {
+                let chip = p.fabric.chiplet_at(s.pos[&first.id]);
+                (
+                    chip.0 * t.local_height,
+                    chip.1 * t.local_width,
+                    t.local_height,
+                    t.local_width,
+                    Some(chip),
+                )
+            } else {
+                (0, 0, p.fabric.rows(), p.fabric.cols(), None)
+            }
+        } else {
+            (0, 0, p.fabric.rows(), p.fabric.cols(), None)
+        };
+        let dense_len = h * w * 4;
+        let mut rec_edges: Vec<(usize, usize)> = recurrences
+            .iter()
+            .flat_map(|r| r.edges.iter().copied())
+            .collect();
+        rec_edges.sort_unstable();
+        rec_edges.dedup();
+        let mut incident_conns: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (i, e) in p.connections.iter().enumerate() {
+            incident_conns.entry(e.src).or_default().push(i);
+            if e.dst != e.src {
+                incident_conns.entry(e.dst).or_default().push(i);
+            }
+        }
+        let mut incident_rec_edges: HashMap<usize, Vec<usize>> = HashMap::new();
+        for (i, &(a, b)) in rec_edges.iter().enumerate() {
+            incident_rec_edges.entry(a).or_default().push(i);
+            if b != a {
+                incident_rec_edges.entry(b).or_default().push(i);
+            }
+        }
+        let mut cache = Self {
+            r0,
+            c0,
+            h,
+            w,
+            local_chip,
+            loads: vec![0; dense_len],
+            crit_count: vec![0; dense_len],
+            extra_links: HashMap::new(),
+            energy: 0,
+            rec_edges,
+            incident_conns,
+            incident_rec_edges,
+            affected_conns: Vec::new(),
+            affected_recs: Vec::new(),
+        };
+        for i in 0..p.connections.len() {
+            cache.update_conn(p, s, i, true);
+        }
+        for i in 0..cache.rec_edges.len() {
+            cache.update_rec_edge(p, s, i, true);
+        }
+        cache
+    }
+
+    #[inline]
+    fn link_index(&mut self, edge: ((usize, usize), (usize, usize))) -> usize {
+        let (u, v) = edge;
+        if u.0 >= self.r0 && u.0 < self.r0 + self.h && u.1 >= self.c0 && u.1 < self.c0 + self.w {
+            let dir = if u.0 == v.0 && v.1 == u.1 + 1 {
+                Some(0)
+            } else if u.0 == v.0 && u.1 == v.1 + 1 {
+                Some(1)
+            } else if u.1 == v.1 && v.0 == u.0 + 1 {
+                Some(2)
+            } else if u.1 == v.1 && u.0 == v.0 + 1 {
+                Some(3)
+            } else {
+                None
+            };
+            if let Some(d) = dir {
+                return ((u.0 - self.r0) * self.w + (u.1 - self.c0)) * 4 + d;
+            }
+        }
+        if let Some(&idx) = self.extra_links.get(&edge) {
+            return idx;
+        }
+        let idx = self.loads.len();
+        self.loads.push(0);
+        self.crit_count.push(0);
+        self.extra_links.insert(edge, idx);
+        idx
+    }
+
+    #[inline]
+    fn adjust_load(&mut self, idx: usize, vol: u64, add: bool) {
+        let old = self.loads[idx];
+        let new = if add { old + vol } else { old - vol };
+        self.loads[idx] = new;
+        let mult: u128 = if self.crit_count[idx] > 0 { 4 } else { 1 };
+        let old2 = old as u128 * old as u128;
+        let new2 = new as u128 * new as u128;
+        if new2 >= old2 {
+            self.energy += (new2 - old2) * mult;
+        } else {
+            self.energy -= (old2 - new2) * mult;
+        }
+    }
+
+    #[inline]
+    fn adjust_crit(&mut self, idx: usize, add: bool) {
+        let old_c = self.crit_count[idx];
+        let new_c = if add { old_c + 1 } else { old_c - 1 };
+        self.crit_count[idx] = new_c;
+        if (old_c == 0) != (new_c == 0) {
+            let v = self.loads[idx] as u128;
+            let v2 = v * v;
+            if new_c > 0 {
+                self.energy += 3 * v2;
+            } else {
+                self.energy -= 3 * v2;
+            }
+        }
+    }
+
+    fn update_conn(&mut self, p: &PlacementProblem, s: &PlacementState, i: usize, add: bool) {
+        let e = &p.connections[i];
+        let (Some(&a), Some(&b)) = (s.pos.get(&e.src), s.pos.get(&e.dst)) else {
+            return;
+        };
+        let (a, b) = if p.fabric.chiplet_at(a) != p.fabric.chiplet_at(b) {
+            let t = p.fabric.chiplets.as_ref().unwrap();
+            let origin = |v: (usize, usize)| {
+                (
+                    v.0 / t.local_height * t.local_height,
+                    v.1 / t.local_width * t.local_width + t.local_width - 1,
+                )
+            };
+            let local = self
+                .local_chip
+                .unwrap_or_else(|| p.fabric.chiplet_at(s.pos[&p.groups[0].id]));
+            if p.fabric.chiplet_at(a) == local {
+                (a, origin(a))
+            } else {
+                (origin(b), b)
+            }
+        } else {
+            (a, b)
+        };
+        let vol = e.traffic_volume;
+        for_each_physical_link(p, a, b, |edge| {
+            let idx = self.link_index(edge);
+            self.adjust_load(idx, vol, add);
+        });
+    }
+
+    fn update_rec_edge(&mut self, p: &PlacementProblem, s: &PlacementState, i: usize, add: bool) {
+        let (a, b) = self.rec_edges[i];
+        for_each_physical_link(p, s.pos[&a], s.pos[&b], |edge| {
+            let idx = self.link_index(edge);
+            self.adjust_crit(idx, add);
+        });
+    }
+
+    pub(super) fn apply_swap(
+        &mut self,
+        p: &PlacementProblem,
+        state: &mut PlacementState,
+        a: (usize, usize),
+        b: (usize, usize),
+    ) {
+        self.affected_conns.clear();
+        self.affected_recs.clear();
+        for &g in state.groups_at(a.0, a.1).iter().chain(state.groups_at(b.0, b.1)) {
+            if let Some(c) = self.incident_conns.get(&g) {
+                self.affected_conns.extend_from_slice(c);
+            }
+            if let Some(r) = self.incident_rec_edges.get(&g) {
+                self.affected_recs.extend_from_slice(r);
+            }
+        }
+        self.affected_conns.sort_unstable();
+        self.affected_conns.dedup();
+        self.affected_recs.sort_unstable();
+        self.affected_recs.dedup();
+        for k in 0..self.affected_conns.len() {
+            let i = self.affected_conns[k];
+            self.update_conn(p, state, i, false);
+        }
+        for k in 0..self.affected_recs.len() {
+            let i = self.affected_recs[k];
+            self.update_rec_edge(p, state, i, false);
+        }
+        chiplet_placer::swap_positions(state, a, b);
+        for k in 0..self.affected_conns.len() {
+            let i = self.affected_conns[k];
+            self.update_conn(p, state, i, true);
+        }
+        for k in 0..self.affected_recs.len() {
+            let i = self.affected_recs[k];
+            self.update_rec_edge(p, state, i, true);
+        }
+    }
+
+    pub(super) fn undo_last_swap(
+        &mut self,
+        p: &PlacementProblem,
+        state: &mut PlacementState,
+        a: (usize, usize),
+        b: (usize, usize),
+    ) {
+        for k in 0..self.affected_conns.len() {
+            let i = self.affected_conns[k];
+            self.update_conn(p, state, i, false);
+        }
+        for k in 0..self.affected_recs.len() {
+            let i = self.affected_recs[k];
+            self.update_rec_edge(p, state, i, false);
+        }
+        chiplet_placer::swap_positions(state, a, b);
+        for k in 0..self.affected_conns.len() {
+            let i = self.affected_conns[k];
+            self.update_conn(p, state, i, true);
+        }
+        for k in 0..self.affected_recs.len() {
+            let i = self.affected_recs[k];
+            self.update_rec_edge(p, state, i, true);
+        }
+    }
+
+    #[inline]
+    pub(super) fn score(&self) -> (u64, u64, u128) {
+        let mut peak = 0u64;
+        let mut worst_scan = 0u64;
+        for (&v, &c) in self.loads.iter().zip(self.crit_count.iter()) {
+            if v > peak {
+                peak = v;
+            }
+            if c > 0 && v > worst_scan {
+                worst_scan = v;
+            }
+        }
+        (peak, worst_scan, self.energy)
+    }
+}
+
 /// Per-directed-link flit service lower bound, with particular emphasis on
 /// links used by loop-carried dependencies. No undirected edge canonicalization.
 pub fn congestion_score(p:&PlacementProblem,s:&PlacementState,recurrences:&[ScanRecurrence])->(u64,u64,u128) {

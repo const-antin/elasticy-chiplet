@@ -61,6 +61,50 @@ pub struct PackingResult {
     pub proposals: usize,
 }
 
+const NUM_TILE_TYPES: usize = 7;
+
+#[inline]
+fn tile_type_idx(ty: TileType) -> usize {
+    match ty {
+        TileType::IO => 0,
+        TileType::PMU => 1,
+        TileType::MU => 2,
+        TileType::CU => 3,
+        TileType::Collective => 4,
+        TileType::MMU => 5,
+        TileType::Reserved => 6,
+    }
+}
+
+struct ConvexScratch {
+    seen_gen: Vec<u32>,
+    in_ids_gen: Vec<u32>,
+    gen: u32,
+    stack: Vec<usize>,
+}
+
+impl ConvexScratch {
+    fn new(n: usize) -> Self {
+        Self {
+            seen_gen: vec![0; n],
+            in_ids_gen: vec![0; n],
+            gen: 0,
+            stack: Vec::with_capacity(64),
+        }
+    }
+
+    #[inline]
+    fn next_gen(&mut self) -> u32 {
+        if self.gen == u32::MAX {
+            self.seen_gen.fill(0);
+            self.in_ids_gen.fill(0);
+            self.gen = 0;
+        }
+        self.gen += 1;
+        self.gen
+    }
+}
+
 struct Problem<'a> {
     ctx: GraphPackingCtx<'a>,
     scan_hot_channels: HashSet<ChannelID>,
@@ -68,39 +112,118 @@ struct Problem<'a> {
     port_checker: port_assignment::CandidatePortChecker<'a>,
     templates: Vec<GroupTemplate>,
     edges: Vec<(usize, usize)>,
+    out_edges: Vec<Vec<(usize, ChannelID)>>,
+    in_edges: Vec<Vec<(usize, ChannelID)>>,
     neighbors: Vec<Vec<usize>>,
     forward: Vec<Vec<usize>>,
     phase: Vec<usize>,
+    num_phases: usize,
+    node_context: Vec<Option<usize>>,
+    node_owner: Vec<Option<ChipletPlacement>>,
+    node_owner_id: Vec<Option<usize>>,
+    unique_owners: Vec<ChipletPlacement>,
     shared_placement_groups: HashSet<usize>,
+    node_shared_pg: Vec<Option<usize>>,
+    shared_pg_members: Vec<Vec<usize>>,
     capacity: HashMap<TileType, usize>,
     owner_capacity: HashMap<(ChipletPlacement, TileType), usize>,
     reservations: HashMap<(usize, TileType), usize>,
     phase_owner_reservations: HashMap<(usize, u32, TileType), usize>,
     replay_anchors: HashSet<usize>,
+    is_replay_anchor: Vec<bool>,
+    template_tile_type: Vec<TileType>,
+    template_tile_idx: Vec<usize>,
+    template_is_comm: Vec<bool>,
+    template_is_scan: Vec<bool>,
+    template_is_collective: Vec<bool>,
+    template_is_matmul: Vec<bool>,
+    template_len: Vec<usize>,
+    max_template_len: usize,
+    is_forward_dag: bool,
+    topo_rank: Vec<u32>,
+    convex_scratch: std::cell::RefCell<ConvexScratch>,
+    key_buf: Vec<usize>,
+    token_buf: Vec<ChannelID>,
     // Keys use stable vector indices, never process-global node/channel IDs.
-    layouts: BTreeMap<Vec<usize>, Vec<Group>>,
-    // The graph is immutable during search. Avoid rescanning every node for
-    // the same closed PMU token loop on each candidate score.
-    token_channels: std::cell::RefCell<HashMap<Vec<usize>, HashSet<ChannelID>>>,
+    layouts: HashMap<Vec<usize>, Vec<Group>>,
 }
 
 impl<'a> Problem<'a> {
+    fn sync_templates(&mut self) {
+        self.template_tile_type.clear();
+        self.template_tile_idx.clear();
+        self.template_is_comm.clear();
+        self.template_is_scan.clear();
+        self.template_is_collective.clear();
+        self.template_is_matmul.clear();
+        self.template_len.clear();
+        let mut max_len = 0usize;
+        for tpl in &self.templates {
+            let ty = node_type_to_tile_type(&tpl.types);
+            self.template_tile_type.push(ty);
+            self.template_tile_idx.push(tile_type_idx(ty));
+            self.template_is_comm.push(port_assignment::is_comm(&tpl.types));
+            self.template_is_scan.push(tpl.name == "PMU_SCAN");
+            self.template_is_collective.push(tpl.types.contains(&NodeType::Collective));
+            self.template_is_matmul.push(tpl.name == "MATMUL_2BUF_1BUF");
+            self.template_len.push(tpl.types.len());
+            if tpl.types.len() > max_len {
+                max_len = tpl.types.len();
+            }
+        }
+        self.max_template_len = max_len;
+    }
+
     fn new(nodes: &'a NodeVec, fabric: &CgraFabric, phases: &[Vec<usize>]) -> Self {
         let ctx = build_packing_ctx(nodes);
         let mut pg_contexts: HashMap<usize, HashSet<Option<usize>>> = HashMap::new();
+        let mut node_context = Vec::with_capacity(nodes.len());
+        let mut node_owner = Vec::with_capacity(nodes.len());
+        let mut owner_to_id: HashMap<ChipletPlacement, usize> = HashMap::new();
+        let mut unique_owners: Vec<ChipletPlacement> = Vec::new();
+        let mut node_owner_id = Vec::with_capacity(nodes.len());
         for n in nodes {
-            if let Some(pg) = n.get_meta().placement_group {
+            let meta = n.get_meta();
+            node_context.push(meta.context);
+            node_owner.push(meta.chiplet_placement);
+            if let Some(owner) = meta.chiplet_placement {
+                let id = *owner_to_id.entry(owner).or_insert_with(|| {
+                    let id = unique_owners.len();
+                    unique_owners.push(owner);
+                    id
+                });
+                node_owner_id.push(Some(id));
+            } else {
+                node_owner_id.push(None);
+            }
+            if let Some(pg) = meta.placement_group {
                 pg_contexts
                     .entry(pg)
                     .or_default()
-                    .insert(n.get_meta().context);
+                    .insert(meta.context);
             }
         }
-        let shared_placement_groups = pg_contexts
+        let shared_placement_groups: HashSet<usize> = pg_contexts
             .into_iter()
             .filter(|(_, contexts)| contexts.len() > 1)
             .map(|(pg, _)| pg)
             .collect();
+        let mut shared_pg_to_id: HashMap<usize, usize> = HashMap::with_capacity(shared_placement_groups.len());
+        let mut shared_pg_members: Vec<Vec<usize>> = Vec::with_capacity(shared_placement_groups.len());
+        let mut node_shared_pg: Vec<Option<usize>> = Vec::with_capacity(nodes.len());
+        for (i, n) in nodes.iter().enumerate() {
+            if let Some(pg) = n.get_meta().placement_group.filter(|pg| shared_placement_groups.contains(pg)) {
+                let pg_id = *shared_pg_to_id.entry(pg).or_insert_with(|| {
+                    let id = shared_pg_members.len();
+                    shared_pg_members.push(Vec::new());
+                    id
+                });
+                shared_pg_members[pg_id].push(i);
+                node_shared_pg.push(Some(pg_id));
+            } else {
+                node_shared_pg.push(None);
+            }
+        }
         let mut phase_of = BTreeMap::new();
         for (p, contexts) in phases.iter().enumerate() {
             for &c in contexts {
@@ -110,7 +233,7 @@ impl<'a> Problem<'a> {
                 );
             }
         }
-        let phase = nodes
+        let phase: Vec<usize> = nodes
             .iter()
             .map(|n| {
                 let c = n.get_meta().context.unwrap_or(0);
@@ -123,7 +246,10 @@ impl<'a> Problem<'a> {
                 }
             })
             .collect();
+        let num_phases = phase.iter().copied().max().map_or(0, |m| m + 1);
         let mut edges = Vec::new();
+        let mut out_edges = vec![Vec::new(); nodes.len()];
+        let mut in_edges = vec![Vec::new(); nodes.len()];
         let mut neighbors = vec![Vec::new(); nodes.len()];
         // Select explicitly carries state between iterations. Its feedback
         // input is not a same-iteration dependency; treating it as one would
@@ -141,6 +267,8 @@ impl<'a> Problem<'a> {
             for ch in node.get_outputs() {
                 if let Some(&dst) = ctx.channel_consumers.get(&ch) {
                     edges.push((src, dst));
+                    out_edges[src].push((dst, ch));
+                    in_edges[dst].push((src, ch));
                     if !feedback.contains(&ch) {
                         forward[src].push(dst);
                     }
@@ -156,46 +284,105 @@ impl<'a> Problem<'a> {
             ns.sort_unstable();
             ns.dedup();
         }
+        // Topological order of `forward` via Kahn's algorithm for convex() pruning.
+        let mut indeg = vec![0usize; nodes.len()];
+        for adj in &forward {
+            for &v in adj {
+                indeg[v] += 1;
+            }
+        }
+        let mut kahn_q: std::collections::VecDeque<usize> =
+            (0..nodes.len()).filter(|&i| indeg[i] == 0).collect();
+        let mut topo_rank = vec![0u32; nodes.len()];
+        let mut visited = 0usize;
+        while let Some(u) = kahn_q.pop_front() {
+            topo_rank[u] = visited as u32;
+            visited += 1;
+            for &v in &forward[u] {
+                indeg[v] -= 1;
+                if indeg[v] == 0 {
+                    kahn_q.push_back(v);
+                }
+            }
+        }
+        let is_forward_dag = visited == nodes.len();
+
         let capacity = fabric.type_counts();
         let mut owner_capacity = HashMap::new();
-        for owner in nodes.iter().filter_map(|n| n.get_meta().chiplet_placement) {
+        if !unique_owners.is_empty() {
+            let mut by_chip_by_ty: HashMap<TileType, BTreeMap<(usize, usize), usize>> =
+                HashMap::with_capacity(capacity.len());
             for &ty in capacity.keys() {
                 let mut by_chip = BTreeMap::new();
                 for pos in fabric.tiles_of_type(ty) {
                     *by_chip.entry(fabric.chiplet_at(pos)).or_insert(0usize) += 1;
                 }
+                by_chip_by_ty.insert(ty, by_chip);
+            }
+            for &owner in &unique_owners {
                 let fixed = fabric
                     .chiplets
                     .as_ref()
                     .and_then(|t| t.bindings.get(&owner));
-                let cap = fixed.map_or_else(
-                    || by_chip.values().copied().max().unwrap_or(0),
-                    |chip| by_chip.get(chip).copied().unwrap_or(0),
-                );
-                owner_capacity.insert((owner, ty), cap);
+                for (&ty, by_chip) in &by_chip_by_ty {
+                    let cap = fixed.map_or_else(
+                        || by_chip.values().copied().max().unwrap_or(0),
+                        |chip| by_chip.get(chip).copied().unwrap_or(0),
+                    );
+                    owner_capacity.insert((owner, ty), cap);
+                }
             }
         }
-        Self {
+        let scan_target_cycles = std::env::var("HWSIM_SCAN_TARGET_CYCLES")
+            .unwrap_or_else(|_| "4096".into())
+            .parse::<u64>()
+            .expect("scan target cycles");
+        let n_nodes = nodes.len();
+        let mut problem = Self {
             scan_contexts: crate::compiler::passes::placer::scan_traffic::contexts(),
             scan_hot_channels: crate::compiler::passes::placer::scan_traffic::volumes(nodes,true).unwrap_or_default().into_iter()
-                .filter(|(_,v)| *v>=std::env::var("HWSIM_SCAN_TARGET_CYCLES").unwrap_or_else(|_|"4096".into()).parse::<u64>().expect("scan target cycles"))
+                .filter(|(_,v)| *v >= scan_target_cycles)
                 .map(|(c,_)|c).collect(),
             port_checker: port_assignment::CandidatePortChecker::new(nodes),
             ctx,
             templates: hardware_groups(),
             edges,
+            out_edges,
+            in_edges,
             neighbors,
             forward,
             phase,
+            num_phases,
+            node_context,
+            node_owner,
+            node_owner_id,
+            unique_owners,
             capacity,
             owner_capacity,
             reservations: HashMap::new(),
             phase_owner_reservations: HashMap::new(),
             replay_anchors: HashSet::new(),
+            is_replay_anchor: vec![false; n_nodes],
             shared_placement_groups,
-            layouts: BTreeMap::new(),
-            token_channels: std::cell::RefCell::new(HashMap::new()),
-        }
+            node_shared_pg,
+            shared_pg_members,
+            template_tile_type: Vec::new(),
+            template_tile_idx: Vec::new(),
+            template_is_comm: Vec::new(),
+            template_is_scan: Vec::new(),
+            template_is_collective: Vec::new(),
+            template_is_matmul: Vec::new(),
+            template_len: Vec::new(),
+            max_template_len: 0,
+            is_forward_dag,
+            topo_rank,
+            convex_scratch: std::cell::RefCell::new(ConvexScratch::new(n_nodes)),
+            key_buf: Vec::with_capacity(16),
+            token_buf: Vec::new(),
+            layouts: HashMap::new(),
+        };
+        problem.sync_templates();
+        problem
     }
 
     /// Reserve each complete GEMM data path before generic greedy/search moves
@@ -363,99 +550,128 @@ impl<'a> Problem<'a> {
     }
 
     fn pin_replay_cores(&mut self, cores: &[Group]) {
-        self.replay_anchors.extend(cores.iter().flat_map(|g|g.nodes.iter().copied()));
+        for g in cores {
+            for &n in &g.nodes {
+                self.replay_anchors.insert(n);
+                self.is_replay_anchor[n] = true;
+            }
+        }
         self.layouts.clear();
     }
 
     fn can_extract_node(&self, node: usize) -> bool {
-        !self.replay_anchors.contains(&node)
+        !self.is_replay_anchor[node]
     }
 
-    fn layouts(&mut self, mut ids: Vec<usize>) -> Vec<Group> {
-        ids.sort_unstable();
-        let anchors=ids.iter().filter(|i|self.replay_anchors.contains(i)).count();
+    fn layouts(&mut self, ids: Vec<usize>) -> Vec<Group> {
+        self.layouts_ref(&ids).to_vec()
+    }
+
+    fn layouts_ref(&mut self, raw_ids: &[usize]) -> &[Group] {
+        if self.template_tile_idx.len() != self.templates.len() {
+            self.sync_templates();
+        }
+        if raw_ids.is_empty() || raw_ids.len() > self.max_template_len {
+            return &[];
+        }
+        let anchors = raw_ids.iter().filter(|&&i| self.is_replay_anchor[i]).count();
         // Keep parallel replay lanes on distinct MMUs, while allowing unused
         // slots alongside each anchor to host other compatible operators.
-        if anchors>1 {return vec![];}
-        if let Some(cached) = self.layouts.get(&ids) {
-            return cached.clone();
+        if anchors > 1 {
+            return &[];
         }
+        self.key_buf.clear();
+        self.key_buf.extend_from_slice(raw_ids);
+        self.key_buf.sort_unstable();
+        if self.layouts.contains_key(self.key_buf.as_slice()) {
+            return &self.layouts[self.key_buf.as_slice()];
+        }
+        let ids = self.key_buf.clone();
         let mut result = Vec::new();
-        if ids.is_empty()
-            || ids.len()
-                > self
-                    .templates
-                    .iter()
-                    .map(|t| t.types.len())
-                    .max()
-                    .unwrap_or(0)
-        {
-            return result;
+        let ctx0 = self.node_context[ids[0]];
+        let contexts_match = ids.iter().all(|&n| self.node_context[n] == ctx0);
+        let mut first_pg: Option<usize> = None;
+        let mut pg_ok = true;
+        for &n in &ids {
+            if let Some(pg) = self.node_shared_pg[n] {
+                if let Some(prev) = first_pg {
+                    if prev != pg {
+                        pg_ok = false;
+                        break;
+                    }
+                } else {
+                    first_pg = Some(pg);
+                }
+            }
         }
-        let meta = self.ctx.graph[ids[0]].get_meta();
-        let contexts_match = ids
-            .iter()
-            .all(|&n| self.ctx.graph[n].get_meta().context == meta.context);
-        let mut placement_groups: Vec<_> = ids
-            .iter()
-            .filter_map(|&n| self.ctx.graph[n].get_meta().placement_group)
-            .filter(|pg| self.shared_placement_groups.contains(pg))
-            .collect();
-        placement_groups.sort_unstable();
-        placement_groups.dedup();
-        if contexts_match
-            && placement_groups.len() <= 1
-            && compatible_chiplet_owners(self.ctx.graph, &ids)
-            && self.convex(&ids)
-        {
-            let topo = internal_topo_order(&self.ctx, &ids);
-            for (template, tpl) in self.templates.iter().enumerate() {
+        let owner0 = self.node_owner[ids[0]];
+        let owners_match = ids.iter().all(|&n| self.node_owner[n] == owner0);
+        if contexts_match && pg_ok && owners_match && self.convex(&ids) {
+            let topo = if ids.len() <= 32 {
+                internal_topo_order_fast(&self.out_edges, &ids)
+            } else {
+                internal_topo_order(&self.ctx, &ids)
+            };
+            let mut token_buf = std::mem::take(&mut self.token_buf);
+            for template in 0..self.templates.len() {
                 // Reserve the single dedicated PSG for its assigned collective.
                 // Otherwise spare arithmetic slots can seed several PSG groups
                 // and consume the broadcast's only physical location.
-                if tpl.types.contains(&NodeType::Collective)
-                    && !ids.iter().any(|&i| self.ctx.node_types[i] == NodeType::Collective) {
+                if self.template_is_collective[template]
+                    && !ids.iter().any(|&i| self.ctx.node_types[i] == NodeType::Collective)
+                {
                     continue;
                 }
-                if anchors==1 && tpl.name!="MATMUL_2BUF_1BUF" {continue;}
+                if anchors == 1 && !self.template_is_matmul[template] {
+                    continue;
+                }
                 if self
                     .capacity
-                    .get(&node_type_to_tile_type(&tpl.types))
+                    .get(&self.template_tile_type[template])
                     .copied()
                     .unwrap_or(0)
                     == 0
                 {
                     continue;
                 }
-                if let Some(ordered) = layout_on_template(&self.ctx, &topo, tpl) {
+                if self.template_is_scan[template] {
+                    if let Some(layout) = self.port_checker.scan_layout_fast(&topo, &[]) {
+                        result.push(Group {
+                            nodes: layout.slots.into_iter().flatten().collect(),
+                            template,
+                        });
+                    }
+                    continue;
+                }
+                if let Some(ordered) = layout_on_template(&self.ctx, &topo, &self.templates[template]) {
+                    if self.template_is_comm[template] {
+                        if self.port_checker.comm_layout_fast(&ordered, &[]).is_some() {
+                            result.push(Group {
+                                nodes: ordered,
+                                template,
+                            });
+                        }
+                        continue;
+                    }
                     // An ordinary value must move forward through the physical
                     // pipeline. Routing it out and back to an earlier stage can
                     // block the very passthrough FIFO needed by its producer.
                     // PMU credit loops are different: codegen folds them into
                     // the PMU's own controller, so they use no pipeline lane.
-                    let tokens = crate::compiler::passes::config_gen::config::internal_pmu_token_channels(
-                        self.ctx.graph,
-                        &ordered,
-                    );
+                    self.port_checker.internal_tokens_into(&ordered, &mut token_buf);
                     let forward = ordered.iter().enumerate().all(|(stage, &n)| {
-                        self.ctx.graph[n].get_outputs().iter().all(|ch| {
-                            tokens.contains(ch)
-                                || self
-                                    .ctx
-                                    .channel_consumers
-                                    .get(ch)
-                                    .and_then(|c| ordered.iter().position(|n| n == c))
+                        self.out_edges[n].iter().all(|&(dst, ch)| {
+                            token_buf.contains(&ch)
+                                || ordered
+                                    .iter()
+                                    .position(|&x| x == dst)
                                     .is_none_or(|consumer| consumer >= stage)
                         })
                     });
-                    if !forward && tpl.name != "COMM" && tpl.name != "PMU_SCAN" {
+                    if !forward {
                         continue;
                     }
-                    if self.port_checker.fits(
-                        &ordered,
-                        &tpl.types,
-                        MAX_PORTS,
-                    ) {
+                    if self.port_checker.fits_ordered(&ordered, MAX_PORTS) {
                         result.push(Group {
                             nodes: ordered,
                             template,
@@ -463,35 +679,76 @@ impl<'a> Problem<'a> {
                     }
                 }
             }
+            self.token_buf = token_buf;
         }
-        self.layouts.insert(ids, result.clone());
-        result
+        self.layouts.insert(ids, result);
+        &self.layouts[self.key_buf.as_slice()]
     }
 
     /// Do not create a new same-iteration cycle between groups by folding a dependency path
     /// around operators that remain on another tile. Real feedback to the
     /// same operator is retained; it is not a cycle introduced by grouping.
     fn convex(&self, ids: &[usize]) -> bool {
-        for &start in ids {
-            let mut stack = vec![];
-            let mut seen = vec![false; self.ctx.graph.len()];
-            for &n in &self.forward[start] {
-                if !ids.contains(&n) {
-                    stack.push(n);
+        if ids.len() <= 1 {
+            return true;
+        }
+        let mut scratch = self.convex_scratch.borrow_mut();
+        let ids_gen = scratch.next_gen();
+        let mut max_rank = 0u32;
+        for &u in ids {
+            scratch.in_ids_gen[u] = ids_gen;
+            let r = self.topo_rank[u];
+            if r > max_rank {
+                max_rank = r;
+            }
+        }
+        if self.is_forward_dag {
+            let seen_gen = scratch.next_gen();
+            scratch.stack.clear();
+            for &start in ids {
+                for &n in &self.forward[start] {
+                    if scratch.in_ids_gen[n] != ids_gen
+                        && self.topo_rank[n] < max_rank
+                        && scratch.seen_gen[n] != seen_gen
+                    {
+                        scratch.seen_gen[n] = seen_gen;
+                        scratch.stack.push(n);
+                    }
                 }
             }
-            while let Some(n) = stack.pop() {
-                if ids.contains(&n) {
+            while let Some(n) = scratch.stack.pop() {
+                for &nxt in &self.forward[n] {
+                    if scratch.in_ids_gen[nxt] == ids_gen {
+                        return false;
+                    }
+                    if self.topo_rank[nxt] < max_rank && scratch.seen_gen[nxt] != seen_gen {
+                        scratch.seen_gen[nxt] = seen_gen;
+                        scratch.stack.push(nxt);
+                    }
+                }
+            }
+            return true;
+        }
+        for &start in ids {
+            let seen_gen = scratch.next_gen();
+            scratch.stack.clear();
+            for &n in &self.forward[start] {
+                if scratch.in_ids_gen[n] != ids_gen {
+                    scratch.stack.push(n);
+                }
+            }
+            while let Some(n) = scratch.stack.pop() {
+                if scratch.in_ids_gen[n] == ids_gen {
                     if n != start {
                         return false;
                     }
                     continue;
                 }
-                if seen[n] {
+                if scratch.seen_gen[n] == seen_gen {
                     continue;
                 }
-                seen[n] = true;
-                stack.extend(self.forward[n].iter().copied());
+                scratch.seen_gen[n] = seen_gen;
+                scratch.stack.extend(self.forward[n].iter().copied());
             }
         }
         true
@@ -503,10 +760,15 @@ impl<'a> Problem<'a> {
         if self.scan_hot_channels.is_empty(){return Vec::new();}
         let mut owner=vec![usize::MAX;self.ctx.graph.len()];
         for (g,group) in groups.iter().enumerate(){for &n in &group.nodes{owner[n]=g;}}
+        self.scan_collisions_for_owner(&owner)
+    }
+
+    fn scan_collisions_for_owner(&self, owner: &[usize]) -> Vec<(usize, usize)> {
+        if self.scan_hot_channels.is_empty() { return Vec::new(); }
         let mut pairs=BTreeMap::<_,usize>::new();
         for &ch in &self.scan_hot_channels {
             let (Some(&a),Some(&b))=(self.ctx.channel_producers.get(&ch),self.ctx.channel_consumers.get(&ch))else{continue};
-            if !self.ctx.graph[a].get_meta().context.is_some_and(|c| self.scan_contexts.contains(&c)){continue;}
+            if !self.node_context[a].is_some_and(|c| self.scan_contexts.contains(&c)){continue;}
             if owner[a]!=owner[b] {*pairs.entry((owner[a],owner[b])).or_default()+=1;}
         }
         pairs.into_iter().filter(|(_,n)|*n>1).map(|(p,_)|p).collect()
@@ -516,6 +778,8 @@ impl<'a> Problem<'a> {
         for _ in 0..256 {
             let bad=self.scan_collisions(groups);if bad.is_empty(){return Ok(());}
             let capacity=self.score(groups).overflow;
+            let mut owner=vec![usize::MAX;self.ctx.graph.len()];
+            for (g,group) in groups.iter().enumerate(){for &n in &group.nodes{owner[n]=g;}}
             let (a,b)=bad[0];let mut replacement=None;
             'search: for src in [a,b] {
                 if groups[src].nodes.len()<2 || groups[src].nodes.iter().any(|n|reserved.contains(n)){continue;}
@@ -523,19 +787,23 @@ impl<'a> Problem<'a> {
                     if !self.can_extract_node(n){continue;}
                     let left:Vec<_>=groups[src].nodes.iter().copied().filter(|i|*i!=n).collect();
                     let lefts=self.layouts(left);
+                    if lefts.is_empty() { continue; }
                     let candidates:Vec<_>=groups.iter().enumerate().filter(|(g,v)|*g!=src
                         && !v.nodes.iter().any(|i|reserved.contains(i))
                         && self.phase[v.nodes[0]]==self.phase[n]
-                        && self.ctx.graph[v.nodes[0]].get_meta().chiplet_placement==self.ctx.graph[n].get_meta().chiplet_placement)
+                        && self.node_owner[v.nodes[0]]==self.node_owner[n])
                         .map(|(g,_)|g).collect();
                     for dst in candidates {
+                        owner[n] = dst;
+                        let new_bad_len = self.scan_collisions_for_owner(&owner).len();
+                        owner[n] = src;
+                        if new_bad_len >= bad.len() { continue; }
                         let mut right=groups[dst].nodes.clone();right.push(n);
                         let rights=self.layouts(right);
                         for l in &lefts { for r in &rights {
                             let mut trial=groups.clone();trial[src]=l.clone();trial[dst]=r.clone();
-                            if self.scan_collisions(&trial).len()>=bad.len(){continue;}
                             if self.score(&trial).overflow>capacity {continue;}
-                            eprintln!("SCAN_PACK_REPAIR move node {} group {} -> {}; duplicate full-rate pairs {} -> {}",n,src,dst,bad.len(),self.scan_collisions(&trial).len());
+                            eprintln!("SCAN_PACK_REPAIR move node {} group {} -> {}; duplicate full-rate pairs {} -> {}",n,src,dst,bad.len(),new_bad_len);
                             replacement=Some(trial);break 'search;
                         }}
                     }
@@ -552,29 +820,26 @@ impl<'a> Problem<'a> {
         let mut node_group = vec![usize::MAX; self.ctx.graph.len()];
         let mut node_stage = vec![0; self.ctx.graph.len()];
         let mut internal_tokens = HashSet::new();
+        let mut token_buf = Vec::new();
         let mut coloc_types = BTreeMap::new();
         let mut overflow = 0;
         for (gid, g) in groups.iter().enumerate() {
-            let ty = node_type_to_tile_type(&self.templates[g.template].types);
-            let meta = self.ctx.graph[g.nodes[0]].get_meta();
+            let ty = if g.template < self.template_tile_type.len() {
+                self.template_tile_type[g.template]
+            } else {
+                node_type_to_tile_type(&self.templates[g.template].types)
+            };
             let phase = self.phase[g.nodes[0]];
             *usage.entry((phase, ty)).or_insert(0usize) += 1;
-            if let Some(owner) = meta.chiplet_placement {
+            if let Some(owner) = self.node_owner[g.nodes[0]] {
                 *owned.entry((phase, owner, ty)).or_insert(0usize) += 1;
             }
-            let mut cached = self.token_channels.borrow_mut();
-            let channels = cached.entry(g.nodes.clone()).or_insert_with(||
-                crate::compiler::passes::config_gen::config::internal_pmu_token_channels(
-                    self.ctx.graph, &g.nodes));
-            internal_tokens.extend(channels.iter().copied());
+            self.port_checker.internal_tokens_into(&g.nodes, &mut token_buf);
+            internal_tokens.extend(token_buf.iter().copied());
             for (stage, &n) in g.nodes.iter().enumerate() {
                 node_group[n] = gid;
                 node_stage[n] = stage;
-                if let Some(pg) = self.ctx.graph[n]
-                    .get_meta()
-                    .placement_group
-                    .filter(|pg| self.shared_placement_groups.contains(pg))
-                {
+                if let Some(pg) = self.node_shared_pg[n] {
                     if coloc_types.insert(pg, ty).is_some_and(|prev| prev != ty) {
                         overflow += 1;
                     }
@@ -591,20 +856,22 @@ impl<'a> Problem<'a> {
                 n.saturating_sub(self.owner_limit(*phase, *o, *t))
             })
             .sum::<usize>();
-        let external_connections = self
-            .ctx
-            .graph
-            .iter()
-            .enumerate()
-            .map(|(src, node)| {
-                node.get_outputs()
+        let external_connections = (0..self.ctx.graph.len())
+            .map(|src| {
+                let gs = node_group[src];
+                let src_is_comm = groups.get(gs).is_some_and(|g| {
+                    if g.template < self.template_is_comm.len() {
+                        self.template_is_comm[g.template]
+                    } else {
+                        port_assignment::is_comm(&self.templates[g.template].types)
+                    }
+                });
+                self.out_edges[src]
                     .iter()
-                    .filter(|ch| {
-                        !internal_tokens.contains(ch)
-                            && self.ctx.channel_consumers.get(ch).is_some_and(|&dst| {
-                                node_group[src] != node_group[dst]
-                                    || (groups.get(node_group[src]).is_none_or(|g| !port_assignment::is_comm(&self.templates[g.template].types)) && node_stage[src] >= node_stage[dst])
-                            })
+                    .filter(|&&(dst, ch)| {
+                        !internal_tokens.contains(&ch)
+                            && (gs != node_group[dst]
+                                || (!src_is_comm && node_stage[src] >= node_stage[dst]))
                     })
                     .count()
             })
@@ -618,6 +885,488 @@ impl<'a> Problem<'a> {
             groups: groups.len(),
             external_connections,
             unused_slots,
+        }
+    }
+}
+
+enum ProposedMove {
+    ReplaceOne { a: usize, new_a: Group },
+    Split { a: usize, new_a: Group, new_b: Group },
+    ReplaceTwo { a: usize, new_a: Group, b: usize, new_b: Group },
+    MergeRemove { a: usize, b: usize, new_b: Group },
+}
+
+struct SearchState {
+    groups: Vec<Group>,
+    group_reserved: Vec<bool>,
+    node_group: Vec<usize>,
+    node_stage: Vec<usize>,
+    usage: Vec<[usize; NUM_TILE_TYPES]>,
+    capacity: [usize; NUM_TILE_TYPES],
+    owned: Vec<Vec<[usize; NUM_TILE_TYPES]>>,
+    owner_limit: Vec<Vec<[usize; NUM_TILE_TYPES]>>,
+    pg_overflow: Vec<usize>,
+    score: Score,
+    // Reusable scratch buffers for zero-alloc delta evaluation.
+    affected_nodes: Vec<usize>,
+    affected_pgs: Vec<usize>,
+    old_tokens: Vec<ChannelID>,
+    new_tokens: Vec<ChannelID>,
+    seen_node_gen: Vec<u32>,
+    gen: u32,
+    tentative_loc: Vec<(usize, usize, bool, TileType)>,
+    pg_members_buf: Vec<(usize, usize, TileType)>,
+    tentative_pg_ov: Vec<(usize, usize)>,
+}
+
+impl SearchState {
+    fn new(p: &Problem, groups: Vec<Group>, reserved: &HashSet<usize>) -> Self {
+        let n_nodes = p.ctx.graph.len();
+        let n_phases = p.num_phases;
+        let n_owners = p.unique_owners.len();
+        let mut capacity = [0usize; NUM_TILE_TYPES];
+        for (&ty, &cap) in &p.capacity {
+            capacity[tile_type_idx(ty)] = cap;
+        }
+        let mut usage = vec![[0usize; NUM_TILE_TYPES]; n_phases];
+        for (&(ph, ty), &res) in &p.reservations {
+            if ph < n_phases {
+                usage[ph][tile_type_idx(ty)] = res;
+            }
+        }
+        let mut owner_limit = vec![vec![[0usize; NUM_TILE_TYPES]; n_owners]; n_phases];
+        for ph in 0..n_phases {
+            for (oid, &owner) in p.unique_owners.iter().enumerate() {
+                for ty in [
+                    TileType::IO,
+                    TileType::PMU,
+                    TileType::MU,
+                    TileType::CU,
+                    TileType::Collective,
+                    TileType::MMU,
+                    TileType::Reserved,
+                ] {
+                    owner_limit[ph][oid][tile_type_idx(ty)] = p.owner_limit(ph, owner, ty);
+                }
+            }
+        }
+        let mut owned = vec![vec![[0usize; NUM_TILE_TYPES]; n_owners]; n_phases];
+        let mut node_group = vec![usize::MAX; n_nodes];
+        let mut node_stage = vec![0usize; n_nodes];
+        let mut group_reserved = Vec::with_capacity(groups.len());
+        let mut pg_last: Vec<Option<TileType>> = vec![None; p.shared_pg_members.len()];
+        let mut pg_overflow = vec![0usize; p.shared_pg_members.len()];
+        let mut internal_tokens = HashSet::new();
+        let mut token_buf = Vec::new();
+        let mut unused_slots = 0usize;
+
+        for (gid, g) in groups.iter().enumerate() {
+            let ti = p.template_tile_idx[g.template];
+            let ty = p.template_tile_type[g.template];
+            let ph = p.phase[g.nodes[0]];
+            usage[ph][ti] += 1;
+            if let Some(oid) = p.node_owner_id[g.nodes[0]] {
+                owned[ph][oid][ti] += 1;
+            }
+            unused_slots += p.template_len[g.template] - g.nodes.len();
+            group_reserved.push(g.nodes.iter().any(|n| reserved.contains(n)));
+            p.port_checker.internal_tokens_into(&g.nodes, &mut token_buf);
+            internal_tokens.extend(token_buf.iter().copied());
+            for (stage, &n) in g.nodes.iter().enumerate() {
+                node_group[n] = gid;
+                node_stage[n] = stage;
+                if let Some(pg) = p.node_shared_pg[n] {
+                    if let Some(prev) = pg_last[pg] {
+                        if prev != ty {
+                            pg_overflow[pg] += 1;
+                        }
+                    }
+                    pg_last[pg] = Some(ty);
+                }
+            }
+        }
+
+        let mut overflow: usize = pg_overflow.iter().sum();
+        for ph in 0..n_phases {
+            for ti in 0..NUM_TILE_TYPES {
+                overflow += usage[ph][ti].saturating_sub(capacity[ti]);
+            }
+            for oid in 0..n_owners {
+                for ti in 0..NUM_TILE_TYPES {
+                    overflow += owned[ph][oid][ti].saturating_sub(owner_limit[ph][oid][ti]);
+                }
+            }
+        }
+        let external_connections: usize = (0..n_nodes)
+            .map(|src| {
+                let gs = node_group[src];
+                let src_is_comm = p.template_is_comm[groups[gs].template];
+                p.out_edges[src]
+                    .iter()
+                    .filter(|&&(dst, ch)| {
+                        !internal_tokens.contains(&ch)
+                            && (gs != node_group[dst]
+                                || (!src_is_comm && node_stage[src] >= node_stage[dst]))
+                    })
+                    .count()
+            })
+            .sum();
+
+        let score = Score {
+            overflow,
+            groups: groups.len(),
+            external_connections,
+            unused_slots,
+        };
+
+        Self {
+            groups,
+            group_reserved,
+            node_group,
+            node_stage,
+            usage,
+            capacity,
+            owned,
+            owner_limit,
+            pg_overflow,
+            score,
+            affected_nodes: Vec::with_capacity(32),
+            affected_pgs: Vec::with_capacity(8),
+            old_tokens: Vec::with_capacity(8),
+            new_tokens: Vec::with_capacity(8),
+            seen_node_gen: vec![0; n_nodes],
+            gen: 0,
+            tentative_loc: vec![(0, 0, false, TileType::PMU); n_nodes],
+            pg_members_buf: Vec::with_capacity(16),
+            tentative_pg_ov: Vec::with_capacity(8),
+        }
+    }
+
+    #[inline]
+    fn dec_group_usage(&mut self, p: &Problem, first_node: usize, template: usize) -> isize {
+        let ph = p.phase[first_node];
+        let ti = p.template_tile_idx[template];
+        let mut delta = 0isize;
+        self.usage[ph][ti] -= 1;
+        if self.usage[ph][ti] >= self.capacity[ti] {
+            delta -= 1;
+        }
+        if let Some(oid) = p.node_owner_id[first_node] {
+            self.owned[ph][oid][ti] -= 1;
+            if self.owned[ph][oid][ti] >= self.owner_limit[ph][oid][ti] {
+                delta -= 1;
+            }
+        }
+        delta
+    }
+
+    #[inline]
+    fn inc_group_usage(&mut self, p: &Problem, first_node: usize, template: usize) -> isize {
+        let ph = p.phase[first_node];
+        let ti = p.template_tile_idx[template];
+        let mut delta = 0isize;
+        if self.usage[ph][ti] >= self.capacity[ti] {
+            delta += 1;
+        }
+        self.usage[ph][ti] += 1;
+        if let Some(oid) = p.node_owner_id[first_node] {
+            if self.owned[ph][oid][ti] >= self.owner_limit[ph][oid][ti] {
+                delta += 1;
+            }
+            self.owned[ph][oid][ti] += 1;
+        }
+        delta
+    }
+
+    fn record_new_group(&mut self, p: &Problem, gid: usize, g: &Group, gen: u32, tmp_tokens: &mut Vec<ChannelID>) {
+        let is_comm = p.template_is_comm[g.template];
+        let ty = p.template_tile_type[g.template];
+        p.port_checker.internal_tokens_into(&g.nodes, tmp_tokens);
+        for &ch in tmp_tokens.iter() {
+            if !self.new_tokens.contains(&ch) {
+                self.new_tokens.push(ch);
+            }
+        }
+        for (stage, &u) in g.nodes.iter().enumerate() {
+            self.seen_node_gen[u] = gen;
+            self.tentative_loc[u] = (gid, stage, is_comm, ty);
+            self.affected_nodes.push(u);
+            if let Some(pg) = p.node_shared_pg[u] {
+                if !self.affected_pgs.contains(&pg) {
+                    self.affected_pgs.push(pg);
+                }
+            }
+        }
+    }
+
+    fn eval_move(&mut self, p: &Problem, mv: &ProposedMove) -> Score {
+        if self.gen == u32::MAX {
+            self.seen_node_gen.fill(0);
+            self.gen = 0;
+        }
+        self.gen += 1;
+        let gen = self.gen;
+
+        self.affected_nodes.clear();
+        self.affected_pgs.clear();
+        self.old_tokens.clear();
+        self.new_tokens.clear();
+        self.tentative_pg_ov.clear();
+
+        let mut overflow_delta = 0isize;
+        let mut unused_delta = 0isize;
+        let groups_delta: isize;
+        let mut tmp_tokens = Vec::new();
+
+        match mv {
+            ProposedMove::ReplaceOne { a, new_a } => {
+                groups_delta = 0;
+                let old_a_first = self.groups[*a].nodes[0];
+                let old_a_tpl = self.groups[*a].template;
+                let old_a_len = self.groups[*a].nodes.len();
+                unused_delta -= (p.template_len[old_a_tpl] - old_a_len) as isize;
+                unused_delta += (p.template_len[new_a.template] - new_a.nodes.len()) as isize;
+                p.port_checker.internal_tokens_into(&self.groups[*a].nodes, &mut self.old_tokens);
+                overflow_delta += self.dec_group_usage(p, old_a_first, old_a_tpl);
+                overflow_delta += self.inc_group_usage(p, new_a.nodes[0], new_a.template);
+                self.record_new_group(p, *a, new_a, gen, &mut tmp_tokens);
+            }
+            ProposedMove::Split { a, new_a, new_b } => {
+                groups_delta = 1;
+                let old_a_first = self.groups[*a].nodes[0];
+                let old_a_tpl = self.groups[*a].template;
+                let old_a_len = self.groups[*a].nodes.len();
+                unused_delta -= (p.template_len[old_a_tpl] - old_a_len) as isize;
+                unused_delta += (p.template_len[new_a.template] - new_a.nodes.len()) as isize;
+                unused_delta += (p.template_len[new_b.template] - new_b.nodes.len()) as isize;
+                p.port_checker.internal_tokens_into(&self.groups[*a].nodes, &mut self.old_tokens);
+                overflow_delta += self.dec_group_usage(p, old_a_first, old_a_tpl);
+                overflow_delta += self.inc_group_usage(p, new_a.nodes[0], new_a.template);
+                overflow_delta += self.inc_group_usage(p, new_b.nodes[0], new_b.template);
+                let new_b_gid = self.groups.len();
+                self.record_new_group(p, *a, new_a, gen, &mut tmp_tokens);
+                self.record_new_group(p, new_b_gid, new_b, gen, &mut tmp_tokens);
+            }
+            ProposedMove::ReplaceTwo { a, new_a, b, new_b } => {
+                groups_delta = 0;
+                let old_a_first = self.groups[*a].nodes[0];
+                let old_a_tpl = self.groups[*a].template;
+                let old_b_first = self.groups[*b].nodes[0];
+                let old_b_tpl = self.groups[*b].template;
+                unused_delta -= (p.template_len[old_a_tpl] - self.groups[*a].nodes.len()) as isize;
+                unused_delta -= (p.template_len[old_b_tpl] - self.groups[*b].nodes.len()) as isize;
+                unused_delta += (p.template_len[new_a.template] - new_a.nodes.len()) as isize;
+                unused_delta += (p.template_len[new_b.template] - new_b.nodes.len()) as isize;
+                p.port_checker.internal_tokens_into(&self.groups[*a].nodes, &mut self.old_tokens);
+                p.port_checker.internal_tokens_into(&self.groups[*b].nodes, &mut tmp_tokens);
+                for &ch in &tmp_tokens {
+                    if !self.old_tokens.contains(&ch) {
+                        self.old_tokens.push(ch);
+                    }
+                }
+                overflow_delta += self.dec_group_usage(p, old_a_first, old_a_tpl);
+                overflow_delta += self.dec_group_usage(p, old_b_first, old_b_tpl);
+                overflow_delta += self.inc_group_usage(p, new_a.nodes[0], new_a.template);
+                overflow_delta += self.inc_group_usage(p, new_b.nodes[0], new_b.template);
+                self.record_new_group(p, *a, new_a, gen, &mut tmp_tokens);
+                self.record_new_group(p, *b, new_b, gen, &mut tmp_tokens);
+            }
+            ProposedMove::MergeRemove { a, b, new_b } => {
+                groups_delta = -1;
+                let old_a_first = self.groups[*a].nodes[0];
+                let old_a_tpl = self.groups[*a].template;
+                let old_b_first = self.groups[*b].nodes[0];
+                let old_b_tpl = self.groups[*b].template;
+                unused_delta -= (p.template_len[old_a_tpl] - self.groups[*a].nodes.len()) as isize;
+                unused_delta -= (p.template_len[old_b_tpl] - self.groups[*b].nodes.len()) as isize;
+                unused_delta += (p.template_len[new_b.template] - new_b.nodes.len()) as isize;
+                p.port_checker.internal_tokens_into(&self.groups[*a].nodes, &mut self.old_tokens);
+                p.port_checker.internal_tokens_into(&self.groups[*b].nodes, &mut tmp_tokens);
+                for &ch in &tmp_tokens {
+                    if !self.old_tokens.contains(&ch) {
+                        self.old_tokens.push(ch);
+                    }
+                }
+                overflow_delta += self.dec_group_usage(p, old_a_first, old_a_tpl);
+                overflow_delta += self.dec_group_usage(p, old_b_first, old_b_tpl);
+                overflow_delta += self.inc_group_usage(p, new_b.nodes[0], new_b.template);
+                self.record_new_group(p, *b, new_b, gen, &mut tmp_tokens);
+            }
+        }
+
+        // Exact co-location transition overflow for touched shared placement groups.
+        for &pg in &self.affected_pgs {
+            self.pg_members_buf.clear();
+            for &u in &p.shared_pg_members[pg] {
+                let (gid, stage, ty) = if self.seen_node_gen[u] == gen {
+                    let (g, st, _, t) = self.tentative_loc[u];
+                    (g, st, t)
+                } else {
+                    let g = self.node_group[u];
+                    (g, self.node_stage[u], p.template_tile_type[self.groups[g].template])
+                };
+                self.pg_members_buf.push((gid, stage, ty));
+            }
+            self.pg_members_buf.sort_unstable_by_key(|&(gid, stage, _)| (gid, stage));
+            let mut new_pg_ov = 0usize;
+            let mut prev_ty: Option<TileType> = None;
+            for &(_, _, ty) in &self.pg_members_buf {
+                if let Some(prev) = prev_ty {
+                    if prev != ty {
+                        new_pg_ov += 1;
+                    }
+                }
+                prev_ty = Some(ty);
+            }
+            overflow_delta += new_pg_ov as isize - self.pg_overflow[pg] as isize;
+            self.tentative_pg_ov.push((pg, new_pg_ov));
+        }
+
+        // Exact external_connections delta over all unique edges incident to affected_nodes.
+        let mut old_ext = 0usize;
+        let mut new_ext = 0usize;
+        for &u in &self.affected_nodes {
+            let old_gs = self.node_group[u];
+            let old_st_u = self.node_stage[u];
+            let old_comm_u = p.template_is_comm[self.groups[old_gs].template];
+            let (new_gs, new_st_u, new_comm_u, _) = self.tentative_loc[u];
+
+            for &(dst, ch) in &p.out_edges[u] {
+                // Old contribution
+                if !self.old_tokens.contains(&ch) {
+                    let old_gd = self.node_group[dst];
+                    if old_gs != old_gd || (!old_comm_u && old_st_u >= self.node_stage[dst]) {
+                        old_ext += 1;
+                    }
+                }
+                // New contribution
+                if !self.new_tokens.contains(&ch) {
+                    let (new_gd, new_st_d) = if self.seen_node_gen[dst] == gen {
+                        let (g, st, _, _) = self.tentative_loc[dst];
+                        (g, st)
+                    } else {
+                        (self.node_group[dst], self.node_stage[dst])
+                    };
+                    if new_gs != new_gd || (!new_comm_u && new_st_u >= new_st_d) {
+                        new_ext += 1;
+                    }
+                }
+            }
+
+            for &(src, ch) in &p.in_edges[u] {
+                if self.seen_node_gen[src] == gen {
+                    continue; // Already counted when processing out_edges[src].
+                }
+                // src is outside affected_nodes, so src and u are in different groups both before and after,
+                // and ch cannot be an internal PMU token channel.
+                // Still check exact predicate in case of any degenerate edge.
+                let gs = self.node_group[src];
+                if !self.old_tokens.contains(&ch) {
+                    if gs != old_gs || (!p.template_is_comm[self.groups[gs].template] && self.node_stage[src] >= old_st_u) {
+                        old_ext += 1;
+                    }
+                }
+                if !self.new_tokens.contains(&ch) {
+                    if gs != new_gs || (!p.template_is_comm[self.groups[gs].template] && self.node_stage[src] >= new_st_u) {
+                        new_ext += 1;
+                    }
+                }
+            }
+        }
+
+        Score {
+            overflow: (self.score.overflow as isize + overflow_delta) as usize,
+            groups: (self.score.groups as isize + groups_delta) as usize,
+            external_connections: self.score.external_connections + new_ext - old_ext,
+            unused_slots: (self.score.unused_slots as isize + unused_delta) as usize,
+        }
+    }
+
+    fn abort_move(&mut self, p: &Problem, mv: &ProposedMove) {
+        match mv {
+            ProposedMove::ReplaceOne { a, new_a } => {
+                let (a_first, a_tpl) = (self.groups[*a].nodes[0], self.groups[*a].template);
+                self.dec_group_usage(p, new_a.nodes[0], new_a.template);
+                self.inc_group_usage(p, a_first, a_tpl);
+            }
+            ProposedMove::Split { a, new_a, new_b } => {
+                let (a_first, a_tpl) = (self.groups[*a].nodes[0], self.groups[*a].template);
+                self.dec_group_usage(p, new_b.nodes[0], new_b.template);
+                self.dec_group_usage(p, new_a.nodes[0], new_a.template);
+                self.inc_group_usage(p, a_first, a_tpl);
+            }
+            ProposedMove::ReplaceTwo { a, new_a, b, new_b } => {
+                let (a_first, a_tpl) = (self.groups[*a].nodes[0], self.groups[*a].template);
+                let (b_first, b_tpl) = (self.groups[*b].nodes[0], self.groups[*b].template);
+                self.dec_group_usage(p, new_b.nodes[0], new_b.template);
+                self.dec_group_usage(p, new_a.nodes[0], new_a.template);
+                self.inc_group_usage(p, b_first, b_tpl);
+                self.inc_group_usage(p, a_first, a_tpl);
+            }
+            ProposedMove::MergeRemove { a, b, new_b } => {
+                let (a_first, a_tpl) = (self.groups[*a].nodes[0], self.groups[*a].template);
+                let (b_first, b_tpl) = (self.groups[*b].nodes[0], self.groups[*b].template);
+                self.dec_group_usage(p, new_b.nodes[0], new_b.template);
+                self.inc_group_usage(p, b_first, b_tpl);
+                self.inc_group_usage(p, a_first, a_tpl);
+            }
+        }
+    }
+
+    fn commit_move(&mut self, mv: ProposedMove, new_score: Score) {
+        self.score = new_score;
+        for &(pg, ov) in &self.tentative_pg_ov {
+            self.pg_overflow[pg] = ov;
+        }
+        match mv {
+            ProposedMove::ReplaceOne { a, new_a } => {
+                for (st, &u) in new_a.nodes.iter().enumerate() {
+                    self.node_group[u] = a;
+                    self.node_stage[u] = st;
+                }
+                self.groups[a] = new_a;
+            }
+            ProposedMove::Split { a, new_a, new_b } => {
+                let b = self.groups.len();
+                for (st, &u) in new_a.nodes.iter().enumerate() {
+                    self.node_group[u] = a;
+                    self.node_stage[u] = st;
+                }
+                for (st, &u) in new_b.nodes.iter().enumerate() {
+                    self.node_group[u] = b;
+                    self.node_stage[u] = st;
+                }
+                self.groups[a] = new_a;
+                self.groups.push(new_b);
+                self.group_reserved.push(false);
+            }
+            ProposedMove::ReplaceTwo { a, new_a, b, new_b } => {
+                for (st, &u) in new_a.nodes.iter().enumerate() {
+                    self.node_group[u] = a;
+                    self.node_stage[u] = st;
+                }
+                for (st, &u) in new_b.nodes.iter().enumerate() {
+                    self.node_group[u] = b;
+                    self.node_stage[u] = st;
+                }
+                self.groups[a] = new_a;
+                self.groups[b] = new_b;
+            }
+            ProposedMove::MergeRemove { a, b, new_b } => {
+                self.groups[b] = new_b;
+                self.groups.remove(a);
+                self.group_reserved.remove(a);
+                let new_b_idx = if b > a { b - 1 } else { b };
+                for (st, &u) in self.groups[new_b_idx].nodes.iter().enumerate() {
+                    self.node_group[u] = new_b_idx;
+                    self.node_stage[u] = st;
+                }
+                for gid in a..self.groups.len() {
+                    for &u in &self.groups[gid].nodes {
+                        self.node_group[u] = gid;
+                    }
+                }
+            }
         }
     }
 }
@@ -879,19 +1628,30 @@ pub fn pack(
             // Absorb adjacent metadata only after the whole recurrence fits.
             // The normal convexity, ownership, phase and lane oracle remains authoritative.
             loop {
-                let next=(0..nodes.len()).filter(|n|!group.nodes.contains(n)&&!comm_used.contains(n))
-                    .filter(|&n|node_to_nodetype(&nodes[n])==NodeType::ElementWise ||
-                        nodes[n].as_any().is::<crate::compiler::graph::nodes::TakeLast>() ||
-                        nodes[n].as_any().is::<crate::compiler::graph::nodes::RepeatStatic>() ||
-                        nodes[n].as_any().is::<crate::compiler::graph::nodes::Flatten>() ||
-                        nodes[n].as_any().is::<crate::compiler::graph::nodes::Broadcast>())
-                    .find_map(|n| {
-                        let adjacent=nodes[n].get_inputs().iter().chain(nodes[n].get_outputs().iter()).any(|ch|
-                            group.nodes.iter().any(|&i|nodes[i].get_inputs().contains(ch)||nodes[i].get_outputs().contains(ch)));
-                        if !adjacent {return None;}
-                        let mut ids=group.nodes.clone();ids.push(n);
-                        p.layouts(ids).into_iter().find(|g|p.templates[g.template].name=="PMU_SCAN")
-                    });
+                let mut next = None;
+                for n in 0..nodes.len() {
+                    if group.nodes.contains(&n) || comm_used.contains(&n) {
+                        continue;
+                    }
+                    if !(p.ctx.node_types[n] == NodeType::ElementWise
+                        || nodes[n].as_any().is::<crate::compiler::graph::nodes::TakeLast>()
+                        || nodes[n].as_any().is::<crate::compiler::graph::nodes::RepeatStatic>()
+                        || nodes[n].as_any().is::<crate::compiler::graph::nodes::Flatten>()
+                        || nodes[n].as_any().is::<crate::compiler::graph::nodes::Broadcast>())
+                    {
+                        continue;
+                    }
+                    let adjacent = group.nodes.iter().any(|i| p.neighbors[n].binary_search(i).is_ok());
+                    if !adjacent {
+                        continue;
+                    }
+                    let mut ids = group.nodes.clone();
+                    ids.push(n);
+                    if let Some(g) = p.layouts(ids).into_iter().find(|g| p.templates[g.template].name == "PMU_SCAN") {
+                        next = Some(g);
+                        break;
+                    }
+                }
                 match next {Some(g)=>group=g,None=>break}
             }
             comm_used.extend(group.nodes.iter().copied()); groups.push(group);
@@ -927,12 +1687,12 @@ pub fn pack(
     for n in 0..if replay.is_some() { 0 } else { nodes.len() } {
         if assigned.contains(&n) { continue; }
         let candidates = p.layouts(vec![n]);
-        let Some(g) = candidates.into_iter().min_by_key(|g| seed_usage.key(&p,g)) else {
+        let Some(g) = candidates.into_iter().min_by_key(|g| seed_usage.key(&p, g)) else {
             return Err(format!(
                 "operator {n} cannot fit any hardware template's slots and ports"
             ));
         };
-        seed_usage.append(&p,&g);
+        seed_usage.append(&p, &g);
         groups.push(g);
     }
     if let Some(path)=&replay {
@@ -952,13 +1712,14 @@ pub fn pack(
     if replay.is_some() && refine_replay {
         eprintln!("Refining validated packing incumbent for {iterations} proposals");
     }
-    let mut current = p.score(&groups);
-    let mut best_score = current;
-    let mut best = groups.clone();
+    p.sync_templates();
+    let mut state = SearchState::new(&p, groups, &reserved);
+    let mut best_score = state.score;
+    let mut best = state.groups.clone();
     // One fewer overflow dominates all possible group/edge savings. One fewer
     // group dominates every possible external-edge saving. This scalar energy
     // agrees with the lexicographic incumbent ordering without magic weights.
-    let max_slots = p.templates.iter().map(|t| t.types.len()).max().unwrap_or(0);
+    let max_slots = p.max_template_len;
     let group_weight = (p.edges.len() + 1) as f64;
     let capacity_weight = (nodes.len() + 1) as f64 * group_weight;
     let energy = |s: Score| {
@@ -967,94 +1728,120 @@ pub fn pack(
             + s.external_connections as f64
             + s.unused_slots as f64 / ((nodes.len() * max_slots + 1) as f64)
     };
+    let epoch_len = (config.iterations / 4).max(1);
+    let mut left_buf: Vec<usize> = Vec::with_capacity(max_slots + 1);
+    let mut right_buf: Vec<usize> = Vec::with_capacity(max_slots + 1);
     for iteration in 0..iterations {
-        if groups.is_empty() {
+        if state.groups.is_empty() {
             break;
         }
         // Reheat from the best incumbent at fixed proposal counts, allowing
         // splits and exchanges to escape irreversible greedy merge choices.
-        let epoch_len = (config.iterations / 4).max(1);
-        if iteration % epoch_len == 0 {
-            groups = best.clone();
-            current = best_score;
+        if iteration > 0 && iteration % epoch_len == 0 {
+            state = SearchState::new(&p, best.clone(), &reserved);
         }
-        let fraction = (iteration % epoch_len) as f64 / epoch_len as f64;
-        let hot = if best_score.overflow > 0 {
-            capacity_weight * 0.5
-        } else {
-            group_weight * 2.0
-        };
-        let temperature = hot * (0.005f64).powf(fraction);
-        let mut trial = groups.clone();
-        let a = rng.gen_range(0..trial.len());
+        let a = rng.gen_range(0..state.groups.len());
         // Complete GEMM cores are atomic hardware units. Search still packs
         // every surrounding operator and can optimize incomplete GEMMs.
-        if trial[a].nodes.iter().any(|n| reserved.contains(n)) { continue; }
+        if state.group_reserved[a] {
+            continue;
+        }
         let kind = rng.gen_range(0..100);
-        if kind < 15 {
-            let alternatives = p.layouts(trial[a].nodes.clone());
-            trial[a] = alternatives[rng.gen_range(0..alternatives.len())].clone();
-        } else if kind < 30 && trial[a].nodes.len() > 1 {
-            let index = rng.gen_range(0..trial[a].nodes.len());
-            let n = trial[a].nodes[index];
-            if !p.can_extract_node(n) {continue;}
-            trial[a].nodes.remove(index);
-            let left = p.layouts(trial[a].nodes.clone());
-            let right = p.layouts(vec![n]);
-            if left.is_empty() || right.is_empty() {
+        let proposed = if kind < 15 {
+            let alternatives = p.layouts_ref(&state.groups[a].nodes);
+            let chosen = alternatives[rng.gen_range(0..alternatives.len())].clone();
+            ProposedMove::ReplaceOne { a, new_a: chosen }
+        } else if kind < 30 && state.groups[a].nodes.len() > 1 {
+            let index = rng.gen_range(0..state.groups[a].nodes.len());
+            let n = state.groups[a].nodes[index];
+            if !p.can_extract_node(n) {
                 continue;
             }
-            trial[a] = left[rng.gen_range(0..left.len())].clone();
-            trial.push(right[rng.gen_range(0..right.len())].clone());
+            left_buf.clear();
+            left_buf.extend_from_slice(&state.groups[a].nodes);
+            left_buf.remove(index);
+            let left_len = p.layouts_ref(&left_buf).len();
+            if left_len == 0 {
+                continue;
+            }
+            let right_len = p.layouts_ref(&[n]).len();
+            if right_len == 0 {
+                continue;
+            }
+            let l_idx = rng.gen_range(0..left_len);
+            let r_idx = rng.gen_range(0..right_len);
+            let new_a = p.layouts_ref(&left_buf)[l_idx].clone();
+            let new_b = p.layouts_ref(&[n])[r_idx].clone();
+            ProposedMove::Split { a, new_a, new_b }
         } else {
-            let n = trial[a].nodes[rng.gen_range(0..trial[a].nodes.len())];
+            let n = state.groups[a].nodes[rng.gen_range(0..state.groups[a].nodes.len())];
             let b = if !p.neighbors[n].is_empty() && rng.gen_bool(0.8) {
                 let other = p.neighbors[n][rng.gen_range(0..p.neighbors[n].len())];
-                trial.iter().position(|g| g.nodes.contains(&other)).unwrap()
+                state.node_group[other]
             } else {
-                rng.gen_range(0..trial.len())
+                rng.gen_range(0..state.groups.len())
             };
-            if a == b || trial[b].nodes.iter().any(|n| reserved.contains(n)) {
+            if a == b || state.group_reserved[b] {
                 continue;
             }
-            let mut left = trial[a].nodes.clone();
-            let mut right = trial[b].nodes.clone();
+            left_buf.clear();
+            left_buf.extend_from_slice(&state.groups[a].nodes);
+            right_buf.clear();
+            right_buf.extend_from_slice(&state.groups[b].nodes);
             if kind < 65 {
-                right.append(&mut left);
+                right_buf.append(&mut left_buf);
             } else {
-                if !p.can_extract_node(n) {continue;}
-                left.retain(|&id| id != n);
-                if kind >= 85 {
-                    let i = rng.gen_range(0..right.len());
-                    if !p.can_extract_node(right[i]) {continue;}
-                    left.push(right.remove(i));
+                if !p.can_extract_node(n) {
+                    continue;
                 }
-                right.push(n);
+                left_buf.retain(|&id| id != n);
+                if kind >= 85 {
+                    let i = rng.gen_range(0..right_buf.len());
+                    if !p.can_extract_node(right_buf[i]) {
+                        continue;
+                    }
+                    left_buf.push(right_buf.remove(i));
+                }
+                right_buf.push(n);
             }
-            let right_options = p.layouts(right);
+            let right_options = p.layouts_ref(&right_buf);
             if right_options.is_empty() {
                 continue;
             }
-            trial[b] = right_options[rng.gen_range(0..right_options.len())].clone();
-            if left.is_empty() {
-                trial.remove(a);
+            let new_b = right_options[rng.gen_range(0..right_options.len())].clone();
+            if left_buf.is_empty() {
+                ProposedMove::MergeRemove { a, b, new_b }
             } else {
-                let options = p.layouts(left);
-                if options.is_empty() {
+                let left_options = p.layouts_ref(&left_buf);
+                if left_options.is_empty() {
                     continue;
                 }
-                trial[a] = options[rng.gen_range(0..options.len())].clone();
+                let new_a = left_options[rng.gen_range(0..left_options.len())].clone();
+                ProposedMove::ReplaceTwo { a, new_a, b, new_b }
             }
-        }
-        let score = p.score(&trial);
-        let delta = energy(score) - energy(current);
-        if delta <= 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
-            groups = trial;
-            current = score;
+        };
+        let score = state.eval_move(&p, &proposed);
+        let delta = energy(score) - energy(state.score);
+        let accept = if delta <= 0.0 {
+            true
+        } else {
+            let fraction = (iteration % epoch_len) as f64 / epoch_len as f64;
+            let hot = if best_score.overflow > 0 {
+                capacity_weight * 0.5
+            } else {
+                group_weight * 2.0
+            };
+            let temperature = hot * (0.005f64).powf(fraction);
+            rng.gen::<f64>() < (-delta / temperature).exp()
+        };
+        if accept {
+            state.commit_move(proposed, score);
             if score < best_score {
                 best_score = score;
-                best = groups.clone();
+                best = state.groups.clone();
             }
+        } else {
+            state.abort_move(&p, &proposed);
         }
     }
     if let Ok(path)=std::env::var("HWSIM_PACK_SNAPSHOT_OUT") {
