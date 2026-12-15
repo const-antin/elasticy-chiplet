@@ -6,11 +6,21 @@ All placed & routed simulations in this folder target the single-chiplet `monoli
 - **Design**: `monolithic-n4-2x2` (`mode: non-chiplet`, 1 chiplet, composite `GRID_N=4`)
 - **Physical Grid**: **10 × 9** array (90 grid sites), partitioned into 2×2 DAM simulation contexts (`col_widths: [5, 4]`, `row_heights: [5, 5]`, unthrottled on-chip seams, 484 directed channels)
 - **Unit Composition**:
-  - **16 MMUs** (Matrix Multiply Units, 16×16 hardware tile granularity)
-  - **16 CUs** (Compute / Vector Units)
-  - **36 PMUs** (Pattern Memory Units, 1,024 local tile frames per PMU; `TOTAL_VP_SPACE = 1,152`)
-  - **12 IO** units (along top, left, and bottom edges)
+  - **16 MMUs** (`Reconfigurable_MATMUL_2BUF_1BUF`)
+  - **16 CUs** (`Reconfigurable_COMPUTE_DIRECT`)
+  - **36 PMUs** (`Reconfigurable_PMU_3META_COMPUTE`)
+  - **12 IO** units (`Reconfigurable_IO_3META_PMU` / `Reconfigurable_IO_3META`, along top, left, and bottom edges)
   - **10 Rsv** (reserved corner/edge sites)
+
+## Internal Group Definitions (`hardware/src/SCU/Groups/`)
+Every tile/group exposes `NUM_PORTS = 4` interconnect ports (`recvs` / `sends`) with zero-copy internal FIFO-vector handoff between stages:
+
+| Group Type | RTL Module | Count (`n4`) | Internal Pipeline Stages | Notes |
+|---|---|---:|---|---|
+| **MMU Group** | `Reconfigurable_MATMUL_2BUF_1BUF` | 16 | **PMU → PMU → MatmulUnit → Compute → PMU** (5 stages) | Two embedded input buffer PMUs, 16×16 hardware tile `MatmulUnit`, trailing scalar/elementwise `Compute`, and output/accum buffer `PMU` (local on-chip storage only; no off-chip spill). |
+| **CU Group** | `Reconfigurable_COMPUTE_DIRECT` | 16 | **Compute → Compute → Meta** (3 stages) | Two chained scalar/vector ALU `Compute` stages (elementwise ops, reductions, exp, div, mul, etc.) plus one trailing `Meta` unit for stream control. |
+| **PMU Group** | `Reconfigurable_PMU_3META_COMPUTE` | 36 | **PMU → Meta → Meta → Meta → Compute** (5 stages) | Full Pattern Memory Unit (1,024 local tile frames; `TOTAL_VP_SPACE = 1,152`) with 2D-mesh BFS spill/neighbor links, PMU NoC overlay, and off-chip credit interface, followed by 3 `Meta` stream-control stages and 1 `Compute` stage. |
+| **IO Group** | `Reconfigurable_IO_3META_PMU` / `Reconfigurable_IO_3META` | 12 | **IOUnit → Meta → Meta → Meta (+ PMU)** (4–5 stages) | Off-chip DMA read/write `IOUnit` gated by the chip-wide off-chip credit arbiter, followed by 3 `Meta` stream-control stages (plus local `PMU` in the `IO_3META_PMU` variant). |
 
 ## Off-Chip Memory Bandwidth (1 GHz Reference)
 - **Arbitration**: single chip-wide off-chip credit pool (`refill_period = 1` cycle)
