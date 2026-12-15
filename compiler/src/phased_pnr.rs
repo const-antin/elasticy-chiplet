@@ -2318,7 +2318,24 @@ fn plan_mmu_boundary_spills(
         .and_then(|c| c.get(&TileType::PMU).copied())
         .unwrap_or(0);
 
-    let mut extra_global: HashMap<usize, usize> = HashMap::new();
+    let n_bundles = native_demand.len();
+    // Precompute live MMU reservations per bundle once (O(|live_mmu| * B) instead of per crossing).
+    let mut live_global_mmu = vec![0usize; n_bundles];
+    let mut live_owner_mmu: HashMap<(usize, ChipletPlacement), usize> = HashMap::new();
+    for e in live {
+        if e.tile_type != TileType::MMU {
+            continue;
+        }
+        let hi = e.until_bundle.min(n_bundles.saturating_sub(1));
+        for b in end..=hi {
+            live_global_mmu[b] += 1;
+            if let Some(o) = e.owner {
+                *live_owner_mmu.entry((b, o)).or_insert(0) += 1;
+            }
+        }
+    }
+
+    let mut extra_global: Vec<usize> = vec![0; n_bundles];
     let mut extra_owner: HashMap<(usize, ChipletPlacement), usize> = HashMap::new();
     let mut spilled = Vec::new();
 
@@ -2369,25 +2386,15 @@ fn plan_mmu_boundary_spills(
             // Verify every future bundle b in end..=cons_bundle stays within MMU cap.
             let mut future_ok = true;
             for b in end..=cons_bundle {
-                let live_g = live
-                    .iter()
-                    .filter(|e| e.tile_type == TileType::MMU && e.until_bundle >= b)
-                    .count();
+                let live_g = live_global_mmu[b];
                 let nat_g = native_demand[b].get(&TileType::MMU).copied().unwrap_or(0);
-                let ext_g = extra_global.get(&b).copied().unwrap_or(0);
+                let ext_g = extra_global[b];
                 if live_g + nat_g + ext_g + 1 > global_mmu_cap {
                     future_ok = false;
                     break;
                 }
                 if let (Some(o), Some(_)) = (owner, per_chiplet_capacity) {
-                    let live_o = live
-                        .iter()
-                        .filter(|e| {
-                            e.tile_type == TileType::MMU
-                                && e.owner == Some(o)
-                                && e.until_bundle >= b
-                        })
-                        .count();
+                    let live_o = live_owner_mmu.get(&(b, o)).copied().unwrap_or(0);
                     let nat_o = native_owner_demand
                         .get(b)
                         .and_then(|m| m.get(&(o, TileType::MMU)))
@@ -2416,7 +2423,7 @@ fn plan_mmu_boundary_spills(
                 *cost.per_owner.entry((o, TileType::MMU)).or_insert(0) += 1;
             }
             for b in end..=cons_bundle {
-                *extra_global.entry(b).or_insert(0) += 1;
+                extra_global[b] += 1;
                 if let Some(o) = owner {
                     *extra_owner.entry((b, o)).or_insert(0) += 1;
                 }
