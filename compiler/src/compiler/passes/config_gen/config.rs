@@ -66,7 +66,7 @@ pub enum MetaCfg {
     ExpandRefMeta { input_idx: i32, ref_idx: i32, output_idx: i32, expand_rank: u32 },
     FlatMapMeta { input_idx: Vec<Option<u32>>, output_idx: Vec<Option<u32>>, rank: u32 },
     FilterMeta  { input_idx: Vec<Option<u32>>, output_idx: i32, scan_predicate: Option<(bool, usize)> },
-    /// `nodes::TakeLast`: keeps the last logical tile's sub-tiles, selected
+    /// `nodes::TakeLast`: keeps the last logical tile's physical tiles, selected
     /// by `t_st >= rank` (see `TakeLast.bsv`) -- no ctr/tc parameters
     /// needed. `rank` is a logical level, so downtiling does not shift it.
     TakeLastMeta { input_idx: i32, output_idx: i32, rank: u32 },
@@ -165,6 +165,75 @@ pub fn internal_pmu_token_channels(
     internal
 }
 
+pub(crate) struct PmuEnvConfig {
+    pub passthrough_phase_tiles: Option<HashMap<usize, u32>>,
+    pub accum_rank_cap: Option<u32>,
+    pub repeat_rank: Option<u32>,
+}
+
+impl PmuEnvConfig {
+    pub(crate) fn from_env() -> Self {
+        let passthrough_phase_tiles = std::env::var("HWSIM_PASSTHROUGH_PHASE_TILES")
+            .ok()
+            .map(|value| {
+                serde_json::from_str(&value)
+                    .expect("HWSIM_PASSTHROUGH_PHASE_TILES must map phase indices to tile limits")
+            });
+        let accum_rank_cap = std::env::var("HWSIM_ACCUM_RANK_CAP")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok());
+        let repeat_rank = std::env::var("HWSIM_REPEAT_RANK")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok());
+        Self {
+            passthrough_phase_tiles,
+            accum_rank_cap,
+            repeat_rank,
+        }
+    }
+}
+
+/// Fast O(|node_ids|) version of [`internal_pmu_token_channels`] using a
+/// precomputed single-consumer map (`ChannelID -> consumer_node_idx`).
+pub(crate) fn internal_pmu_token_channels_with_consumers(
+    nodes: &[Box<dyn Node>],
+    node_ids: &[usize],
+    ch_consumer: &HashMap<ChannelID, usize>,
+) -> HashSet<ChannelID> {
+    let mut internal = HashSet::new();
+    for &idx in node_ids {
+        let Some(b) = nodes[idx].as_any().downcast_ref::<nodes::Bufferize>() else { continue; };
+        if b.passthrough {
+            let closed = b.token_outputs.len() == 1 && b.token_requests == b.token_outputs;
+            let unobserved = closed && ch_consumer.get(&b.token_outputs[0]).map_or(true, |&c| c == idx);
+            assert!(unobserved,
+                "passthrough PMU cannot expose a reference stream; expected an unobserved direct token self-loop");
+            internal.insert(b.token_outputs[0]);
+            continue;
+        }
+        if b.token_outputs.len() != 1 || b.token_requests.len() != 1 {
+            continue;
+        }
+        let folded_repeat = token_loop_repeat_static_count(nodes, node_ids, b);
+        let direct_internal = closed_direct_pmu_token_loop_with_consumers(idx, b, ch_consumer);
+        if direct_internal || folded_repeat > 0 {
+            internal.insert(b.token_outputs[0]);
+            internal.insert(b.token_requests[0]);
+        }
+    }
+    internal
+}
+
+fn closed_direct_pmu_token_loop_with_consumers(
+    b_idx: usize,
+    b: &nodes::Bufferize,
+    ch_consumer: &HashMap<ChannelID, usize>,
+) -> bool {
+    b.token_outputs.len() == 1
+        && b.token_requests == b.token_outputs
+        && ch_consumer.get(&b.token_outputs[0]).map_or(true, |&c| c == b_idx)
+}
+
 /// A direct reference return may be hidden only if no other node observes it.
 /// Keep the logical graph unchanged; this predicate governs physical emission.
 fn closed_direct_pmu_token_loop(nodes: &[Box<dyn Node>], b: &nodes::Bufferize) -> bool {
@@ -221,6 +290,24 @@ pub fn collect_meta_cfg_for_group(
     ch_k: &HashMap<ChannelID,u32>,      // node OUTPUT lanes (producer output ports)
     in_lane: &HashMap<ChannelID,u32>,   // node INPUT lanes (consumer arrival ports)
 ) -> HashMap<usize, MetaCfg> {
+    collect_meta_cfg_for_group_inner(nodes, node_ids, ch_k, in_lane, None)
+}
+
+pub(crate) fn collect_meta_cfg_for_group_with_internal(
+    nodes: &Vec<Box<dyn Node>>, node_ids: &[usize],
+    ch_k: &HashMap<ChannelID,u32>,
+    in_lane: &HashMap<ChannelID,u32>,
+    internal_tokens: &HashSet<ChannelID>,
+) -> HashMap<usize, MetaCfg> {
+    collect_meta_cfg_for_group_inner(nodes, node_ids, ch_k, in_lane, Some(internal_tokens))
+}
+
+fn collect_meta_cfg_for_group_inner(
+    nodes: &Vec<Box<dyn Node>>, node_ids: &[usize],
+    ch_k: &HashMap<ChannelID,u32>,      // node OUTPUT lanes (producer output ports)
+    in_lane: &HashMap<ChannelID,u32>,   // node INPUT lanes (consumer arrival ports)
+    internal_tokens: Option<&HashSet<ChannelID>>,
+) -> HashMap<usize, MetaCfg> {
     let mut m = HashMap::new();
     for &idx in node_ids {
         let n  = &nodes[idx];
@@ -229,7 +316,11 @@ pub fn collect_meta_cfg_for_group(
         if let Some(rt) = n.as_any().downcast_ref::<nodes::RepeatStatic>() {
             // Folded into a Bufferize's repeat_cfg — emitting it as a meta-unit
             // too would hang the PMU group's done signal (see fn docs).
-            if closes_bufferize_token_loop(nodes, node_ids, rt) {
+            let closes_loop = match internal_tokens {
+                Some(internal) => internal.contains(&rt.input) && internal.contains(&rt.output),
+                None => closes_bufferize_token_loop(nodes, node_ids, rt),
+            };
+            if closes_loop {
                 eprintln!("  RepeatStatic node {}: folded into Bufferize repeat_cfg (PMU token loop) — not emitting redundant meta-unit", id);
                 continue;
             }
@@ -676,7 +767,7 @@ pub enum IOCfg {
     /// `count` is how many times that value is answered: once per `Scan`
     /// loop invocation per `Select` control context (`nodes::Literal::count`,
     /// which `visit_literal` sizes from `compute_scan_invocations` -- the
-    /// outer-invocations x state-sub-tile-fold product). It IS emitted into
+    /// outer-invocations x state-physical-tile-fold product). It IS emitted into
     /// `AR_ConstCfg`: `Select` dequeues one `ctr_max` message per
     /// invocation per context, so a single always-ready register (the old
     /// reading) starves every context after the first.
@@ -841,7 +932,7 @@ pub enum ComputeCfg {
     UnaryMap { opc_tok: String, input_idx: i32, output_idx: i32, constant: f32 },
     BinaryMap { opc_tok: String, input_idx: [i32;2], output_idx: i32, tokens_from_input_1: bool, skip_stop_token_check: bool },
     Accum    { opc_tok: String, rank: u32, init_value: u16, input_idx: i32, output_idx: i32 },
-    AccumBigTile { opc_tok: String, rank: u32, input_idx: i32, partial_input_idx: i32, partial_output_idx: i32, output_idx: i32 },
+    AccumLogicalTile { opc_tok: String, rank: u32, input_idx: i32, partial_input_idx: i32, partial_output_idx: i32, output_idx: i32 },
 }
 
 pub fn opcode_tok(op: &crate::compiler::graph::function::Operation) -> &'static str {
@@ -998,7 +1089,7 @@ pub fn collect_compute_cfg_for_group(
             // `row_rank` is a stop-token rank (hardware compares `st >= row_rank` to count
             // row boundaries), NOT a tile extent -- the downtiler derives it from the
             // physical tile-grid axes it inserts. Deriving it from `tile_size` here would
-            // emit the hardware tile size (16) into a `UInt#(4)` field.
+            // emit the physical tile size (16) into a `UInt#(4)` field.
             let row_rank = rw.row_rank as u32;
             assert_fits_stop_token(row_rank, "RowWiseAppend row_rank", rw.id);
             m.insert(id, ComputeCfg::RowWiseAppend{ tensor_idx: ti, vector_idx: vi, index_idx: xi, output_idx: oo, row_rank });
@@ -1026,8 +1117,8 @@ pub fn collect_compute_cfg_for_group(
             m.insert(id, ComputeCfg::ColWiseAppend{ tensor_idx: ti, vector_idx: vi, index_idx: xi, output_idx: oo, num_cols });
             continue;
         }
-        if n.as_any().is::<nodes::BigAccumRetile>() {
-            panic!("BigAccumRetile requires a PMU-backed compute implementation; cannot emit AccumRetile");
+        if n.as_any().is::<nodes::LogicalTileAccumRetile>() {
+            panic!("LogicalTileAccumRetile requires a PMU-backed compute implementation; cannot emit AccumRetile");
         }
         if let Some(u) = n.as_any().downcast_ref::<nodes::Map>() {
             if map_is_matmul(u) { continue; }
@@ -1072,13 +1163,13 @@ pub fn collect_compute_cfg_for_group(
             m.insert(id, ComputeCfg::Accum{ opc_tok: opc, rank: a.rank as u32, init_value: scalar_to_bf16_bits(&a.init), input_idx: ii, output_idx: oo });
             continue;
         }
-        if let Some(abt) = n.as_any().downcast_ref::<nodes::AccumBigTile>() {
+        if let Some(abt) = n.as_any().downcast_ref::<nodes::AccumLogicalTile>() {
             let main_i = *in_lane.get(&abt.get_inputs()[0]).expect("port missing") as i32;
             let part_i = *in_lane.get(&abt.get_inputs()[1]).expect("port missing") as i32;
             let part_o = ch_k.get(&abt.get_outputs()[0]).copied().unwrap_or(RESERVED_NEIGHBOR_PORT) as i32;
             let sum_o  = ch_k.get(&abt.get_outputs()[1]).copied().unwrap_or(RESERVED_NEIGHBOR_PORT) as i32;
             let opc = opcode_tok(&abt.fold.operations[0].0).to_string();
-            m.insert(id, ComputeCfg::AccumBigTile{
+            m.insert(id, ComputeCfg::AccumLogicalTile{
                 opc_tok: opc, rank: abt.rank as u32,
                 input_idx: main_i, partial_input_idx: part_i,
                 partial_output_idx: part_o, output_idx: sum_o
@@ -1162,8 +1253,48 @@ pub fn collect_pmu_cfg_for_group(
     in_lane: &HashMap<ChannelID,u32>,   // node INPUT lanes
     sid: usize,
 ) -> HashMap<usize, PMUCfg> {
+    collect_pmu_cfg_for_group_inner(nodes, node_ids, ch_k, in_lane, sid, None, None, None)
+}
+
+pub(crate) fn collect_pmu_cfg_for_group_fast(
+    nodes: &Vec<Box<dyn Node>>, node_ids: &[usize],
+    ch_k: &HashMap<ChannelID,u32>,
+    in_lane: &HashMap<ChannelID,u32>,
+    sid: usize,
+    internal_tokens: &HashSet<ChannelID>,
+    ch_consumer: &HashMap<ChannelID, usize>,
+    env_cfg: &PmuEnvConfig,
+) -> HashMap<usize, PMUCfg> {
+    collect_pmu_cfg_for_group_inner(
+        nodes,
+        node_ids,
+        ch_k,
+        in_lane,
+        sid,
+        Some(internal_tokens),
+        Some(ch_consumer),
+        Some(env_cfg),
+    )
+}
+
+fn collect_pmu_cfg_for_group_inner(
+    nodes: &Vec<Box<dyn Node>>, node_ids: &[usize],
+    ch_k: &HashMap<ChannelID,u32>,      // node OUTPUT lanes
+    in_lane: &HashMap<ChannelID,u32>,   // node INPUT lanes
+    sid: usize,
+    precomputed_internal_tokens: Option<&HashSet<ChannelID>>,
+    ch_consumer: Option<&HashMap<ChannelID, usize>>,
+    env_cfg: Option<&PmuEnvConfig>,
+) -> HashMap<usize, PMUCfg> {
     let mut m = HashMap::new();
-    let internal_tokens = internal_pmu_token_channels(nodes, node_ids);
+    let owned_internal;
+    let internal_tokens = match precomputed_internal_tokens {
+        Some(it) => it,
+        None => {
+            owned_internal = internal_pmu_token_channels(nodes, node_ids);
+            &owned_internal
+        }
+    };
     // Use the same reserved neighbor port index as port assignment: highest valid port
     let reserved_neighbor_port: i32 = 4 as i32;
     for &idx in node_ids {
@@ -1193,8 +1324,12 @@ pub fn collect_pmu_cfg_for_group(
             let token_repeat = token_loop_repeat_static_count(nodes, node_ids, b);
             // Identity feedback is physically internal, but unlike a real
             // RepeatStatic(1) it must not introduce a singleton rank.
+            let direct_loop = match ch_consumer {
+                Some(cc) => closed_direct_pmu_token_loop_with_consumers(idx, b, cc),
+                None => closed_direct_pmu_token_loop(nodes, b),
+            };
             let identity_feedback = !b.passthrough && b.self_loop_repeat == 0
-                && token_repeat == 0 && closed_direct_pmu_token_loop(nodes, b);
+                && token_repeat == 0 && direct_loop;
             let repeat_count = if identity_feedback {
                 1
             } else if b.self_loop_repeat > 0 {
@@ -1243,10 +1378,17 @@ pub fn collect_pmu_cfg_for_group(
                 // Opt-in bounded cut-through FIFO: retain legacy instructions'
                 // semantics, but limit attention's stored tiles independently
                 // of stream length. The RMU refunds on data drain, not tokens.
-                if let (None, Ok(value)) = (explicit_fifo_limit, std::env::var("HWSIM_PASSTHROUGH_PHASE_TILES")) {
-                    let limits: std::collections::HashMap<usize, u32> = serde_json::from_str(&value)
-                        .expect("HWSIM_PASSTHROUGH_PHASE_TILES must map phase indices to tile limits");
-                    if let Some(limit) = b.meta.context.and_then(|c| limits.get(&c)).copied() {
+                if explicit_fifo_limit.is_none() {
+                    let phase_limit = match env_cfg {
+                        Some(cfg) => cfg.passthrough_phase_tiles.as_ref()
+                            .and_then(|limits| b.meta.context.and_then(|c| limits.get(&c)).copied()),
+                        None => std::env::var("HWSIM_PASSTHROUGH_PHASE_TILES").ok().and_then(|value| {
+                            let limits: std::collections::HashMap<usize, u32> = serde_json::from_str(&value)
+                                .expect("HWSIM_PASSTHROUGH_PHASE_TILES must map phase indices to tile limits");
+                            b.meta.context.and_then(|c| limits.get(&c)).copied()
+                        }),
+                    };
+                    if let Some(limit) = phase_limit {
                         assert!((1..=crate::compiler::elasticy::params::MAX_ENTRIES as u32).contains(&limit), "bounded passthrough tile limit exceeds physical PMU capacity");
                         storage_limit = 0x8000_0000 | limit;
                     }
@@ -1279,10 +1421,13 @@ pub fn collect_pmu_cfg_for_group(
             // never flushes, and every consumer downstream is never even
             // REQUESTED (activation is demand-driven). This cap tests that
             // mechanism across ALL sites in one run; it is not a fix.
-            let accum_rank = match std::env::var("HWSIM_ACCUM_RANK_CAP")
-                .ok()
-                .and_then(|v| v.parse::<u32>().ok())
-            {
+            let accum_rank_cap = match env_cfg {
+                Some(cfg) => cfg.accum_rank_cap,
+                None => std::env::var("HWSIM_ACCUM_RANK_CAP")
+                    .ok()
+                    .and_then(|v| v.parse::<u32>().ok()),
+            };
+            let accum_rank = match accum_rank_cap {
                 Some(cap) => accum_rank.map(|v| {
                     if v > cap {
                         println!("accum_rank cap: node {id} {v} -> {cap}");
@@ -1296,7 +1441,7 @@ pub fn collect_pmu_cfg_for_group(
 
             // Emit the BSV ParallelConfig verbatim from the resolved geometry the
             // downtiler captured: `retile_tile_dims` ([tile_rows, tile_cols], in
-            // hw-tile units — NOT the physical inner `tile_size`) and
+            // physical tile units — NOT the physical inner `tile_size`) and
             // `parallel_reorder` (rows_per_mgroup, cols_per_chunk, direction).
             // codegen does no geometry inference; it only divides to get n/m.
             let parallel: Option<ParallelCfg> =
@@ -1331,10 +1476,13 @@ pub fn collect_pmu_cfg_for_group(
             // mirrored here so the compiler stops emitting configs its own
             // validator rejects. The default of 5 happens to satisfy small
             // parallel factors and silently fails larger ones.
-            let repeat_rank = std::env::var("HWSIM_REPEAT_RANK")
-                .ok()
-                .and_then(|v| v.parse::<u32>().ok())
-                .unwrap_or(rk);
+            let repeat_rank = match env_cfg {
+                Some(cfg) => cfg.repeat_rank,
+                None => std::env::var("HWSIM_REPEAT_RANK")
+                    .ok()
+                    .and_then(|v| v.parse::<u32>().ok()),
+            }
+            .unwrap_or(rk);
             if let Some(p) = &parallel {
                 let heads_per_mgroup =
                     if p.is_l2b { p.rows_per_mgroup as u32 } else { p.n as u32 };
@@ -1561,8 +1709,8 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "requires a PMU-backed compute implementation")]
-    fn big_accum_retile_cannot_silently_use_simple_gather() {
-        let nodes: Vec<Box<dyn Node>> = vec![Box::new(nodes::BigAccumRetile::new(
+    fn logical_tile_accum_retile_cannot_silently_use_simple_gather() {
+        let nodes: Vec<Box<dyn Node>> = vec![Box::new(nodes::LogicalTileAccumRetile::new(
             ChannelID::new(), ChannelID::new(), ChannelID::new(), ChannelID::new(),
             2, 16, nodes::AccumRetileAxis::Col,
         ))];
@@ -1646,9 +1794,9 @@ mod tests {
     }
 
     /// The physical tile size the downtiler leaves on a post-downtile node: always the
-    /// hardware tile size, and the value the old (buggy) derivation used to emit as
+    /// physical tile size, and the value the old (buggy) derivation used to emit as
     /// `row_rank` / `num_cols`.
-    fn hw_tile() -> [SymTileDim; 2] {
+    fn physical_tile() -> [SymTileDim; 2] {
         [SymTileDim::Static(16), SymTileDim::Static(16)]
     }
 
@@ -1661,7 +1809,7 @@ mod tests {
         let (tensor, vector, index, output) =
             (ChannelID::new(), ChannelID::new(), ChannelID::new(), ChannelID::new());
         let mut rw =
-            nodes::RowWiseAppend::new_with_tile_size(tensor, vector, index, output, hw_tile());
+            nodes::RowWiseAppend::new_with_tile_size(tensor, vector, index, output, physical_tile());
         rw.row_rank = 1;
         let id = rw.id;
 
@@ -1686,7 +1834,7 @@ mod tests {
         let (tensor, vector, index, output) =
             (ChannelID::new(), ChannelID::new(), ChannelID::new(), ChannelID::new());
         let mut rw =
-            nodes::RowWiseAppend::new_with_tile_size(tensor, vector, index, output, hw_tile());
+            nodes::RowWiseAppend::new_with_tile_size(tensor, vector, index, output, physical_tile());
         rw.row_rank = 16;
 
         let (ch_k, in_lane) = append_lane_maps(tensor, vector, index, output);
@@ -1702,7 +1850,7 @@ mod tests {
         let (tensor, vector, index, output) =
             (ChannelID::new(), ChannelID::new(), ChannelID::new(), ChannelID::new());
         let mut cw =
-            nodes::ColWiseAppend::new_with_tile_size(tensor, vector, index, output, hw_tile());
+            nodes::ColWiseAppend::new_with_tile_size(tensor, vector, index, output, physical_tile());
         cw.logical_tile_size = Some([SymTileDim::Static(4), SymTileDim::Static(4)]);
         let id = cw.id;
 
@@ -1727,7 +1875,7 @@ mod tests {
         let (tensor, vector, index, output) =
             (ChannelID::new(), ChannelID::new(), ChannelID::new(), ChannelID::new());
         let cw =
-            nodes::ColWiseAppend::new_with_tile_size(tensor, vector, index, output, hw_tile());
+            nodes::ColWiseAppend::new_with_tile_size(tensor, vector, index, output, physical_tile());
 
         let (ch_k, in_lane) = append_lane_maps(tensor, vector, index, output);
         let all_nodes: Vec<Box<dyn Node>> = vec![Box::new(cw)];

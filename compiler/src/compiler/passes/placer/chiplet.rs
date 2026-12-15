@@ -70,30 +70,25 @@ pub(super) fn legal(problem: &PlacementProblem, state: &PlacementState, complete
                 return false;
             }
         }
-        let others: Vec<_> = state
-            .groups_at(pos.0, pos.1)
-            .iter()
-            .copied()
-            .filter(|&g| g != group.id)
-            .collect();
+        let at_pos = state.groups_at(pos.0, pos.1);
         if problem.group_context.is_empty() {
-            if !others.is_empty() {
+            if at_pos.iter().any(|&g| g != group.id) {
                 return false;
             }
         } else {
             let ctx = problem.group_context.get(&group.id).copied().unwrap_or(0);
-            let mut needed = problem
-                .blocked_contexts
-                .get(&group.id)
-                .cloned()
-                .unwrap_or_default();
-            needed.insert(ctx);
-            if others.iter().any(|other| {
-                needed.contains(&problem.group_context.get(other).copied().unwrap_or(0))
-                    || problem
-                        .blocked_contexts
-                        .get(other)
-                        .is_some_and(|blocked| !needed.is_disjoint(blocked))
+            let blocked_g = problem.blocked_contexts.get(&group.id);
+            if at_pos.iter().any(|&other| {
+                if other == group.id {
+                    return false;
+                }
+                let other_ctx = problem.group_context.get(&other).copied().unwrap_or(0);
+                if other_ctx == ctx || blocked_g.is_some_and(|b| b.contains(&other_ctx)) {
+                    return true;
+                }
+                problem.blocked_contexts.get(&other).is_some_and(|ob| {
+                    ob.contains(&ctx) || blocked_g.is_some_and(|b| !b.is_disjoint(ob))
+                })
             }) {
                 return false;
             }
@@ -152,29 +147,89 @@ fn greedy_initial(
     });
     let mut bindings = problem.fabric.chiplets.as_ref()
         .map(|t| t.bindings.clone()).unwrap_or_default();
+    let mut domain_chip: HashMap<(u32, (usize, usize)), u32> = HashMap::new();
+    for (&owner, &chip) in &bindings {
+        if domain_chip.insert((owner.domain, chip), owner.shard).is_some_and(|s| s != owner.shard) {
+            return None;
+        }
+    }
+    let mut tiles_by_type: HashMap<TileType, Vec<(usize, usize)>> = HashMap::new();
+    let fabric_cols = problem.fabric.cols();
+    let mut occupied_grid = vec![false; problem.fabric.rows() * fabric_cols];
+    let mut candidates_buf: Vec<(usize, usize)> = Vec::new();
     let mut state = PlacementState::new();
+    let contexts_conflict = |a: usize, b: usize| -> bool {
+        if problem.group_context.is_empty() {
+            return true;
+        }
+        let ctx_a = problem.group_context.get(&a).copied().unwrap_or(0);
+        let ctx_b = problem.group_context.get(&b).copied().unwrap_or(0);
+        if ctx_a == ctx_b {
+            return true;
+        }
+        let blocked_a = problem.blocked_contexts.get(&a);
+        let blocked_b = problem.blocked_contexts.get(&b);
+        blocked_a.is_some_and(|ba| ba.contains(&ctx_b))
+            || blocked_b.is_some_and(|bb| bb.contains(&ctx_a))
+            || blocked_a.is_some_and(|ba| blocked_b.is_some_and(|bb| !ba.is_disjoint(bb)))
+    };
     for unit in ordered {
+        let tile_ty = info[&unit[0]].tile_type;
+        if unit.iter().any(|id| info[id].tile_type != tile_ty) {
+            return None;
+        }
         let owners: Vec<_> = unit.iter().filter_map(|id| info[id].chiplet_placement).collect();
-        let mut candidates = problem.fabric.tiles_of_type(info[&unit[0]].tile_type);
-        candidates.shuffle(rng);
-        // Prefer empty sites, but permit legal context reuse when necessary.
-        candidates.sort_by_key(|&(r,c)| !state.groups_at(r,c).is_empty());
+        if owners.iter().enumerate().any(|(i, a)| {
+            owners[i + 1..].iter().any(|b| a.domain == b.domain && a.shard != b.shard)
+        }) {
+            return None;
+        }
+        if unit.len() > 1 && unit.iter().enumerate().any(|(i, &a)| {
+            unit[i + 1..].iter().any(|&b| contexts_conflict(a, b))
+        }) {
+            return None;
+        }
+        let base = tiles_by_type
+            .entry(tile_ty)
+            .or_insert_with(|| problem.fabric.tiles_of_type(tile_ty));
+        candidates_buf.clear();
+        candidates_buf.extend_from_slice(base);
+        candidates_buf.shuffle(rng);
+        // Prefer empty sites, then permit legal context reuse when necessary
+        // (exact same visit order as stable `sort_by_key(|&(r,c)| !is_empty)`).
         let mut placed = false;
-        for (r,c) in candidates {
-            let chip = problem.fabric.chiplet_at((r,c));
-            if owners.iter().any(|owner| {
-                !feasible[owner].contains(&chip)
-                    || bindings.get(owner).is_some_and(|bound| *bound != chip)
-                    || bindings.iter().any(|(other, bound)|
-                        other.domain == owner.domain && other.shard != owner.shard && *bound == chip)
-            }) { continue; }
-            for &id in &unit { state.place(id,r,c); }
-            if legal(problem,&state,false) {
-                for owner in &owners { bindings.insert(*owner,chip); }
+        let max_pass = if problem.group_context.is_empty() { 1 } else { 2 };
+        'passes: for pass in 0..max_pass {
+            let want_occ = pass == 1;
+            for &(r, c) in &candidates_buf {
+                if occupied_grid[r * fabric_cols + c] != want_occ {
+                    continue;
+                }
+                let chip = problem.fabric.chiplet_at((r, c));
+                if owners.iter().any(|owner| {
+                    !feasible[owner].contains(&chip)
+                        || bindings.get(owner).is_some_and(|bound| *bound != chip)
+                        || domain_chip.get(&(owner.domain, chip)).is_some_and(|&s| s != owner.shard)
+                }) {
+                    continue;
+                }
+                if want_occ {
+                    let existing = state.groups_at(r, c);
+                    if unit.iter().any(|&id| existing.iter().any(|&ex| contexts_conflict(id, ex))) {
+                        continue;
+                    }
+                }
+                for &id in &unit {
+                    state.place(id, r, c);
+                }
+                occupied_grid[r * fabric_cols + c] = true;
+                for owner in &owners {
+                    bindings.insert(*owner, chip);
+                    domain_chip.insert((owner.domain, chip), owner.shard);
+                }
                 placed = true;
-                break;
+                break 'passes;
             }
-            for &id in &unit { state.remove(id); }
         }
         if !placed { return None; }
     }
@@ -269,15 +324,16 @@ fn grid_initial(p: &PlacementProblem, units: &[Vec<usize>], rng: &mut dyn rand::
                     }
                     attempts += 1;
                     if attempts > 64 { break 'orientations; }
-                    let mut candidate = seeded.clone();
-                    candidate.fabric.chiplets.as_mut().unwrap().bindings.extend(placements);
+                    let prev_bindings = seeded.fabric.chiplets.as_ref().unwrap().bindings.clone();
+                    seeded.fabric.chiplets.as_mut().unwrap().bindings.extend(placements);
                     // Validate placement of ALL domains, not just the newly pinned domain.
                     // Keep earlier successful grids if a later grid cannot be accommodated.
-                    if let Some(state) = greedy_initial(&candidate, units, rng) {
-                        seeded = candidate;
+                    if let Some(state) = greedy_initial(&seeded, units, rng) {
                         accepted_state = Some(state);
                         seeded_domains += 1;
                         break 'orientations;
+                    } else {
+                        seeded.fabric.chiplets.as_mut().unwrap().bindings = prev_bindings;
                     }
                 }
             }
@@ -345,23 +401,34 @@ fn initial(problem: &PlacementProblem, rng: &mut dyn rand::RngCore) -> Placement
             ))
             .or_default() += 1;
     }
-    for ((owner, ctx, ty), need) in demand {
-        let available = problem.fabric.tiles_of_type(ty);
-        let capacity = if let Some(owner) = owner {
-            let mut per_chip = HashMap::new();
-            for pos in available {
-                *per_chip.entry(problem.fabric.chiplet_at(pos)).or_insert(0) += 1;
+    let mut per_chip_cap: HashMap<(TileType, (usize, usize)), usize> = HashMap::new();
+    let mut total_cap: HashMap<TileType, usize> = HashMap::new();
+    let mut max_chip_cap: HashMap<TileType, usize> = HashMap::new();
+    for r in 0..problem.fabric.rows() {
+        for c in 0..problem.fabric.cols() {
+            let ty = problem.fabric.tile_type_at(r, c);
+            let chip = problem.fabric.chiplet_at((r, c));
+            *total_cap.entry(ty).or_insert(0) += 1;
+            let cnt = per_chip_cap.entry((ty, chip)).or_insert(0);
+            *cnt += 1;
+            let m = max_chip_cap.entry(ty).or_insert(0);
+            if *cnt > *m {
+                *m = *cnt;
             }
+        }
+    }
+    for ((owner, ctx, ty), need) in demand {
+        let capacity = if let Some(owner) = owner {
             // Earlier phases may pin this owner to a chiplet whose live
             // buffers occupy sites. A free site on another chiplet cannot
             // satisfy that bound owner's demand; reject before MRV search.
-            if let Some(bound) = problem.fabric.chiplets.as_ref().and_then(|t|t.bindings.get(&owner)) {
-                per_chip.get(bound).copied().unwrap_or(0)
+            if let Some(bound) = problem.fabric.chiplets.as_ref().and_then(|t| t.bindings.get(&owner)) {
+                per_chip_cap.get(&(ty, *bound)).copied().unwrap_or(0)
             } else {
-                per_chip.values().copied().max().unwrap_or(0)
+                max_chip_cap.get(&ty).copied().unwrap_or(0)
             }
         } else {
-            available.len()
+            total_cap.get(&ty).copied().unwrap_or(0)
         };
         assert!(need <= capacity, "chiplet placement infeasible: owner {owner:?} context {ctx} needs {need} {ty:?} tiles, maximum available {capacity}");
     }
@@ -462,8 +529,33 @@ fn initial(problem: &PlacementProblem, rng: &mut dyn rand::RngCore) -> Placement
 
 /// Swap complete position occupancies, preserving context co-location partners.
 pub(super) fn swap_positions(state: &mut PlacementState, a: (usize, usize), b: (usize, usize)) {
-    let aa = state.groups_at(a.0, a.1).to_vec();
-    let bb = state.groups_at(b.0, b.1).to_vec();
+    if a == b {
+        return;
+    }
+    let ga = state.groups_at(a.0, a.1);
+    let gb = state.groups_at(b.0, b.1);
+    match (ga.len(), gb.len()) {
+        (0, 0) => return,
+        (1, 1) => {
+            let g1 = ga[0];
+            let g2 = gb[0];
+            state.swap(g1, g2);
+            return;
+        }
+        (1, 0) => {
+            let g = ga[0];
+            state.place(g, b.0, b.1);
+            return;
+        }
+        (0, 1) => {
+            let g = gb[0];
+            state.place(g, a.0, a.1);
+            return;
+        }
+        _ => {}
+    }
+    let aa = ga.to_vec();
+    let bb = gb.to_vec();
     for &g in aa.iter().chain(&bb) {
         state.remove(g);
     }
@@ -479,18 +571,130 @@ pub(super) fn swap_positions(state: &mut PlacementState, a: (usize, usize), b: (
 /// a chiplet owner. Whole-chiplet permutations move every context together.
 struct MoveSpace {
     local: HashMap<(usize, usize, TileType), Vec<(usize, usize)>>,
+    sets_by_chip: HashMap<(usize, usize), Vec<Vec<(usize, usize)>>>,
+    global_by_type: HashMap<TileType, Vec<(usize, usize)>>,
+    unowned: HashSet<usize>,
     movable: Vec<usize>,
     chips: Vec<(usize, usize)>,
     grids: Vec<RegularGrid>,
+    grid_orientations: Vec<Vec<usize>>,
+}
+
+/// Matches `rand::seq::SliceRandom::choose` (`gen_index`) bit-for-bit:
+/// draws a 32-bit `u32` range when `n <= u32::MAX as usize`.
+#[inline]
+fn gen_slice_index(rng: &mut dyn rand::RngCore, n: usize) -> usize {
+    if n <= u32::MAX as usize {
+        rng.gen_range(0..n as u32) as usize
+    } else {
+        rng.gen_range(0..n)
+    }
+}
+
+fn choose_other(
+    sites: &[(usize, usize)],
+    a: (usize, usize),
+    rng: &mut dyn rand::RngCore,
+) -> Option<(usize, usize)> {
+    let pos_a = sites.iter().position(|&b| b == a);
+    let n = if pos_a.is_some() {
+        sites.len() - 1
+    } else {
+        sites.len()
+    };
+    if n == 0 {
+        return None;
+    }
+    let mut idx = gen_slice_index(rng, n);
+    if let Some(pa) = pos_a {
+        if idx >= pa {
+            idx += 1;
+        }
+    }
+    Some(sites[idx])
+}
+
+fn swap_two_chiplets(
+    s: &mut PlacementState,
+    t: &crate::compiler::fabric::ChipletTopology,
+    c0: (usize, usize),
+    c1: (usize, usize),
+) {
+    if c0 == c1 {
+        return;
+    }
+    let chip_area = t.local_height * t.local_width;
+    if s.pos.len() * 2 < chip_area {
+        let mut updates: Vec<(usize, (usize, usize))> = Vec::new();
+        for (&g, &(r, c)) in &s.pos {
+            let ch = (r / t.local_height, c / t.local_width);
+            if ch == c0 {
+                updates.push((g, (c1.0 * t.local_height + r % t.local_height, c1.1 * t.local_width + c % t.local_width)));
+            } else if ch == c1 {
+                updates.push((g, (c0.0 * t.local_height + r % t.local_height, c0.1 * t.local_width + c % t.local_width)));
+            }
+        }
+        for &(g, _) in &updates {
+            s.remove(g);
+        }
+        for (g, (nr, nc)) in updates {
+            s.place(g, nr, nc);
+        }
+        return;
+    }
+    for r in 0..t.local_height {
+        for c in 0..t.local_width {
+            swap_positions(
+                s,
+                (c0.0 * t.local_height + r, c0.1 * t.local_width + c),
+                (c1.0 * t.local_height + r, c1.1 * t.local_width + c),
+            );
+        }
+    }
+}
+
+fn collect_chiplet_groups(
+    s: &PlacementState,
+    t: &crate::compiler::fabric::ChipletTopology,
+    chips: &[(usize, usize)],
+    out: &mut Vec<usize>,
+) {
+    out.clear();
+    if s.pos.len() * 2 < chips.len() * t.local_height * t.local_width {
+        for (&g, &(r, c)) in &s.pos {
+            let ch = (r / t.local_height, c / t.local_width);
+            if chips.contains(&ch) {
+                out.push(g);
+            }
+        }
+        return;
+    }
+    for &chip in chips {
+        let r0 = chip.0 * t.local_height;
+        let c0 = chip.1 * t.local_width;
+        for r in r0..r0 + t.local_height {
+            for c in c0..c0 + t.local_width {
+                out.extend_from_slice(s.groups_at(r, c));
+            }
+        }
+    }
+}
+
+enum ProposedMove {
+    None,
+    LocalSwap((usize, usize), (usize, usize)),
+    ChipSwap { chips: [(usize, usize); 3], count: usize },
+    Grid,
 }
 
 impl MoveSpace {
     fn grid_propose(&self, p: &PlacementProblem, s: &mut PlacementState,
                     rng: &mut dyn rand::RngCore) -> bool {
-        let Some(&grid) = self.grids.choose(rng) else { return false; };
+        if self.grids.is_empty() { return false; }
+        let idx = gen_slice_index(rng, self.grids.len());
+        let grid = self.grids[idx];
         let Some(t) = &p.fabric.chiplets else { return false; };
-        let orientations: Vec<_> = (0..8).filter(|&o| grid.fits(p, o, (0, 0))).collect();
-        let Some(&orientation) = orientations.choose(rng) else { return false; };
+        let Some(&orientation) = self.grid_orientations[idx].choose(rng) else { return false; };
         let (rows, cols) = grid.shape(orientation);
         let origin = (rng.gen_range(0..=t.grid_y - rows), rng.gen_range(0..=t.grid_x - cols));
         transform_grid(p, s, grid, orientation, origin)
@@ -513,39 +717,17 @@ impl MoveSpace {
             let mut chips = self.chips.clone();
             chips.shuffle(rng);
             let t = p.fabric.chiplets.as_ref().unwrap();
-            for r in 0..t.local_height {
-                for c in 0..t.local_width {
-                    swap_positions(
-                        s,
-                        (
-                            chips[0].0 * t.local_height + r,
-                            chips[0].1 * t.local_width + c,
-                        ),
-                        (
-                            chips[1].0 * t.local_height + r,
-                            chips[1].1 * t.local_width + c,
-                        ),
-                    );
-                }
-            }
+            swap_two_chiplets(s, t, chips[0], chips[1]);
         } else if let Some(&g) = self.movable.choose(rng) {
             let a = s.pos[&g];
-            let chip = p.fabric.chiplet_at(a);
-            let unowned = p
-                .groups
-                .iter()
-                .find(|v| v.id == g)
-                .unwrap()
-                .chiplet_placement
-                .is_none();
-            let global = p.fabric.tiles_of_type(p.fabric.tile_type_at(a.0, a.1));
-            let sites = if unowned {
-                &global
+            let ty = p.fabric.tile_type_at(a.0, a.1);
+            let sites = if self.unowned.contains(&g) {
+                &self.global_by_type[&ty]
             } else {
-                &self.local[&(chip.0, chip.1, p.fabric.tile_type_at(a.0, a.1))]
+                let chip = p.fabric.chiplet_at(a);
+                &self.local[&(chip.0, chip.1, ty)]
             };
-            let candidates: Vec<_> = sites.iter().copied().filter(|&b| b != a).collect();
-            if let Some(&b) = candidates.choose(rng) {
+            if let Some(b) = choose_other(sites, a, rng) {
                 swap_positions(s, a, b);
             }
         }
@@ -560,17 +742,32 @@ impl MoveSpace {
         s: &mut PlacementState,
         rng: &mut dyn rand::RngCore,
     ) -> bool {
+        let mut edges = Vec::new();
+        let mut targets = Vec::new();
+        self.guided_into(p, s, rng, &mut edges, &mut targets)
+    }
+
+    fn guided_into(
+        &self,
+        p: &PlacementProblem,
+        s: &mut PlacementState,
+        rng: &mut dyn rand::RngCore,
+        edges: &mut Vec<usize>,
+        targets: &mut Vec<(usize, usize)>,
+    ) -> bool {
         let Some(t) = p.fabric.chiplets.as_ref() else {
             return false;
         };
-        let edges: Vec<_> = p
-            .connections
-            .iter()
-            .filter(|e| p.fabric.chiplet_at(s.pos[&e.src]) != p.fabric.chiplet_at(s.pos[&e.dst]))
-            .collect();
-        let Some(e) = edges.choose(rng) else {
+        edges.clear();
+        for (i, e) in p.connections.iter().enumerate() {
+            if p.fabric.chiplet_at(s.pos[&e.src]) != p.fabric.chiplet_at(s.pos[&e.dst]) {
+                edges.push(i);
+            }
+        }
+        let Some(&ei) = edges.choose(rng) else {
             return false;
         };
+        let e = &p.connections[ei];
         let (src, dst) = if rng.gen_bool(0.5) {
             (e.src, e.dst)
         } else {
@@ -578,25 +775,17 @@ impl MoveSpace {
         };
         let a = p.fabric.chiplet_at(s.pos[&src]);
         let b = p.fabric.chiplet_at(s.pos[&dst]);
-        let distance = |c: (usize, usize)| c.0.abs_diff(b.0) + c.1.abs_diff(b.1);
-        let targets: Vec<_> = self
-            .chips
-            .iter()
-            .copied()
-            .filter(|&c| c != b && distance(c) < distance(a))
-            .collect();
+        let da = a.0.abs_diff(b.0) + a.1.abs_diff(b.1);
+        targets.clear();
+        for &c in &self.chips {
+            if c != b && (c.0.abs_diff(b.0) + c.1.abs_diff(b.1)) < da {
+                targets.push(c);
+            }
+        }
         let Some(&target) = targets.choose(rng) else {
             return false;
         };
-        for r in 0..t.local_height {
-            for c in 0..t.local_width {
-                swap_positions(
-                    s,
-                    (a.0 * t.local_height + r, a.1 * t.local_width + c),
-                    (target.0 * t.local_height + r, target.1 * t.local_width + c),
-                );
-            }
-        }
+        swap_two_chiplets(s, t, a, target);
         true
     }
 
@@ -606,32 +795,172 @@ impl MoveSpace {
     fn polish(&self, p: &PlacementProblem, s: &mut PlacementState, chips: &[(usize, usize)]) {
         let objective = PhysicalObjective::new(p);
         let mut cache = IncrementalCost::new(p, s);
-        let mut score = objective.evaluate(&cache);
-        let mut sets: Vec<_> = self
-            .local
-            .iter()
-            .filter(|(k, _)| chips.contains(&(k.0, k.1)))
-            .map(|(_, v)| v)
-            .collect();
+        let mut moved = Vec::new();
+        self.polish_with_cache(p, s, chips, &objective, &mut cache, &mut moved);
+    }
+
+    fn polish_with_cache(
+        &self,
+        p: &PlacementProblem,
+        s: &mut PlacementState,
+        chips: &[(usize, usize)],
+        objective: &PhysicalObjective,
+        cache: &mut IncrementalCost,
+        extra_moved: &mut Vec<usize>,
+    ) {
+        let mut score = objective.evaluate(cache);
+        let mut sets: Vec<&[(usize, usize)]> = Vec::new();
+        for &chip in chips {
+            if let Some(chip_sets) = self.sets_by_chip.get(&chip) {
+                for v in chip_sets {
+                    sets.push(v.as_slice());
+                }
+            }
+        }
         sets.sort_by_key(|v| v[0]);
         for _ in 0..2 {
             let mut improved = false;
-            for locs in &sets {
-                for i in 0..locs.len() {
-                    for j in i + 1..locs.len() {
-                        let mut next = s.clone();
-                        swap_positions(&mut next, locs[i], locs[j]);
-                        if next.pos == s.pos || !legal(p, &next, true) {
-                            continue;
+            for &locs in &sets {
+                let len = locs.len();
+                if len <= 128 {
+                    let mut occ_mask: u128 = 0;
+                    for (k, &(r, c)) in locs.iter().enumerate() {
+                        if s.groups_at(r, c).iter().any(|&g| cache.has_incident(g)) {
+                            occ_mask |= 1u128 << k;
                         }
-                        cache.transition(p, s, &next);
-                        let candidate_score = objective.evaluate(&cache);
-                        if candidate_score < score {
-                            *s = next;
-                            score = candidate_score;
-                            improved = true;
+                    }
+                    if occ_mask == 0 {
+                        continue;
+                    }
+                    for i in 0..len {
+                        let a = locs[i];
+                        let i_occ = ((occ_mask >> i) & 1) != 0;
+                        if i_occ {
+                            for j in i + 1..len {
+                                let b = locs[j];
+                                cache.apply_same_chiplet_swap(p, s, a, b);
+                                let candidate_score = objective.evaluate(cache);
+                                if candidate_score < score {
+                                    score = candidate_score;
+                                    improved = true;
+                                    extra_moved.extend_from_slice(s.groups_at(a.0, a.1));
+                                    extra_moved.extend_from_slice(s.groups_at(b.0, b.1));
+                                    let j_occ = ((occ_mask >> j) & 1) != 0;
+                                    if !j_occ {
+                                        occ_mask ^= (1u128 << i) | (1u128 << j);
+                                        // i is now empty; break to handle remaining j > cur via bitmask!
+                                        let mut rem = if j + 1 < 128 {
+                                            occ_mask & !((1u128 << (j + 1)) - 1)
+                                        } else {
+                                            0
+                                        };
+                                        while rem != 0 {
+                                            let j2 = rem.trailing_zeros() as usize;
+                                            rem &= rem - 1;
+                                            let b2 = locs[j2];
+                                            cache.apply_same_chiplet_swap(p, s, a, b2);
+                                            let cs2 = objective.evaluate(cache);
+                                            if cs2 < score {
+                                                score = cs2;
+                                                extra_moved.extend_from_slice(s.groups_at(a.0, a.1));
+                                                extra_moved.extend_from_slice(s.groups_at(b2.0, b2.1));
+                                                occ_mask ^= (1u128 << i) | (1u128 << j2);
+                                                // i is occupied again; finish remaining j2+1..len linearly
+                                                for j3 in j2 + 1..len {
+                                                    let b3 = locs[j3];
+                                                    if ((occ_mask >> i) & 1) == 0 && ((occ_mask >> j3) & 1) == 0 {
+                                                        continue;
+                                                    }
+                                                    cache.apply_same_chiplet_swap(p, s, a, b3);
+                                                    let cs3 = objective.evaluate(cache);
+                                                    if cs3 < score {
+                                                        score = cs3;
+                                                        extra_moved.extend_from_slice(s.groups_at(a.0, a.1));
+                                                        extra_moved.extend_from_slice(s.groups_at(b3.0, b3.1));
+                                                        let b_i = ((occ_mask >> i) & 1) != 0;
+                                                        let b_j3 = ((occ_mask >> j3) & 1) != 0;
+                                                        if b_i != b_j3 {
+                                                            occ_mask ^= (1u128 << i) | (1u128 << j3);
+                                                        }
+                                                    } else {
+                                                        cache.undo_last_same_chiplet_swap(p, s, a, b3);
+                                                    }
+                                                }
+                                                break;
+                                            } else {
+                                                cache.undo_last_same_chiplet_swap(p, s, a, b2);
+                                            }
+                                        }
+                                        break;
+                                    }
+                                } else {
+                                    cache.undo_last_same_chiplet_swap(p, s, a, b);
+                                }
+                            }
                         } else {
-                            cache.transition(p, &next, s);
+                            let mut rem = if i + 1 < 128 {
+                                occ_mask & !((1u128 << (i + 1)) - 1)
+                            } else {
+                                0
+                            };
+                            while rem != 0 {
+                                let j = rem.trailing_zeros() as usize;
+                                rem &= rem - 1;
+                                let b = locs[j];
+                                cache.apply_same_chiplet_swap(p, s, a, b);
+                                let candidate_score = objective.evaluate(cache);
+                                if candidate_score < score {
+                                    score = candidate_score;
+                                    improved = true;
+                                    extra_moved.extend_from_slice(s.groups_at(a.0, a.1));
+                                    extra_moved.extend_from_slice(s.groups_at(b.0, b.1));
+                                    occ_mask ^= (1u128 << i) | (1u128 << j);
+                                    // i is now occupied; finish remaining j+1..len
+                                    for j2 in j + 1..len {
+                                        let b2 = locs[j2];
+                                        if ((occ_mask >> i) & 1) == 0 && ((occ_mask >> j2) & 1) == 0 {
+                                            continue;
+                                        }
+                                        cache.apply_same_chiplet_swap(p, s, a, b2);
+                                        let cs2 = objective.evaluate(cache);
+                                        if cs2 < score {
+                                            score = cs2;
+                                            extra_moved.extend_from_slice(s.groups_at(a.0, a.1));
+                                            extra_moved.extend_from_slice(s.groups_at(b2.0, b2.1));
+                                            let b_i = ((occ_mask >> i) & 1) != 0;
+                                            let b_j2 = ((occ_mask >> j2) & 1) != 0;
+                                            if b_i != b_j2 {
+                                                occ_mask ^= (1u128 << i) | (1u128 << j2);
+                                            }
+                                        } else {
+                                            cache.undo_last_same_chiplet_swap(p, s, a, b2);
+                                        }
+                                    }
+                                    break;
+                                } else {
+                                    cache.undo_last_same_chiplet_swap(p, s, a, b);
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    for i in 0..len {
+                        let a = locs[i];
+                        for j in i + 1..len {
+                            let b = locs[j];
+                            if s.groups_at(a.0, a.1).is_empty() && s.groups_at(b.0, b.1).is_empty() {
+                                continue;
+                            }
+                            cache.apply_same_chiplet_swap(p, s, a, b);
+                            let candidate_score = objective.evaluate(cache);
+                            if candidate_score < score {
+                                score = candidate_score;
+                                improved = true;
+                                extra_moved.extend_from_slice(s.groups_at(a.0, a.1));
+                                extra_moved.extend_from_slice(s.groups_at(b.0, b.1));
+                            } else {
+                                cache.undo_last_same_chiplet_swap(p, s, a, b);
+                            }
                         }
                     }
                 }
@@ -644,32 +973,92 @@ impl MoveSpace {
 
     fn new(p: &PlacementProblem) -> Self {
         let mut local: HashMap<_, Vec<_>> = HashMap::new();
+        let mut global_by_type: HashMap<TileType, Vec<(usize, usize)>> = HashMap::new();
         for r in 0..p.fabric.rows() {
             for c in 0..p.fabric.cols() {
                 let chip = p.fabric.chiplet_at((r, c));
-                local
-                    .entry((chip.0, chip.1, p.fabric.tile_type_at(r, c)))
-                    .or_default()
-                    .push((r, c));
+                let ty = p.fabric.tile_type_at(r, c);
+                local.entry((chip.0, chip.1, ty)).or_default().push((r, c));
+                global_by_type.entry(ty).or_default().push((r, c));
             }
         }
+        let mut multi_local_types: HashSet<TileType> = HashSet::new();
+        let mut sets_by_chip: HashMap<(usize, usize), Vec<Vec<(usize, usize)>>> = HashMap::new();
+        for (&(cr, cc, ty), v) in &local {
+            if v.len() > 1 {
+                multi_local_types.insert(ty);
+                sets_by_chip.entry((cr, cc)).or_default().push(v.clone());
+            }
+        }
+        let unowned: HashSet<usize> = p
+            .groups
+            .iter()
+            .filter(|g| g.chiplet_placement.is_none())
+            .map(|g| g.id)
+            .collect();
         let movable = p
             .groups
             .iter()
             .filter(|g| {
-                g.chiplet_placement.is_none()
-                    || local.iter().any(|(k, v)| k.2 == g.tile_type && v.len() > 1)
+                g.chiplet_placement.is_none() || multi_local_types.contains(&g.tile_type)
             })
             .map(|g| g.id)
             .collect();
         let mut chips: Vec<_> = local.keys().map(|k| (k.0, k.1)).collect();
         chips.sort_unstable();
         chips.dedup();
+        let grids = regular_grids(p);
+        let grid_orientations = grids
+            .iter()
+            .map(|&grid| (0..8).filter(|&o| grid.fits(p, o, (0, 0))).collect())
+            .collect();
         Self {
             local,
+            sets_by_chip,
+            global_by_type,
+            unowned,
             movable,
             chips,
-            grids: regular_grids(p),
+            grids,
+            grid_orientations,
+        }
+    }
+
+    fn propose_classified(
+        &self,
+        p: &PlacementProblem,
+        s: &PlacementState,
+        rng: &mut dyn rand::RngCore,
+        chips_scratch: &mut Vec<(usize, usize)>,
+    ) -> ProposedMove {
+        if !self.grids.is_empty() && rng.gen_bool(0.25) {
+            return ProposedMove::Grid;
+        }
+        if self.chips.len() > 1 && (self.movable.is_empty() || rng.gen_range(0..100) < 35) {
+            chips_scratch.clear();
+            chips_scratch.extend_from_slice(&self.chips);
+            chips_scratch.shuffle(rng);
+            let count = if chips_scratch.len() > 2 && rng.gen_bool(0.25) {
+                3
+            } else {
+                2
+            };
+            let mut out = [(0, 0); 3];
+            for i in 0..count {
+                out[i] = chips_scratch[i];
+            }
+            ProposedMove::ChipSwap { chips: out, count }
+        } else if let Some(&g) = self.movable.choose(rng) {
+            let a = s.pos[&g];
+            let chip = p.fabric.chiplet_at(a);
+            let locs = &self.local[&(chip.0, chip.1, p.fabric.tile_type_at(a.0, a.1))];
+            if let Some(b) = choose_other(locs, a, rng) {
+                ProposedMove::LocalSwap(a, b)
+            } else {
+                ProposedMove::None
+            }
+        } else {
+            ProposedMove::None
         }
     }
 
@@ -692,29 +1081,14 @@ impl MoveSpace {
                 2
             };
             for i in 1..count {
-                for r in 0..t.local_height {
-                    for c in 0..t.local_width {
-                        swap_positions(
-                            s,
-                            (
-                                chips[0].0 * t.local_height + r,
-                                chips[0].1 * t.local_width + c,
-                            ),
-                            (
-                                chips[i].0 * t.local_height + r,
-                                chips[i].1 * t.local_width + c,
-                            ),
-                        );
-                    }
-                }
+                swap_two_chiplets(s, t, chips[0], chips[i]);
             }
             true
         } else if let Some(&g) = self.movable.choose(rng) {
             let a = s.pos[&g];
             let chip = p.fabric.chiplet_at(a);
             let locs = &self.local[&(chip.0, chip.1, p.fabric.tile_type_at(a.0, a.1))];
-            let candidates: Vec<_> = locs.iter().copied().filter(|&b| b != a).collect();
-            if let Some(&b) = candidates.choose(rng) {
+            if let Some(b) = choose_other(locs, a, rng) {
                 swap_positions(s, a, b);
                 true
             } else {
@@ -728,15 +1102,19 @@ impl MoveSpace {
 
 /// Incremental version of the existing objective, retaining the exact routing
 /// and cluster semantics. Rejected candidates are rolled back with transition.
-struct IncrementalCost {
-    maps: Vec<CongestionMap>,
-    wl: Vec<u32>,
+pub(super) struct IncrementalCost {
+    pub(super) maps: Vec<CongestionMap>,
+    pub(super) wl: Vec<u32>,
     clusters: Vec<Vec<usize>>,
-    incident: HashMap<usize, Vec<usize>>,
-    traffic: f64,
+    incident_dense: Vec<Vec<usize>>,
+    incident_sparse: HashMap<usize, Vec<usize>>,
+    affected_buf: Vec<usize>,
+    last_single_group: Option<usize>,
+    old_hops_buf: Vec<f64>,
+    pub(super) traffic: f64,
 }
 impl IncrementalCost {
-    fn new(p: &PlacementProblem, s: &PlacementState) -> Self {
+    pub(super) fn new(p: &PlacementProblem, s: &PlacementState) -> Self {
         let clusters = p
             .connections
             .iter()
@@ -754,43 +1132,122 @@ impl IncrementalCost {
                     .collect()
             })
             .collect::<Vec<Vec<usize>>>();
-        let mut incident: HashMap<usize, Vec<usize>> = HashMap::new();
+        let max_id = p
+            .connections
+            .iter()
+            .flat_map(|e| [e.src, e.dst])
+            .filter(|&id| id < 131_072)
+            .max()
+            .map_or(0, |m| m + 1);
+        let mut incident_dense: Vec<Vec<usize>> = vec![Vec::new(); max_id];
+        let mut incident_sparse: HashMap<usize, Vec<usize>> = HashMap::new();
         for (i, e) in p.connections.iter().enumerate() {
-            incident.entry(e.src).or_default().push(i);
-            incident.entry(e.dst).or_default().push(i);
+            for id in [e.src, e.dst] {
+                if id < incident_dense.len() {
+                    if incident_dense[id].last() != Some(&i) {
+                        incident_dense[id].push(i);
+                    }
+                } else {
+                    let v = incident_sparse.entry(id).or_default();
+                    if v.last() != Some(&i) {
+                        v.push(i);
+                    }
+                }
+            }
         }
         let mut result = Self {
             maps: vec![CongestionMap::for_fabric(&p.fabric); p.num_clusters().max(1)],
             wl: vec![0; p.num_clusters().max(1)],
             clusters,
-            incident,
+            incident_dense,
+            incident_sparse,
+            affected_buf: Vec::new(),
+            last_single_group: None,
+            old_hops_buf: Vec::new(),
             traffic: traffic_cost(p, s),
         };
+        let all_edges: Vec<usize> = (0..p.connections.len()).collect();
         route_conns_clustered(
             &mut result.maps,
             &mut result.wl,
-            &(0..p.connections.len()).collect::<Vec<_>>(),
+            &all_edges,
             &result.clusters,
             &p.connections,
             s,
         );
         result
     }
-    fn transition(&mut self, p: &PlacementProblem, old: &PlacementState, new: &PlacementState) {
-        let mut affected = Vec::new();
-        for (&g, &pos) in &new.pos {
-            if old.pos.get(&g) != Some(&pos) {
-                if let Some(edges) = self.incident.get(&g) {
-                    affected.extend(edges);
-                }
+
+    #[inline]
+    fn has_incident(&self, g: usize) -> bool {
+        if let Some(edges) = self.incident_dense.get(g) {
+            !edges.is_empty()
+        } else {
+            self.incident_sparse.get(&g).is_some_and(|e| !e.is_empty())
+        }
+    }
+
+    pub(super) fn reset_state(&mut self, p: &PlacementProblem, s: &PlacementState) {
+        let nc = p.num_clusters().max(1);
+        self.maps = vec![CongestionMap::for_fabric(&p.fabric); nc];
+        self.wl.fill(0);
+        self.traffic = traffic_cost(p, s);
+        let all_edges: Vec<usize> = (0..p.connections.len()).collect();
+        route_conns_clustered(
+            &mut self.maps,
+            &mut self.wl,
+            &all_edges,
+            &self.clusters,
+            &p.connections,
+            s,
+        );
+    }
+
+    fn push_incident(&mut self, g: usize) {
+        if let Some(edges) = self.incident_dense.get(g) {
+            self.affected_buf.extend_from_slice(edges);
+        } else if let Some(edges) = self.incident_sparse.get(&g) {
+            self.affected_buf.extend_from_slice(edges);
+        }
+    }
+
+    fn collect_affected_from_moved(&mut self, moved: &[usize]) {
+        self.affected_buf.clear();
+        for &g in moved {
+            if let Some(edges) = self.incident_dense.get(g) {
+                self.affected_buf.extend_from_slice(edges);
+            } else if let Some(edges) = self.incident_sparse.get(&g) {
+                self.affected_buf.extend_from_slice(edges);
             }
         }
-        affected.sort_unstable();
-        affected.dedup();
+        self.affected_buf.sort_unstable();
+        self.affected_buf.dedup();
+    }
+
+    pub(super) fn transition_moved(
+        &mut self,
+        p: &PlacementProblem,
+        old: &PlacementState,
+        new: &PlacementState,
+        moved: &[usize],
+    ) {
+        self.collect_affected_from_moved(moved);
+        self.apply_affected_transition(p, old, new);
+    }
+
+    fn apply_affected_transition(
+        &mut self,
+        p: &PlacementProblem,
+        old: &PlacementState,
+        new: &PlacementState,
+    ) {
+        if self.affected_buf.is_empty() {
+            return;
+        }
         unroute_conns_clustered(
             &mut self.maps,
             &mut self.wl,
-            &affected,
+            &self.affected_buf,
             &self.clusters,
             &p.connections,
             old,
@@ -798,13 +1255,13 @@ impl IncrementalCost {
         route_conns_clustered(
             &mut self.maps,
             &mut self.wl,
-            &affected,
+            &self.affected_buf,
             &self.clusters,
             &p.connections,
             new,
         );
         if let Some(t) = &p.fabric.chiplets {
-            for i in affected {
+            for &i in &self.affected_buf {
                 let e = &p.connections[i];
                 let hops = |s: &PlacementState| {
                     let a = p.fabric.chiplet_at(s.pos[&e.src]);
@@ -814,6 +1271,254 @@ impl IncrementalCost {
                 self.traffic += (hops(new) - hops(old)) * e.traffic_volume as f64 * t.traffic_cost;
             }
         }
+    }
+
+    pub(super) fn apply_same_chiplet_swap(
+        &mut self,
+        p: &PlacementProblem,
+        state: &mut PlacementState,
+        a: (usize, usize),
+        b: (usize, usize),
+    ) {
+        let ga = state.groups_at(a.0, a.1);
+        let gb = state.groups_at(b.0, b.1);
+        let single = match (ga.len(), gb.len()) {
+            (1, 0) => Some(ga[0]),
+            (0, 1) => Some(gb[0]),
+            _ => None,
+        };
+        if let Some(g) = single {
+            self.last_single_group = Some(g);
+            let edges = if let Some(v) = self.incident_dense.get(g) {
+                v.as_slice()
+            } else if let Some(v) = self.incident_sparse.get(&g) {
+                v.as_slice()
+            } else {
+                &[]
+            };
+            if !edges.is_empty() {
+                unroute_conns_clustered(
+                    &mut self.maps,
+                    &mut self.wl,
+                    edges,
+                    &self.clusters,
+                    &p.connections,
+                    state,
+                );
+            }
+            swap_positions(state, a, b);
+            if !edges.is_empty() {
+                route_conns_clustered(
+                    &mut self.maps,
+                    &mut self.wl,
+                    edges,
+                    &self.clusters,
+                    &p.connections,
+                    state,
+                );
+            }
+            return;
+        }
+        self.last_single_group = None;
+        self.affected_buf.clear();
+        for &g in ga.iter().chain(gb.iter()) {
+            if let Some(edges) = self.incident_dense.get(g) {
+                self.affected_buf.extend_from_slice(edges);
+            } else if let Some(edges) = self.incident_sparse.get(&g) {
+                self.affected_buf.extend_from_slice(edges);
+            }
+        }
+        self.affected_buf.sort_unstable();
+        self.affected_buf.dedup();
+        if !self.affected_buf.is_empty() {
+            unroute_conns_clustered(
+                &mut self.maps,
+                &mut self.wl,
+                &self.affected_buf,
+                &self.clusters,
+                &p.connections,
+                state,
+            );
+        }
+        swap_positions(state, a, b);
+        if !self.affected_buf.is_empty() {
+            route_conns_clustered(
+                &mut self.maps,
+                &mut self.wl,
+                &self.affected_buf,
+                &self.clusters,
+                &p.connections,
+                state,
+            );
+        }
+    }
+
+    pub(super) fn undo_last_same_chiplet_swap(
+        &mut self,
+        p: &PlacementProblem,
+        state: &mut PlacementState,
+        a: (usize, usize),
+        b: (usize, usize),
+    ) {
+        if let Some(g) = self.last_single_group {
+            let edges = if let Some(v) = self.incident_dense.get(g) {
+                v.as_slice()
+            } else if let Some(v) = self.incident_sparse.get(&g) {
+                v.as_slice()
+            } else {
+                &[]
+            };
+            if !edges.is_empty() {
+                unroute_conns_clustered(
+                    &mut self.maps,
+                    &mut self.wl,
+                    edges,
+                    &self.clusters,
+                    &p.connections,
+                    state,
+                );
+            }
+            swap_positions(state, a, b);
+            if !edges.is_empty() {
+                route_conns_clustered(
+                    &mut self.maps,
+                    &mut self.wl,
+                    edges,
+                    &self.clusters,
+                    &p.connections,
+                    state,
+                );
+            }
+            return;
+        }
+        if !self.affected_buf.is_empty() {
+            unroute_conns_clustered(
+                &mut self.maps,
+                &mut self.wl,
+                &self.affected_buf,
+                &self.clusters,
+                &p.connections,
+                state,
+            );
+        }
+        swap_positions(state, a, b);
+        if !self.affected_buf.is_empty() {
+            route_conns_clustered(
+                &mut self.maps,
+                &mut self.wl,
+                &self.affected_buf,
+                &self.clusters,
+                &p.connections,
+                state,
+            );
+        }
+    }
+
+    pub(super) fn apply_in_place_move<F: FnOnce(&mut PlacementState)>(
+        &mut self,
+        p: &PlacementProblem,
+        state: &mut PlacementState,
+        moved: &[usize],
+        mutate: F,
+    ) {
+        self.collect_affected_from_moved(moved);
+        if !self.affected_buf.is_empty() {
+            unroute_conns_clustered(
+                &mut self.maps,
+                &mut self.wl,
+                &self.affected_buf,
+                &self.clusters,
+                &p.connections,
+                state,
+            );
+            if p.fabric.chiplets.is_some() {
+                self.old_hops_buf.clear();
+                self.old_hops_buf.reserve(self.affected_buf.len());
+                for &i in &self.affected_buf {
+                    let e = &p.connections[i];
+                    let a = p.fabric.chiplet_at(state.pos[&e.src]);
+                    let b = p.fabric.chiplet_at(state.pos[&e.dst]);
+                    self.old_hops_buf.push((a.0.abs_diff(b.0) + a.1.abs_diff(b.1)) as f64);
+                }
+            }
+        }
+        mutate(state);
+        if !self.affected_buf.is_empty() {
+            route_conns_clustered(
+                &mut self.maps,
+                &mut self.wl,
+                &self.affected_buf,
+                &self.clusters,
+                &p.connections,
+                state,
+            );
+            if let Some(t) = &p.fabric.chiplets {
+                for (k, &i) in self.affected_buf.iter().enumerate() {
+                    let e = &p.connections[i];
+                    let a = p.fabric.chiplet_at(state.pos[&e.src]);
+                    let b = p.fabric.chiplet_at(state.pos[&e.dst]);
+                    let new_hops = (a.0.abs_diff(b.0) + a.1.abs_diff(b.1)) as f64;
+                    self.traffic +=
+                        (new_hops - self.old_hops_buf[k]) * e.traffic_volume as f64 * t.traffic_cost;
+                }
+            }
+        }
+    }
+
+    pub(super) fn undo_last_in_place_move<F: FnOnce(&mut PlacementState)>(
+        &mut self,
+        p: &PlacementProblem,
+        state: &mut PlacementState,
+        unmutate: F,
+    ) {
+        if !self.affected_buf.is_empty() {
+            unroute_conns_clustered(
+                &mut self.maps,
+                &mut self.wl,
+                &self.affected_buf,
+                &self.clusters,
+                &p.connections,
+                state,
+            );
+            if let Some(t) = &p.fabric.chiplets {
+                for (k, &i) in self.affected_buf.iter().enumerate() {
+                    let e = &p.connections[i];
+                    let a = p.fabric.chiplet_at(state.pos[&e.src]);
+                    let b = p.fabric.chiplet_at(state.pos[&e.dst]);
+                    let cur_hops = (a.0.abs_diff(b.0) + a.1.abs_diff(b.1)) as f64;
+                    self.traffic +=
+                        (self.old_hops_buf[k] - cur_hops) * e.traffic_volume as f64 * t.traffic_cost;
+                }
+            }
+        }
+        unmutate(state);
+        if !self.affected_buf.is_empty() {
+            route_conns_clustered(
+                &mut self.maps,
+                &mut self.wl,
+                &self.affected_buf,
+                &self.clusters,
+                &p.connections,
+                state,
+            );
+        }
+    }
+
+    pub(super) fn transition(
+        &mut self,
+        p: &PlacementProblem,
+        old: &PlacementState,
+        new: &PlacementState,
+    ) {
+        self.affected_buf.clear();
+        for (&g, &pos) in &new.pos {
+            if old.pos.get(&g) != Some(&pos) {
+                self.push_incident(g);
+            }
+        }
+        self.affected_buf.sort_unstable();
+        self.affected_buf.dedup();
+        self.apply_affected_transition(p, old, new);
     }
     fn cost(&self) -> f64 {
         1000.0
@@ -912,33 +1617,179 @@ fn reheat_schedule(fraction: f64, initial: f64, minimum: f64) -> (usize, f64) {
     (epoch, hot * (minimum / hot).powf(local))
 }
 
+/// Incremental flat-array equivalent of `coarse_score`, avoiding per-proposal
+/// `HashMap` allocations and full-graph re-routing in `two_stage` Stage 0.
+struct CoarseCost {
+    grid_y: usize,
+    grid_x: usize,
+    edges: Vec<(usize, usize, u32)>,
+    edge_clusters: Vec<Vec<usize>>,
+    incident: HashMap<usize, Vec<usize>>,
+    usage: Vec<Vec<u32>>,
+    total_cong: Vec<u64>,
+    wire: u64,
+    affected_buf: Vec<usize>,
+}
+
+impl CoarseCost {
+    fn new(p: &PlacementProblem, s: &PlacementState) -> Self {
+        let (grid_y, grid_x) = p
+            .fabric
+            .chiplets
+            .as_ref()
+            .map_or((1, 1), |t| (t.grid_y, t.grid_x));
+        let require_owned = p
+            .fabric
+            .chiplets
+            .as_ref()
+            .is_none_or(|t| t.comm_offset.is_none());
+        let owned: HashSet<usize> = if require_owned {
+            p.groups
+                .iter()
+                .filter(|g| g.chiplet_placement.is_some())
+                .map(|g| g.id)
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        let nc = p.num_clusters();
+        let mut edges = Vec::new();
+        let mut edge_clusters = Vec::new();
+        let mut incident: HashMap<usize, Vec<usize>> = HashMap::new();
+        for e in &p.connections {
+            if require_owned && (!owned.contains(&e.src) || !owned.contains(&e.dst)) {
+                continue;
+            }
+            let clusters: Vec<usize> = p
+                .cluster_membership
+                .get(&e.src)
+                .into_iter()
+                .flatten()
+                .copied()
+                .filter(|c| {
+                    p.cluster_membership
+                        .get(&e.dst)
+                        .is_some_and(|v| v.contains(c))
+                })
+                .collect();
+            if clusters.is_empty() {
+                continue;
+            }
+            let idx = edges.len();
+            edges.push((e.src, e.dst, e.weight));
+            edge_clusters.push(clusters);
+            incident.entry(e.src).or_default().push(idx);
+            if e.dst != e.src {
+                incident.entry(e.dst).or_default().push(idx);
+            }
+        }
+        let mut result = Self {
+            grid_y,
+            grid_x,
+            edges,
+            edge_clusters,
+            incident,
+            usage: vec![vec![0u32; grid_y * grid_x * 4]; nc],
+            total_cong: vec![0u64; nc],
+            wire: 0,
+            affected_buf: Vec::new(),
+        };
+        for i in 0..result.edges.len() {
+            result.route_edge(p, s, i, true);
+        }
+        result
+    }
+
+    fn reset_state(&mut self, p: &PlacementProblem, s: &PlacementState) {
+        for u in &mut self.usage {
+            u.fill(0);
+        }
+        self.total_cong.fill(0);
+        self.wire = 0;
+        for i in 0..self.edges.len() {
+            self.route_edge(p, s, i, true);
+        }
+    }
+
+    #[inline]
+    fn route_edge(&mut self, p: &PlacementProblem, s: &PlacementState, idx: usize, add: bool) {
+        let (src, dst, weight) = self.edges[idx];
+        let a = p.fabric.chiplet_at(s.pos[&src]);
+        let b = p.fabric.chiplet_at(s.pos[&dst]);
+        if a == b {
+            return;
+        }
+        let dist = (a.0.abs_diff(b.0) + a.1.abs_diff(b.1)) as u64 * weight as u64;
+        let clusters = &self.edge_clusters[idx];
+        if add {
+            self.wire += dist * clusters.len() as u64;
+        } else {
+            self.wire -= dist * clusters.len() as u64;
+        }
+        let gx = self.grid_x;
+        for &cl in clusters {
+            let usage = &mut self.usage[cl];
+            let cong = &mut self.total_cong[cl];
+            let (mut r, mut c) = a;
+            while c != b.1 {
+                let (dir, nc) = if b.1 > c { (0, c + 1) } else { (1, c - 1) };
+                let slot = (r * gx + c) * 4 + dir;
+                let old = usage[slot];
+                let new = if add { old + weight } else { old - weight };
+                usage[slot] = new;
+                *cong = *cong + new.saturating_sub(1) as u64 - old.saturating_sub(1) as u64;
+                c = nc;
+            }
+            while r != b.0 {
+                let (dir, nr) = if b.0 > r { (2, r + 1) } else { (3, r - 1) };
+                let slot = (r * gx + c) * 4 + dir;
+                let old = usage[slot];
+                let new = if add { old + weight } else { old - weight };
+                usage[slot] = new;
+                *cong = *cong + new.saturating_sub(1) as u64 - old.saturating_sub(1) as u64;
+                r = nr;
+            }
+        }
+    }
+
+    fn transition(&mut self, p: &PlacementProblem, old: &PlacementState, new: &PlacementState) {
+        self.affected_buf.clear();
+        for (&g, &pos) in &new.pos {
+            if old.pos.get(&g) != Some(&pos) {
+                if let Some(edges) = self.incident.get(&g) {
+                    self.affected_buf.extend_from_slice(edges);
+                }
+            }
+        }
+        self.affected_buf.sort_unstable();
+        self.affected_buf.dedup();
+        for k in 0..self.affected_buf.len() {
+            let idx = self.affected_buf[k];
+            self.route_edge(p, old, idx, false);
+        }
+        for k in 0..self.affected_buf.len() {
+            let idx = self.affected_buf[k];
+            self.route_edge(p, new, idx, true);
+        }
+    }
+
+    fn score(&self) -> (u64, u64, u64) {
+        let mut peak = 0u64;
+        for u in &self.usage {
+            let m = u.iter().copied().max().unwrap_or(0).saturating_sub(1) as u64;
+            if m > peak {
+                peak = m;
+            }
+        }
+        let overlap: u64 = self.total_cong.iter().sum();
+        (peak, overlap, self.wire)
+    }
+}
+
 /// Abstract chiplet-link overlap, independent of internal tile offsets. This
 /// is a coarse placement proxy, not a shared-bandwidth or runtime rate model.
 fn coarse_score(p: &PlacementProblem, s: &PlacementState) -> (u64, u64, u64) {
-    let owned: HashSet<_> = p
-        .groups
-        .iter()
-        .filter(|g| g.chiplet_placement.is_some())
-        .map(|g| g.id)
-        .collect();
-    let mut peak = 0;
-    let mut overlap = 0;
-    let mut wire = 0;
-    for edges in p.connections_per_cluster() {
-        let mut map = CongestionMap::new();
-        for e in edges {
-            if p.fabric.chiplets.as_ref().is_none_or(|t|t.comm_offset.is_none()) && (!owned.contains(&e.src) || !owned.contains(&e.dst)) {
-                continue;
-            }
-            let a = p.fabric.chiplet_at(s.pos[&e.src]);
-            let b = p.fabric.chiplet_at(s.pos[&e.dst]);
-            map.route(a.0, a.1, b.0, b.1, e.weight);
-            wire += (a.0.abs_diff(b.0) + a.1.abs_diff(b.1)) as u64 * e.weight as u64;
-        }
-        peak = peak.max(map.max_congestion() as u64);
-        overlap += map.total_congestion() as u64;
-    }
-    (peak, overlap, wire)
+    CoarseCost::new(p, s).score()
 }
 
 /// Chiplet assignment followed by local macro placement with a configurable budget split.
@@ -1000,15 +1851,13 @@ fn two_stage(
             continue;
         }
         let coarse = stage == 0;
-        let score = |s: &PlacementState| {
-            if coarse {
-                coarse_score(p, s)
-            } else {
-                physical_score(s)
-            }
+        let mut coarse_cache = coarse.then(|| CoarseCost::new(p, &state));
+        let mut cache = (!coarse).then(|| IncrementalCost::new(p, &state));
+        let mut current = if let Some(cc) = &coarse_cache {
+            cc.score()
+        } else {
+            objective.evaluate(cache.as_ref().unwrap())
         };
-        let mut cache = IncrementalCost::new(p, &state);
-        let mut current = score(&state);
         let mut best = current;
         let mut best_state = state.clone();
         let stage_start = iter;
@@ -1023,13 +1872,26 @@ fn two_stage(
             })
             .map(|(&g, &pos)| (g, p.fabric.chiplet_at(pos)))
             .collect();
+        let fixed_tiles: HashSet<(usize, usize)> =
+            config.fixed_positions.values().copied().collect();
         let mut deltas = Vec::new();
         if stage_budgets[stage] > 0 && !p.groups.is_empty() {
             for _ in 0..64 {
                 let mut trial = state.clone();
                 moves.stage_propose(p, &mut trial, rng, coarse);
                 if legal(p, &trial, true) && anchors_unchanged(config, &trial) {
-                    let trial_score = score(&trial);
+                    let trial_score = if let Some(cc) = coarse_cache.as_mut() {
+                        cc.transition(p, &state, &trial);
+                        let v = cc.score();
+                        cc.transition(p, &trial, &state);
+                        v
+                    } else {
+                        let c = cache.as_mut().unwrap();
+                        c.transition(p, &state, &trial);
+                        let v = objective.evaluate(c);
+                        c.transition(p, &trial, &state);
+                        v
+                    };
                     let delta = stage_energy(trial_score, coarse, objective.score(trial_score))
                         - stage_energy(current, coarse, objective.score(current));
                     if delta > 0.0 {
@@ -1068,33 +1930,97 @@ fn two_stage(
             if reheated {
                 state = best_state.clone();
                 current = best;
-                cache = IncrementalCost::new(p, &state);
+                if let Some(cc) = coarse_cache.as_mut() {
+                    cc.reset_state(p, &state);
+                } else {
+                    cache.as_mut().unwrap().reset_state(p, &state);
+                }
                 epoch = next_epoch;
             }
             if reheated || (iter-stage_start) % 100 == 0 {
                 trace(if reheated {"reheat"} else {"sample"}, iter, epoch, temperature, current, best);
             }
-            let mut candidate = state.clone();
-            moves.stage_propose(p, &mut candidate, rng, coarse);
-            iter += 1;
-            if !coarse
-                && frozen
-                    .iter()
-                    .any(|(g, chip)| *chip != p.fabric.chiplet_at(candidate.pos[g]))
-            {
+            if !coarse {
+                // Fast in-place path for internal stage moves (identical RNG & semantics).
+                iter += 1;
+                let Some(&g) = moves.movable.choose(rng) else {
+                    continue;
+                };
+                let a = state.pos[&g];
+                let ty = p.fabric.tile_type_at(a.0, a.1);
+                let is_unowned = moves.unowned.contains(&g);
+                let sites = if is_unowned {
+                    &moves.global_by_type[&ty]
+                } else {
+                    let chip = p.fabric.chiplet_at(a);
+                    &moves.local[&(chip.0, chip.1, ty)]
+                };
+                let Some(b) = choose_other(sites, a, rng) else {
+                    continue;
+                };
+                if state.groups_at(a.0, a.1).is_empty() && state.groups_at(b.0, b.1).is_empty() {
+                    continue;
+                }
+                if fixed_tiles.contains(&a) || fixed_tiles.contains(&b) {
+                    continue;
+                }
+                let same_chip = p.fabric.chiplet_at(a) == p.fabric.chiplet_at(b);
+                if !same_chip {
+                    // Reject if any owned (frozen) group at a or b would change chiplet.
+                    let chip_a = p.fabric.chiplet_at(a);
+                    let chip_b = p.fabric.chiplet_at(b);
+                    let violates_frozen = state
+                        .groups_at(a.0, a.1)
+                        .iter()
+                        .any(|id| frozen.get(id).is_some_and(|&c| c != chip_b))
+                        || state
+                            .groups_at(b.0, b.1)
+                            .iter()
+                            .any(|id| frozen.get(id).is_some_and(|&c| c != chip_a));
+                    if violates_frozen {
+                        continue;
+                    }
+                }
+                let c = cache.as_mut().unwrap();
+                if same_chip {
+                    c.apply_same_chiplet_swap(p, &mut state, a, b);
+                } else {
+                    let moved: Vec<usize> = state
+                        .groups_at(a.0, a.1)
+                        .iter()
+                        .chain(state.groups_at(b.0, b.1))
+                        .copied()
+                        .collect();
+                    c.apply_in_place_move(p, &mut state, &moved, |s| swap_positions(s, a, b));
+                }
+                let trial = objective.evaluate(c);
+                let delta = stage_energy(trial, false, objective.score(trial))
+                    - stage_energy(current, false, objective.score(current));
+                if trial <= current || rng.gen::<f64>() < (-delta / temperature).exp() {
+                    current = trial;
+                    if trial < best {
+                        best = trial;
+                        best_state = state.clone();
+                        trace("improvement", iter, epoch, temperature, current, best);
+                    }
+                } else if same_chip {
+                    c.undo_last_same_chiplet_swap(p, &mut state, a, b);
+                } else {
+                    c.undo_last_in_place_move(p, &mut state, |s| swap_positions(s, a, b));
+                }
                 continue;
             }
+            let mut candidate = state.clone();
+            moves.stage_propose(p, &mut candidate, rng, true);
+            iter += 1;
             if candidate.pos == state.pos || !legal(p, &candidate, true) || !anchors_unchanged(config, &candidate) {
                 continue;
             }
-            let trial = if coarse {
-                coarse_score(p, &candidate)
-            } else {
-                cache.transition(p, &state, &candidate);
-                objective.evaluate(&cache)
-            };
-            let delta = stage_energy(trial, coarse, objective.score(trial))
-                - stage_energy(current, coarse, objective.score(current));
+            let cc = coarse_cache.as_mut().unwrap();
+            cc.transition(p, &state, &candidate);
+            let trial = cc.score();
+            let delta = stage_energy(trial, true, objective.score(trial))
+                - stage_energy(current, true, objective.score(current));
             if trial <= current || rng.gen::<f64>() < (-delta / temperature).exp() {
                 state = candidate;
                 current = trial;
@@ -1103,8 +2029,8 @@ fn two_stage(
                     best_state = state.clone();
                     trace("improvement", iter, epoch, temperature, current, best);
                 }
-            } else if !coarse {
-                cache.transition(p, &candidate, &state);
+            } else {
+                cc.transition(p, &candidate, &state);
             }
         }
         trace("stage_end", iter, epoch, last_temperature, current, best);
@@ -1149,10 +2075,7 @@ pub(super) fn anneal(problem: &PlacementProblem, config: &AnnealConfig) -> Place
         return two_stage(problem, config, state, &mut *rng);
     }
     let initial_state = state.clone();
-    let initial_cost = compute_cost(problem, &state).0;
-    let mut current_cost = initial_cost;
     let mut best_state = state.clone();
-    let mut history = vec![(0, current_cost)];
     let start = std::time::Instant::now();
     let mode = std::env::var("HWSIM_CHIPLET_ANNEAL_MODE").unwrap_or(DEFAULT_ANNEAL_MODE.into());
     assert!(
@@ -1201,10 +2124,31 @@ pub(super) fn anneal(problem: &PlacementProblem, config: &AnnealConfig) -> Place
             compute_cost(problem, s).0 + extra(s)
         }
     };
-    current_cost = full_score(&state);
+    let initial_cost = if physical {
+        objective.score(best_physical)
+    } else {
+        cache.cost() + extra(&state)
+    };
+    let mut current_cost = initial_cost;
     let mut best_cost = current_cost;
-    history[0].1 = current_cost;
+    let mut history = vec![(0, current_cost)];
     let incremental = mode == "incremental" || shared || mode == "balanced" || physical;
+    let fixed_tiles: HashSet<(usize, usize)> = config.fixed_positions.values().copied().collect();
+    let fixed_chips: HashSet<(usize, usize)> = config
+        .fixed_positions
+        .values()
+        .map(|&p| problem.fabric.chiplet_at(p))
+        .collect();
+    let has_bindings = problem
+        .fabric
+        .chiplets
+        .as_ref()
+        .is_some_and(|t| !t.bindings.is_empty());
+    let mut moved_buf: Vec<usize> = Vec::new();
+    let mut chips_scratch: Vec<(usize, usize)> = Vec::new();
+    let mut guided_edges_buf: Vec<usize> = Vec::new();
+    let mut guided_targets_buf: Vec<(usize, usize)> = Vec::new();
+    let mut touched_buf: Vec<(usize, usize)> = Vec::new();
     let mut t_init = (current_cost * 0.1).max(10.0);
     if [
         "cooling",
@@ -1222,12 +2166,75 @@ pub(super) fn anneal(problem: &PlacementProblem, config: &AnnealConfig) -> Place
     {
         let mut deltas = Vec::new();
         for _ in 0..128 {
-            let mut trial = state.clone();
-            moves.propose(problem, &mut trial, &mut *rng);
-            if legal(problem, &trial, true) {
-                let delta = full_score(&trial) - current_cost;
-                if delta > 0.0 {
-                    deltas.push(delta);
+            if physical && moves.grids.is_empty() {
+                match moves.propose_classified(problem, &state, &mut *rng, &mut chips_scratch) {
+                    ProposedMove::None => {}
+                    ProposedMove::LocalSwap(a, b) => {
+                        if !(state.groups_at(a.0, a.1).is_empty()
+                            && state.groups_at(b.0, b.1).is_empty())
+                        {
+                            cache.apply_same_chiplet_swap(problem, &mut state, a, b);
+                            let trial_cost = objective.score(objective.evaluate(&cache));
+                            cache.undo_last_same_chiplet_swap(problem, &mut state, a, b);
+                            let delta = trial_cost - current_cost;
+                            if delta > 0.0 {
+                                deltas.push(delta);
+                            }
+                        }
+                    }
+                    ProposedMove::ChipSwap { chips, count } => {
+                        let t = problem.fabric.chiplets.as_ref().unwrap();
+                        collect_chiplet_groups(&state, t, &chips[..count], &mut moved_buf);
+                        if !moved_buf.is_empty() {
+                            let ok = if has_bindings {
+                                for i in 1..count {
+                                    swap_two_chiplets(&mut state, t, chips[0], chips[i]);
+                                }
+                                let ok = legal(problem, &state, true);
+                                for i in (1..count).rev() {
+                                    swap_two_chiplets(&mut state, t, chips[0], chips[i]);
+                                }
+                                ok
+                            } else {
+                                true
+                            };
+                            if ok {
+                                cache.apply_in_place_move(problem, &mut state, &moved_buf, |s| {
+                                    for i in 1..count {
+                                        swap_two_chiplets(s, t, chips[0], chips[i]);
+                                    }
+                                });
+                                let trial_cost = objective.score(objective.evaluate(&cache));
+                                cache.undo_last_in_place_move(problem, &mut state, |s| {
+                                    for i in (1..count).rev() {
+                                        swap_two_chiplets(s, t, chips[0], chips[i]);
+                                    }
+                                });
+                                let delta = trial_cost - current_cost;
+                                if delta > 0.0 {
+                                    deltas.push(delta);
+                                }
+                            }
+                        }
+                    }
+                    ProposedMove::Grid => unreachable!(),
+                }
+            } else {
+                let mut trial = state.clone();
+                moves.propose(problem, &mut trial, &mut *rng);
+                if legal(problem, &trial, true) {
+                    let trial_cost = if physical {
+                        cache.transition(problem, &state, &trial);
+                        let v = objective.score(objective.evaluate(&cache));
+                        cache.transition(problem, &trial, &state);
+                        v
+                    } else {
+                        full_score(&trial)
+                    };
+                    let delta = trial_cost - current_cost;
+                    if delta > 0.0 {
+                        deltas.push(delta);
+                    }
                 }
             }
         }
@@ -1246,7 +2253,7 @@ pub(super) fn anneal(problem: &PlacementProblem, config: &AnnealConfig) -> Place
             let (next_epoch, temperature) = reheat_schedule(fraction, t_init, config.t_min);
             if next_epoch != epoch {
                 state = best_state.clone();
-                cache = IncrementalCost::new(problem, &state);
+                cache.reset_state(problem, &state);
                 current_cost = best_cost;
                 epoch = next_epoch;
             }
@@ -1254,26 +2261,176 @@ pub(super) fn anneal(problem: &PlacementProblem, config: &AnnealConfig) -> Place
         } else {
             t_init * (config.t_min / t_init).powf(fraction)
         };
+        let do_compound = compound && rng.gen_bool(0.2);
+        if incremental && !do_compound && mode != "baseline" && moves.grids.is_empty() {
+            let mv = moves.propose_classified(problem, &state, &mut *rng, &mut chips_scratch);
+            iter += 1;
+            match mv {
+                ProposedMove::None => {
+                    noops += 1;
+                    valid += 1;
+                    accepted += 1;
+                }
+                ProposedMove::LocalSwap(a, b) => {
+                    if state.groups_at(a.0, a.1).is_empty() && state.groups_at(b.0, b.1).is_empty()
+                    {
+                        noops += 1;
+                        valid += 1;
+                        accepted += 1;
+                    } else if fixed_tiles.contains(&a) || fixed_tiles.contains(&b) {
+                        continue;
+                    } else {
+                        valid += 1;
+                        cache.apply_same_chiplet_swap(problem, &mut state, a, b);
+                        let trial_physical = if physical {
+                            Some(objective.evaluate(&cache))
+                        } else {
+                            None
+                        };
+                        let cost = if let Some(tp) = trial_physical {
+                            objective.score(tp)
+                        } else {
+                            cache.cost() + extra(&state)
+                        };
+                        let delta = cost - current_cost;
+                        if delta <= 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
+                            accepted += 1;
+                            current_cost = cost;
+                            if if let Some(tp) = trial_physical {
+                                tp < best_physical
+                            } else {
+                                cost < best_cost
+                            } {
+                                best_cost = cost;
+                                best_physical =
+                                    trial_physical.unwrap_or_else(|| objective.evaluate(&cache));
+                                best_state = state.clone();
+                            }
+                        } else {
+                            cache.undo_last_same_chiplet_swap(problem, &mut state, a, b);
+                        }
+                    }
+                }
+                ProposedMove::ChipSwap { chips, count } => {
+                    let t = problem.fabric.chiplets.as_ref().unwrap();
+                    collect_chiplet_groups(&state, t, &chips[..count], &mut moved_buf);
+                    if moved_buf.is_empty() {
+                        noops += 1;
+                        valid += 1;
+                        accepted += 1;
+                    } else if chips[..count].iter().any(|c| fixed_chips.contains(c)) {
+                        continue;
+                    } else {
+                        if has_bindings {
+                            for i in 1..count {
+                                swap_two_chiplets(&mut state, t, chips[0], chips[i]);
+                            }
+                            let ok = legal(problem, &state, true);
+                            for i in (1..count).rev() {
+                                swap_two_chiplets(&mut state, t, chips[0], chips[i]);
+                            }
+                            if !ok {
+                                continue;
+                            }
+                        }
+                        valid += 1;
+                        cache.apply_in_place_move(problem, &mut state, &moved_buf, |s| {
+                            for i in 1..count {
+                                swap_two_chiplets(s, t, chips[0], chips[i]);
+                            }
+                        });
+                        let trial_physical = if physical {
+                            Some(objective.evaluate(&cache))
+                        } else {
+                            None
+                        };
+                        let cost = if let Some(tp) = trial_physical {
+                            objective.score(tp)
+                        } else {
+                            cache.cost() + extra(&state)
+                        };
+                        let delta = cost - current_cost;
+                        if delta <= 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
+                            accepted += 1;
+                            current_cost = cost;
+                            if if let Some(tp) = trial_physical {
+                                tp < best_physical
+                            } else {
+                                cost < best_cost
+                            } {
+                                best_cost = cost;
+                                best_physical =
+                                    trial_physical.unwrap_or_else(|| objective.evaluate(&cache));
+                                best_state = state.clone();
+                            }
+                        } else {
+                            cache.undo_last_in_place_move(problem, &mut state, |s| {
+                                for i in (1..count).rev() {
+                                    swap_two_chiplets(s, t, chips[0], chips[i]);
+                                }
+                            });
+                        }
+                    }
+                }
+                ProposedMove::Grid => unreachable!(),
+            }
+            if iter % 1000 == 0 {
+                history.push((iter, current_cost));
+            }
+            continue;
+        }
         let mut candidate = state.clone();
-        if compound && rng.gen_bool(0.2) {
-            if !moves.guided(problem, &mut candidate, &mut *rng) {
+        let mut cache_at_candidate = false;
+        let mut already_checked_legal = false;
+        if do_compound {
+            if !moves.guided_into(
+                problem,
+                &mut candidate,
+                &mut *rng,
+                &mut guided_edges_buf,
+                &mut guided_targets_buf,
+            ) {
                 moves.propose(problem, &mut candidate, &mut *rng);
             }
-            if legal(problem, &candidate, true) && anchors_unchanged(config,&candidate) {
-                let mut touched: Vec<_> = problem
-                    .groups
-                    .iter()
-                    .filter(|g| state.pos[&g.id] != candidate.pos[&g.id])
-                    .flat_map(|g| {
-                        [
-                            problem.fabric.chiplet_at(state.pos[&g.id]),
-                            problem.fabric.chiplet_at(candidate.pos[&g.id]),
-                        ]
-                    })
-                    .collect();
-                touched.sort_unstable();
-                touched.dedup();
-                moves.polish(problem, &mut candidate, &touched);
+            let pre_legal = (!has_bindings && moves.grids.is_empty())
+                || legal(problem, &candidate, true);
+            if pre_legal && anchors_unchanged(config, &candidate) {
+                already_checked_legal = true;
+                moved_buf.clear();
+                touched_buf.clear();
+                for g in &problem.groups {
+                    let old_p = state.pos[&g.id];
+                    let new_p = candidate.pos[&g.id];
+                    if old_p != new_p {
+                        moved_buf.push(g.id);
+                        touched_buf.push(problem.fabric.chiplet_at(old_p));
+                        touched_buf.push(problem.fabric.chiplet_at(new_p));
+                    }
+                }
+                touched_buf.sort_unstable();
+                touched_buf.dedup();
+                if incremental {
+                    cache.transition_moved(problem, &state, &candidate, &moved_buf);
+                    moves.polish_with_cache(
+                        problem,
+                        &mut candidate,
+                        &touched_buf,
+                        &objective,
+                        &mut cache,
+                        &mut moved_buf,
+                    );
+                    cache_at_candidate = true;
+                } else {
+                    moves.polish(problem, &mut candidate, &touched_buf);
+                }
+            } else {
+                // Pre-polish proposal already failed legal or anchors_unchanged;
+                // polish did not run, so candidate is still invalid.
+                iter += 1;
+                if candidate.pos == state.pos {
+                    noops += 1;
+                }
+                continue;
             }
         } else if mode != "baseline" {
             moves.propose(problem, &mut candidate, &mut *rng);
@@ -1328,17 +2485,31 @@ pub(super) fn anneal(problem: &PlacementProblem, config: &AnnealConfig) -> Place
             }
         }
         iter += 1;
-        if candidate.pos == state.pos {
+        if already_checked_legal {
+            if moved_buf.iter().all(|g| candidate.pos[g] == state.pos[g]) {
+                noops += 1;
+            }
+        } else if candidate.pos == state.pos {
             noops += 1;
         }
-        if !legal(problem, &candidate, true) || !anchors_unchanged(config,&candidate) {
+        if (!already_checked_legal && !legal(problem, &candidate, true))
+            || !anchors_unchanged(config, &candidate)
+        {
+            if cache_at_candidate {
+                cache.transition_moved(problem, &candidate, &state, &moved_buf);
+            }
             continue;
         }
         valid += 1;
+        let mut trial_physical = None;
         let cost = if incremental {
-            cache.transition(problem, &state, &candidate);
+            if !cache_at_candidate {
+                cache.transition(problem, &state, &candidate);
+            }
             if physical {
-                objective.score(objective.evaluate(&cache))
+                let tp = objective.evaluate(&cache);
+                trial_physical = Some(tp);
+                objective.score(tp)
             } else {
                 cache.cost() + extra(&candidate)
             }
@@ -1351,16 +2522,20 @@ pub(super) fn anneal(problem: &PlacementProblem, config: &AnnealConfig) -> Place
             state = candidate;
             current_cost = cost;
             if if physical {
-                objective.evaluate(&cache) < best_physical
+                trial_physical.unwrap() < best_physical
             } else {
                 cost < best_cost
             } {
                 best_cost = cost;
-                best_physical = objective.evaluate(&cache);
+                best_physical = trial_physical.unwrap_or_else(|| objective.evaluate(&cache));
                 best_state = state.clone();
             }
         } else if incremental {
-            cache.transition(problem, &candidate, &state);
+            if cache_at_candidate {
+                cache.transition_moved(problem, &candidate, &state, &moved_buf);
+            } else {
+                cache.transition(problem, &candidate, &state);
+            }
         }
         if iter % 1000 == 0 {
             history.push((iter, current_cost));
@@ -1370,9 +2545,16 @@ pub(super) fn anneal(problem: &PlacementProblem, config: &AnnealConfig) -> Place
         legal(problem, &best_state, true),
         "final chiplet placement violates constraints"
     );
-    let (_, breakdown) = compute_cost(problem, &best_state);
-    let cost = full_score(&best_state);
-    let initial_cost = full_score(&initial_state);
+    cache.reset_state(problem, &best_state);
+    let total_wirelength: u32 = cache.wl.iter().copied().sum();
+    let total_congestion: u32 = cache.maps.iter().map(|m| m.total_congestion()).sum();
+    let max_congestion: u32 = cache.maps.iter().map(|m| m.max_congestion()).max().unwrap_or(0);
+    let congested_links: usize = cache.maps.iter().map(|m| m.congested_link_count()).sum();
+    let cost = if physical {
+        objective.score(objective.evaluate(&cache))
+    } else {
+        cache.cost() + extra(&best_state)
+    };
     history.push((iter, cost));
     println!("Chiplet constrained annealing: {iter} proposals, initial cost {initial_cost:.1}, final {cost:.1}");
     println!(
@@ -1386,10 +2568,10 @@ pub(super) fn anneal(problem: &PlacementProblem, config: &AnnealConfig) -> Place
         initial_cost,
         state: best_state,
         cost,
-        total_wirelength: breakdown.total_wirelength,
-        total_congestion: breakdown.total_congestion,
-        max_congestion: breakdown.max_congestion,
-        congested_links: breakdown.congested_links,
+        total_wirelength,
+        total_congestion,
+        max_congestion,
+        congested_links,
         cost_history: history,
         final_fabric: Some(problem.fabric.clone()),
     }

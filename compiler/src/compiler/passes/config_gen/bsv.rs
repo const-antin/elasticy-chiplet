@@ -5,6 +5,7 @@
 
 use std::path::Path;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 
 use dam::channel::ChannelID;
 use crate::compiler::{
@@ -323,8 +324,8 @@ pub fn emit_compute_union(c: &ComputeCfg) -> String {
         ComputeCfg::Accum{opc_tok,rank,init_value,input_idx,output_idx} =>
             format!("tagged Valid (tagged Tag_Accum AccumulateConfig {{ opc: {}, rank: {}, init: unpack(truncate(16'h{:04x})), input_idx: {}, output_idx: {} }})",
                 opc_tok, bsv_u32(*rank), init_value, bsv_u32((*input_idx).try_into().unwrap()), bsv_u32((*output_idx).try_into().unwrap())),
-        ComputeCfg::AccumBigTile{opc_tok,rank,input_idx,partial_input_idx,partial_output_idx,output_idx} =>
-            format!("tagged Valid (tagged Tag_AccumBigTile AccumulateBigTileConfig {{ opc: {}, rank: {}, input_idx: {}, partial_input_idx: {}, partial_output_idx: {}, output_idx: {} }})",
+        ComputeCfg::AccumLogicalTile{opc_tok,rank,input_idx,partial_input_idx,partial_output_idx,output_idx} =>
+            format!("tagged Valid (tagged Tag_AccumLogicalTile AccumulateLogicalTileConfig {{ opc: {}, rank: {}, input_idx: {}, partial_input_idx: {}, partial_output_idx: {}, output_idx: {} }})",
                 opc_tok, bsv_u32(*rank), bsv_i32(*input_idx), bsv_i32(*partial_input_idx), bsv_i32(*partial_output_idx), bsv_i32(*output_idx)),
     }
 }
@@ -339,7 +340,7 @@ pub(crate) fn emit_io_union(c: &super::address_stream::BsvIo) -> (String, bool) 
         BsvIo::Stream(c) => {
             // Pad all dimensions together: inactive axes precede graph axes.
             // Hardware dimension 7 is fastest, and the last two active axes
-            // describe physical subtiles. Never remove graph singleton axes.
+            // describe physical tiles. Never remove graph singleton axes.
             let pad = |items: Vec<String>, zero: &str| {
                 let mut full = vec![zero.to_string(); 8 - items.len()];
                 full.extend(items);
@@ -356,6 +357,14 @@ pub(crate) fn emit_io_union(c: &super::address_stream::BsvIo) -> (String, bool) 
 }
 
 pub(crate) fn emit_pmu_union(c: &PMUCfg) -> String {
+    let min_storage_limit = std::env::var("HWSIM_MIN_STORAGE_LIMIT")
+        .ok()
+        .and_then(|v| v.parse::<u32>().ok())
+        .unwrap_or(0);
+    emit_pmu_union_with_min_storage(c, min_storage_limit)
+}
+
+fn emit_pmu_union_with_min_storage(c: &PMUCfg, min_storage_limit: u32) -> String {
     match c {
         PMUCfg::Shuffle { data_input_idx, index_input_idx, data_output_idx, index_output_idx, rank, logical_rank, num_buckets } => {
             format!("tagged Valid (tagged Tag_Shuffle ShuffleConfig {{ data_input_idx: {}, index_input_idx: {}, data_output_idx: {}, index_output_idx: {}, num_buckets: {}, rank: {}, logical_rank: {}, index_offset: 0, evict_priority: tagged Valid 0 }})", data_input_idx, index_input_idx, data_output_idx, index_output_idx, num_buckets, rank, logical_rank)
@@ -396,10 +405,7 @@ pub(crate) fn emit_pmu_union(c: &PMUCfg) -> String {
                 // buffer can hold the crossing volume. Measured on C=2: the
                 // merge's Div sits in a storage_limit=10 Bufferize feeding a
                 // later-phase PMU, so it wedges after ~10 tiles.
-                sl  = bsv_u32(std::cmp::max(
-                        *storage_limit,
-                        std::env::var("HWSIM_MIN_STORAGE_LIMIT").ok()
-                            .and_then(|v| v.parse::<u32>().ok()).unwrap_or(0))),
+                sl  = bsv_u32(std::cmp::max(*storage_limit, min_storage_limit)),
                 ep  = format!("tagged Valid {}", bsv_u32(*evict_priority as u32)),
                 ar  = bsv_maybe_u32(*accum_rank),
                 rc  = *repeat_count,
@@ -493,13 +499,13 @@ impl ConvertPackedToDynamicBluespecPass {
             return !map_is_matmul(m);
         }
         n.as_any().downcast_ref::<nodes::Accum>().is_some()
-            || n.as_any().downcast_ref::<nodes::AccumBigTile>().is_some()
+            || n.as_any().downcast_ref::<nodes::AccumLogicalTile>().is_some()
             || n.as_any().is::<nodes::AccumRetile>()
             || n.as_any().is::<nodes::RetileStreamify>()
             || n.as_any().is::<nodes::TiledRetileStreamify>()
             || n.as_any().is::<nodes::RowWiseAppend>()
             || n.as_any().is::<nodes::ColWiseAppend>()
-            || n.as_any().is::<nodes::BigAccumRetile>()
+            || n.as_any().is::<nodes::LogicalTileAccumRetile>()
 
     }
     fn is_io(n:&Box<dyn Node>)->bool{
@@ -530,7 +536,7 @@ impl ConvertPackedToDynamicBluespecPass {
             assert!(!node.as_any().is::<nodes::Scan>(),
                 "PackedConfigs.bsv: Scan {} was not lowered into hardware operators", node.get_id());
         }
-        // Every group arrives already tagged with a canonical hardware tile
+        // Every group arrives already tagged with a canonical physical tile
         // template name/type-composition (see `packing::hardware_groups()`,
         // the single source of truth, mirrored in Reconfigurable_Any.bsv) --
         // the packing annealer builds groups exclusively from that template set, so no re-classification
@@ -566,24 +572,41 @@ impl ConvertPackedToDynamicBluespecPass {
             m
         };
 
-        // Diagnose orphaned input channels (inputs with no producer)
-        {
-            let mut all_outputs: HashSet<ChannelID> = HashSet::new();
-            for n in nodes.iter() {
-                for ch in n.get_outputs() { all_outputs.insert(ch); }
+        // Single pass over `nodes`: collect all outputs (for orphan check),
+        // single-consumer map (`ch_consumer`), and channel universe (`self.channel_map`).
+        let mut all_outputs: HashSet<ChannelID> = HashSet::with_capacity(nodes.len());
+        let mut ch_consumer: HashMap<ChannelID, usize> = HashMap::with_capacity(nodes.len());
+        let mut all_channels: HashSet<ChannelID> = HashSet::with_capacity(nodes.len() * 2);
+        for (i, n) in nodes.iter().enumerate() {
+            for ch in n.get_outputs() {
+                all_outputs.insert(ch);
+                all_channels.insert(ch);
             }
-            for (gi, (_, nids, _)) in groups.iter().enumerate() {
-                for &nid in nids {
-                    for ch in nodes[nid].get_inputs() {
-                        if !all_outputs.contains(&ch) && !ch_k.contains_key(&ch) {
-                            // Full debug, not just the type name: an orphaned
-                            // input is almost always a wiring bug, and the op
-                            // (which Map? which func?) is what identifies it.
-                            let full = format!("{:?}", nodes[nid]);
-                            let desc: String = full.chars().take(320).collect();
-                            eprintln!("WARNING: node {} ({}) in group {} has input {:?} with no producer in graph",
-                                nid, desc, gi, ch);
-                        }
+            for ch in n.get_inputs() {
+                all_channels.insert(ch);
+                if ch_consumer.insert(ch, i).is_some() {
+                    panic!("Channel {:?} has multiple consumers", ch);
+                }
+            }
+        }
+        self.channel_map = all_channels
+            .into_iter()
+            .enumerate()
+            .map(|(i, ch)| (ch, i as i32))
+            .collect();
+
+        // Diagnose orphaned input channels (inputs with no producer)
+        for (gi, (_, nids, _)) in groups.iter().enumerate() {
+            for &nid in nids {
+                for ch in nodes[nid].get_inputs() {
+                    if !all_outputs.contains(&ch) && !ch_k.contains_key(&ch) {
+                        // Full debug, not just the type name: an orphaned
+                        // input is almost always a wiring bug, and the op
+                        // (which Map? which func?) is what identifies it.
+                        let full = format!("{:?}", nodes[nid]);
+                        let desc: String = full.chars().take(320).collect();
+                        eprintln!("WARNING: node {} ({}) in group {} has input {:?} with no producer in graph",
+                            nid, desc, gi, ch);
                     }
                 }
             }
@@ -620,7 +643,6 @@ impl ConvertPackedToDynamicBluespecPass {
         let local_sids = super::super::local_stream_ids::allocate_local_stream_ids(
             groups.len(), placement, stream_capacity)
             .unwrap_or_else(|error| panic!("cannot emit scheduler stream IDs: {error}"));
-        let global_to_typed_sid: HashMap<usize, u32> = local_sids.into_iter().enumerate().collect();
 
         // [T2] sid -> node mapping. The `sid` in interconnect flit traces is the
         // group's index WITHIN its physical location, so a trace alone cannot tell
@@ -642,22 +664,29 @@ impl ConvertPackedToDynamicBluespecPass {
                 let (row, col) = placement[&gid];
                 eprintln!("[SID_MAP] {} sid={} gid={} ctx={:?} loc=({},{}) nodes=[{}]",
                           ctok.replace("ComputeType_", ""),
-                          global_to_typed_sid[&gid], gid, ctx, col, row, kinds.join(","));
+                          local_sids[gid], gid, ctx, col, row, kinds.join(","));
             }
         }
 
-        let order_index_map: HashMap<usize, usize> = {
+        let group_ctxs: Vec<usize> = groups
+            .iter()
+            .map(|(_, node_ids, _)| {
+                node_ids
+                    .iter()
+                    .filter_map(|&nid| nodes[nid].get_meta().context)
+                    .next()
+                    .unwrap_or(0)
+            })
+            .collect();
+
+        let order_index_vec: Vec<usize> = {
             let mut loc_groups: HashMap<(usize, usize), Vec<(usize, usize)>> = HashMap::new();
-            for (sid, (_, node_ids, _)) in groups.iter().enumerate() {
+            for (sid, _) in groups.iter().enumerate() {
                 if let Some(&pos) = placement.get(&sid) {
-                    let rank_key = node_ids.iter()
-                        .filter_map(|&nid| nodes[nid].get_meta().context)
-                        .next()
-                        .unwrap_or(0);
-                    loc_groups.entry(pos).or_default().push((rank_key, sid));
+                    loc_groups.entry(pos).or_default().push((group_ctxs[sid], sid));
                 }
             }
-            let mut map = HashMap::new();
+            let mut vec = vec![0usize; groups.len()];
             for entries in loc_groups.values_mut() {
                 entries.sort();
                 // Entries sharing the same rank_key (i.e. contexts merged
@@ -676,15 +705,15 @@ impl ConvertPackedToDynamicBluespecPass {
                         assert!(rank < stream_capacity as usize,
                             "scheduler order index {} exceeds {} configuration slots", rank, stream_capacity);
                     }
-                    map.insert(sid, rank);
+                    vec[sid] = rank;
                     last_key = Some(key);
                 }
             }
-            map
+            vec
         };
 
         // Header — import Any + all template packages from ./templates path (add -p +:<name>/templates to bsc)
-        let mut pkg = String::new();
+        let mut pkg = String::with_capacity(groups.len() * 1024 + 4096);
         pkg.push_str("package PackedConfigs;\n");
         pkg.push_str("import Reconfigurable_Any::*;\n");
         // for t in &to_import { pkg.push_str(&format!("import Reconfigurable_{}::*;\n", t)); }
@@ -695,75 +724,134 @@ impl ConvertPackedToDynamicBluespecPass {
         );
 
         emit_vec_from_list_pad_helper(&mut pkg);
-
-        // channels universe (channel_map retained for caller)
-        let outs: HashSet<ChannelID> = nodes.iter().flat_map(|n| n.get_outputs()).collect();
-        let ins:  HashSet<ChannelID> = nodes.iter().flat_map(|n| n.get_inputs()).collect();
-        let all: HashSet<ChannelID> = ins.union(&outs).cloned().collect();
-        self.channel_map = all.iter().enumerate().map(|(i, ch)| (ch.clone(), i as i32)).collect();
         
         // Group Configurations
         pkg.push_str("\n// Group Configurations\n");
         // Sidecar: map each group-external interconnect edge's destination
         // GlobalPortID (sid, compute_type, pid) back to its cross-simulator
         // correlation tag. Written to bluesim_channel_map.json below.
-        let mut channel_map_entries: Vec<serde_json::Value> = Vec::new();
+        // Fields are in exact alphabetical order to match `serde_json::json!` output bit-for-bit.
+        #[derive(serde::Serialize)]
+        struct ChannelMapEntry<'a> {
+            channel_id: String,
+            corr_key: Option<String>,
+            dst_ct: &'a str,
+            dst_gid: usize,
+            dst_pid: u32,
+            dst_sid: u32,
+            dst_x: usize,
+            dst_y: usize,
+            src_gid: usize,
+        }
+        #[derive(serde::Serialize)]
+        struct ChannelMapDoc<'a> {
+            edges: Vec<ChannelMapEntry<'a>>,
+        }
+        let mut channel_map_entries: Vec<ChannelMapEntry<'_>> = Vec::with_capacity(groups.len() * 2);
         // Layout each fixed pipeline once. Re-solving every scan for every
         // emitted group makes whole-layer codegen needlessly quadratic.
         let local_layouts:Vec<_>=groups.iter().map(|(_,ids,types)| {
             if port_assignment::is_routed(types) {Some(port_assignment::routed_layout(nodes,ids,types,&[]).expect("invalid local layout"))}else{None}
         }).collect();
-            // node index -> group id
-            let mut node_to_group: HashMap<usize, usize> = HashMap::new();
-            for (gid, (_, node_ids, _)) in groups.iter().enumerate() {
-                for &nid in node_ids {
-                    node_to_group.insert(nid, gid);
-                }
+        // Dense node index -> group id and node index -> position within its group.
+        let mut node_to_group: Vec<Option<usize>> = vec![None; nodes.len()];
+        for (gid, (_, node_ids, _)) in groups.iter().enumerate() {
+            for &nid in node_ids {
+                node_to_group[nid] = Some(gid);
             }
+        }
 
-            // node index -> position within its group. MUST use the same
-            // canonical hardware-stage order as port_assignment::assign_ports
-            // (raw node_ids reflects packing-time insertion order, not the
-            // template's fixed role sequence -- see canonical_stage_order),
-            // or a same-group self-loop/backedge can be misclassified as a
-            // purely-internal edge and silently dropped from `targets`.
-            let mut node_to_pos: HashMap<usize, usize> = HashMap::new();
-            for (gid, (_, node_ids, group_nts)) in groups.iter().enumerate() {
-                for (pos, &nid) in if port_assignment::is_scan(group_nts) {local_layouts[gid].as_ref().unwrap().slots.iter().flatten().copied().collect()} else {port_assignment::canonical_stage_order(nodes,node_ids,group_nts)}.iter().enumerate() {
-                    node_to_pos.insert(nid, pos);
+        // node index -> position within its group. MUST use the same
+        // canonical hardware-stage order as port_assignment::assign_ports
+        // (raw node_ids reflects packing-time insertion order, not the
+        // template's fixed role sequence -- see canonical_stage_order),
+        // or a same-group self-loop/backedge can be misclassified as a
+        // purely-internal edge and silently dropped from `targets`.
+        let mut node_to_pos: Vec<Option<usize>> = vec![None; nodes.len()];
+        for (gid, (_, node_ids, group_nts)) in groups.iter().enumerate() {
+            if port_assignment::is_scan(group_nts) {
+                for (pos, nid) in local_layouts[gid].as_ref().unwrap().slots.iter().flatten().copied().enumerate() {
+                    node_to_pos[nid] = Some(pos);
+                }
+            } else {
+                for (pos, nid) in port_assignment::canonical_stage_order(nodes, node_ids, group_nts).into_iter().enumerate() {
+                    node_to_pos[nid] = Some(pos);
                 }
             }
+        }
 
-            // channel -> consumer node index (single-consumer)
-            let mut ch_consumer: HashMap<ChannelID, usize> = HashMap::new();
-            for (i, n) in nodes.iter().enumerate() {
-                for ch in n.get_inputs() {
-                    if ch_consumer.insert(ch.clone(), i).is_some() {
-                        panic!("Channel {:?} has multiple consumers", ch);
-                    }
-                }
-            }
+        let mock_tensor_readers = std::env::var("HWSIM_BSV_MOCK_TENSOR_READERS").as_deref() == Ok("1");
+        let min_storage_limit: u32 = std::env::var("HWSIM_MIN_STORAGE_LIMIT")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(0);
+        let pmu_env_cfg = PmuEnvConfig::from_env();
+        let empty_internal_tokens: HashSet<ChannelID> = HashSet::new();
+
         for (sid, (gname, node_ids, nts)) in groups.iter().enumerate() {
             let mut ready_signal = false;
             let scan=gname=="PMU_SCAN";
             let comm=&local_layouts[sid];
             let op_out=comm.as_ref().map(|c| &c.local_outputs).unwrap_or(&ch_k);
             let op_in=comm.as_ref().map(|c| &c.local_inputs).unwrap_or(&in_lane);
-            let meta_by = collect_meta_cfg_for_group(nodes, node_ids, op_out, op_in);
-            let comp_by = collect_compute_cfg_for_group(nodes, node_ids, op_out, op_in);
-            let mut io_by = super::address_stream::collect(nodes, node_ids, &ch_k, &in_lane, &ch_to_dst, sid, self.tile_size);
-            if std::env::var("HWSIM_BSV_MOCK_TENSOR_READERS").as_deref() == Ok("1") {
+
+            // Classify nodes into queues in a single pass (mutually exclusive categories).
+            let mut q_io: Vec<usize> = Vec::new();
+            let mut q_meta: Vec<usize> = Vec::new();
+            let mut q_cu: Vec<usize> = Vec::new();
+            let mut q_pmu: Vec<usize> = Vec::new();
+            let mut q_mmu: Vec<usize> = Vec::new();
+            for &ix in node_ids {
+                let n = &nodes[ix];
+                if Self::is_pmu(n) {
+                    q_pmu.push(ix);
+                } else if Self::is_matmul(n) {
+                    q_mmu.push(ix);
+                } else if Self::is_io(n) {
+                    q_io.push(ix);
+                } else if Self::is_compute(n) {
+                    q_cu.push(ix);
+                } else if Self::is_meta(n) {
+                    q_meta.push(ix);
+                }
+            }
+
+            let owned_internal_tokens;
+            let internal_tokens: &HashSet<ChannelID> = if !q_pmu.is_empty() {
+                owned_internal_tokens = internal_pmu_token_channels_with_consumers(nodes, node_ids, &ch_consumer);
+                &owned_internal_tokens
+            } else {
+                &empty_internal_tokens
+            };
+
+            let meta_by = if !q_meta.is_empty() {
+                collect_meta_cfg_for_group_with_internal(nodes, node_ids, op_out, op_in, internal_tokens)
+            } else {
+                HashMap::new()
+            };
+            let comp_by = if !q_cu.is_empty() {
+                collect_compute_cfg_for_group(nodes, node_ids, op_out, op_in)
+            } else {
+                HashMap::new()
+            };
+            let mut io_by = if !q_io.is_empty() {
+                super::address_stream::collect(nodes, node_ids, &ch_k, &in_lane, &ch_to_dst, sid, self.tile_size)
+            } else {
+                HashMap::new()
+            };
+            if mock_tensor_readers {
                 for io in io_by.values_mut() { super::address_stream::mock_tensor_reader(io); }
             }
-            let pmu_by  = collect_pmu_cfg_for_group(nodes, node_ids, op_out, op_in, sid);
-            let mmu_by  = collect_mmu_cfg_for_group(nodes, node_ids, &ch_k, &ch_to_dst, sid);
-
-            // queues by type
-            let q_io: Vec<usize> = node_ids.iter().copied().filter(|&ix| Self::is_io(&nodes[ix])).collect();
-            let q_meta: Vec<usize> = node_ids.iter().copied().filter(|&ix| Self::is_meta(&nodes[ix])).collect();
-            let q_cu: Vec<usize> = node_ids.iter().copied().filter(|&ix| Self::is_compute(&nodes[ix])).collect();
-            let q_pmu: Vec<usize> = node_ids.iter().copied().filter(|&ix| Self::is_pmu(&nodes[ix])).collect();
-            let q_mmu: Vec<usize> = node_ids.iter().copied().filter(|&ix| Self::is_matmul(&nodes[ix])).collect();
+            let pmu_by = if !q_pmu.is_empty() {
+                collect_pmu_cfg_for_group_fast(nodes, node_ids, op_out, op_in, sid, internal_tokens, &ch_consumer, &pmu_env_cfg)
+            } else {
+                HashMap::new()
+            };
+            let mmu_by = if !q_mmu.is_empty() {
+                collect_mmu_cfg_for_group(nodes, node_ids, &ch_k, &ch_to_dst, sid)
+            } else {
+                HashMap::new()
+            };
 
             let (mut i_meta, mut i_cu, mut i_io, mut i_pmu, mut i_mmu) = (0usize, 0usize, 0usize, 0usize, 0usize);
 
@@ -818,7 +906,7 @@ impl ConvertPackedToDynamicBluespecPass {
                             let idx = if scan {scan_node.unwrap()} else {let n=q_pmu[i_pmu]; i_pmu += 1;n};
                             let id  = nodes[idx].get_id();
                             let cfg = if let Some(cc) = pmu_by.get(&id) {
-                                emit_pmu_union(cc)
+                                emit_pmu_union_with_min_storage(cc, min_storage_limit)
                             } else {
                                 format!("tagged Invalid /* missing pmu cfg id {} */", id)
                             };
@@ -910,7 +998,6 @@ impl ConvertPackedToDynamicBluespecPass {
             let group_ports=if gname=="COMM" {12} else {MAX_PORTS};
             let gname=if scan {"PMU_3META_COMPUTE"} else {gname.as_str()};
             let mut targets_slots: Vec<String> = vec!["tagged Invalid".to_string(); group_ports as usize];
-            let internal_tokens = internal_pmu_token_channels(nodes, node_ids);
 
             for &pidx in node_ids {
                 for ch in nodes[pidx].get_outputs() {
@@ -918,15 +1005,15 @@ impl ConvertPackedToDynamicBluespecPass {
                     // only edges that actually have a consumer can be routed
                     let Some(&cidx) = ch_consumer.get(&ch) else { continue; };
 
-                    let Some(&dg) = node_to_group.get(&cidx) else { continue; };
+                    let Some(dg) = node_to_group[cidx] else { continue; };
 
                     // include if cross-group OR same-group backedge/self-loop
                     let include = if dg != sid {
                         true
                     } else {
                         // same group: backedge iff producer pos >= consumer pos
-                        let ppos = *node_to_pos.get(&pidx).expect("missing producer pos");
-                        let cpos = *node_to_pos.get(&cidx).expect("missing consumer pos");
+                        let ppos = node_to_pos[pidx].expect("missing producer pos");
+                        let cpos = node_to_pos[cidx].expect("missing consumer pos");
                         (comm.is_none() || scan) && ppos >= cpos
                     };
 
@@ -944,7 +1031,7 @@ impl ConvertPackedToDynamicBluespecPass {
                         panic!("two group edges share output port {} in group {}", k, sid);
                     }
 
-                    let typed_sid = global_to_typed_sid[&dg];
+                    let typed_sid = local_sids[dg];
                     // Embed the target's physical location so the scheduler no longer needs a
                     // sid->location table; placement maps group id -> (row, col).
                     let &(drow, dcol) = placement.get(&dg)
@@ -957,23 +1044,23 @@ impl ConvertPackedToDynamicBluespecPass {
                     // Record the destination GlobalPortID -> correlation tag so
                     // bluesim interconnect flits (which carry dst sid/ct/pid) can
                     // be matched back to dfsim edges by corr_key.
-                    channel_map_entries.push(serde_json::json!({
-                        "dst_sid": typed_sid,
-                        "dst_ct": group_ctoks[dg],
-                        "dst_pid": dst_pid,
-                        "dst_x": dcol,
-                        "dst_y": drow,
-                        "corr_key": crate::compiler::graph::channel_provenance::corr_key(&ch),
-                        "channel_id": format!("{:?}", ch),
-                        "src_gid": sid,
-                        "dst_gid": dg,
-                    }));
+                    channel_map_entries.push(ChannelMapEntry {
+                        channel_id: format!("{:?}", ch),
+                        corr_key: crate::compiler::graph::channel_provenance::corr_key(&ch),
+                        dst_ct: group_ctoks[dg].as_str(),
+                        dst_gid: dg,
+                        dst_pid,
+                        dst_sid: typed_sid,
+                        dst_x: dcol,
+                        dst_y: drow,
+                        src_gid: sid,
+                    });
                 }
             }
 
             let targets_list = bsv_list(&targets_slots);
 
-            let typed_sid = global_to_typed_sid[&sid];
+            let typed_sid = local_sids[sid];
             fields.push(format!("    id: StreamID{{ id:{}, compute_type: {} }},", typed_sid, group_ctoks[sid]));
             fields.push(format!("    targets: vecFromListPad({}, tagged Invalid),", targets_list));
             fields.push(format!("    ready: {},", bsv_bool(ready_signal)));
@@ -985,55 +1072,44 @@ impl ConvertPackedToDynamicBluespecPass {
             } else {
                 fields.push("    placement: tagged Invalid,".to_string());
             }
-            let oi = order_index_map.get(&sid).copied().unwrap_or(0);
+            let oi = order_index_vec[sid];
             fields.push(format!("    order_index: {}", oi));
 
-            pkg.push_str(&format!(
-                "Reconfigurable{}_Config config_{} = Reconfigurable{}_Config {{\n{}\n }};\n",
-                gname.replace('-', "_"), sid, gname.replace('-', "_"), fields.join("\n")
-            ));
+            let gname_clean = gname.replace('-', "_");
+            let _ = writeln!(
+                pkg,
+                "Reconfigurable{gname_clean}_Config config_{sid} = Reconfigurable{gname_clean}_Config {{\n{}\n }};",
+                fields.join("\n")
+            );
         }
 
         // Build emission order: sorted by context ascending (lowest first),
         // then by original index for stability within the same context.
         let mut emit_order: Vec<usize> = (0..groups.len()).collect();
-        emit_order.sort_by(|&a, &b| {
-            let ctx_a = groups[a].1.iter()
-                .filter_map(|&nid| nodes[nid].get_meta().context)
-                .next().unwrap_or(0);
-            let ctx_b = groups[b].1.iter()
-                .filter_map(|&nid| nodes[nid].get_meta().context)
-                .next().unwrap_or(0);
-            ctx_a.cmp(&ctx_b).then_with(|| a.cmp(&b))
-        });
+        emit_order.sort_by(|&a, &b| group_ctxs[a].cmp(&group_ctxs[b]).then_with(|| a.cmp(&b)));
 
         // Smoke encoder (block in chunks of 16 to keep case stmts small)
         let num = groups.len() as u32;
         let block: u32 = 16;
         let nblocks = (num + block - 1) / block;
 
-        let mut outer = String::new();
+        let mut outer = String::with_capacity(groups.len() * 80);
         for b in 0..nblocks {
             let start = (b * block) as usize;
             let end = ((b + 1) * block).min(num) as usize;
 
-            let mut inner = String::new();
+            let _ = writeln!(outer, "  {b}: case (j)");
             for (i, &k) in emit_order[start..end].iter().enumerate() {
-                inner.push_str(&format!(
-                    "  {}: encoder.writeInstruction(tagged {} config_{});\n",
-                    i,
-                    tag_from_template(&groups[k].0),
-                    k
-                ));
+                let _ = writeln!(
+                    outer,
+                    "  {i}: encoder.writeInstruction(tagged {} config_{k});",
+                    tag_from_template(&groups[k].0)
+                );
             }
-
-            outer.push_str(&format!(
-                "  {}: case (j)\n{}  default: noAction;\n  endcase\n",
-                b, inner
-            ));
+            outer.push_str("  default: noAction;\n  endcase\n");
         }
 
-        let smoke = format!(r#"
+        let _ = write!(pkg, r#"
 (* synthesize *)
 module mkPackedConfigsSmoke(Empty);
   InstructionEncoder#(AnyGroupConfig) encoder <- mkInstructionEncoder;
@@ -1055,14 +1131,13 @@ module mkPackedConfigsSmoke(Empty);
   endseq);
 endmodule
 endpackage
-"#, block=block, num=num, outer=outer);
-        pkg.push_str(&smoke);
+"#);
 
         std::fs::write(format!("{}/PackedConfigs.bsv", self.name), pkg).unwrap();
 
         // Cross-simulator correlation sidecar: destination GlobalPortID ->
         // corr_key for every group-external interconnect edge.
-        let channel_map_doc = serde_json::json!({ "edges": channel_map_entries });
+        let channel_map_doc = ChannelMapDoc { edges: channel_map_entries };
         if let Ok(s) = serde_json::to_string_pretty(&channel_map_doc) {
             let _ = std::fs::write(format!("{}/bluesim_channel_map.json", self.name), s);
         }
@@ -1515,7 +1590,7 @@ mod tests {
                 let (text, _) = emit_io_union(cfg);
                 pkg.push_str(&format!("function Maybe#(ReconfigurableIOUnitConfig) realProgram{i}();\nreturn {text};\nendfunction\n"));
             }
-            println!("Real program {path}: generated {} IO configs at hardware tile {hardware}", configs.len());
+            println!("Real program {path}: generated {} IO configs at physical tile {hardware}", configs.len());
         }
         pkg.push_str(r#"
 function AddressStreamCfg stream(Maybe#(ReconfigurableIOUnitConfig) c);

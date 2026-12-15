@@ -33,11 +33,11 @@ use compiler::compiler::passes::{
 };
 use compiler::phased_pnr::{
     PackedPhaseGraph, PhaseSpec, apply_protobuf_colors, compute_group_ctxs,
-    derive_phases_from_color_dag, phase_concat, phase_declared, read_phases_from_pb, place_packed_phases,
+    derive_phases_from_color_dag, phase_concat, phase_declared, place_packed_phases,
     propagate_contexts, push_straddling_broadcast_to_consumer,
 };
 use compiler::step_perf_parser::{
-    load_graph_before_downtile_with_groups_and_options, GraphLoadOptions,
+    load_graph_before_downtile_with_groups_phases_and_options, GraphLoadOptions,
 };
 
 /// One placeholder phase per distinct `group_id` found on `nodes`, ascending.
@@ -67,8 +67,7 @@ fn run_pipeline(
 
     std::env::set_var("HWSIM_PACK_SOURCE_PB",pb_file);
     placer::validate_trace_volume_graph(pb_file);
-    let hardware_tile_size = 16;
-    let declared_phases = read_phases_from_pb(pb_file);
+    let physical_tile_size = 16;
 
     std::fs::create_dir_all(out_dir).expect("failed to create output directory");
 
@@ -76,11 +75,12 @@ fn run_pipeline(
     println!("PnR: {pb_file}  dfsim={dfsim}");
     println!("========================================");
 
-    // Graph load and preprocessing
-    let (mut nodes, op_groups) = load_graph_before_downtile_with_groups_and_options(
-        pb_file,
-        GraphLoadOptions::default(),
-    );
+    // Graph load and preprocessing (single protobuf decode for both graph and declared phases)
+    let (mut nodes, op_groups, declared_phases) =
+        load_graph_before_downtile_with_groups_phases_and_options(
+            pb_file,
+            GraphLoadOptions::default(),
+        );
     apply_protobuf_colors(&mut nodes, &op_groups);
 
     {
@@ -133,7 +133,7 @@ fn run_pipeline(
         // working path is the packed-level fresh-group splice behind
         // HWSIM_BUFFER_SCAN_FOLD (see phased_pnr.rs). Kept for comparison.
 
-        nodes = Downtiler::downtile(nodes, hardware_tile_size);
+        nodes = Downtiler::downtile(nodes, physical_tile_size);
         nodes = compiler::compiler::passes::rewrites::fold_static_token_loops::fold_static_token_loops(nodes);
 
         nodes = SiluToExpPass::run(nodes);
@@ -179,7 +179,7 @@ fn run_pipeline(
             // with SIGABRT ("Cannot start new unlicensed Symbolica instance").
             // That is why the dfsim stage produced no trace: the flag was never
             // set (fixed in args.rs), and once set, the child could not start.
-            dfsim::run_dfsim_only(pb_file, &nodes, hardware_tile_size);
+            dfsim::run_dfsim_only(pb_file, &nodes, physical_tile_size);
             None
         } else {
             None

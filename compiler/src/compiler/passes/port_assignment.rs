@@ -79,12 +79,30 @@ pub fn comm_layout(nodes: &[Box<dyn Node>], ids: &[usize], cuts: &[ChannelID]) -
 /// No arbitrary backwards edge or free local crossbar is assumed.
 pub fn scan_layout(nodes: &[Box<dyn Node>], ids: &[usize], cuts: &[ChannelID]) -> Option<CommLayout> {
     let types=super::rewrites::scan_pmu::pipeline_types();
-    if ids.len()>types.len() || ids.iter().filter(|&&n|node_to_nodetype(&nodes[n])==NodeType::PMU).count()>1 {return None;}
-    let tokens=internal_pmu_token_channels(nodes,ids);
+    if ids.len()>types.len() {return None;}
+    let mut sorted=ids.to_vec();sorted.sort_unstable();
+    let sorted_types: Vec<NodeType> = sorted.iter().map(|&n| node_to_nodetype(&nodes[n])).collect();
+    if sorted_types.iter().filter(|&&t| t == NodeType::PMU).count() > 1 {return None;}
+    let tokens=internal_pmu_token_channels(nodes,&sorted);
     let mut sources=HashMap::new();let mut sinks=HashMap::new();
-    for &n in ids {
-        for ch in nodes[n].get_inputs().into_iter().filter(|c|!tokens.contains(c)) {if sinks.insert(ch,n).is_some(){return None;}}
+    let mut node_inputs: Vec<Vec<ChannelID>> = Vec::with_capacity(sorted.len());
+    for &n in &sorted {
+        let ins = nodes[n].get_inputs();
+        for &ch in &ins {if !tokens.contains(&ch) && sinks.insert(ch,n).is_some(){return None;}}
         for ch in nodes[n].get_outputs().into_iter().filter(|c|!tokens.contains(c)) {if sources.insert(ch,n).is_some(){return None;}}
+        node_inputs.push(ins);
+    }
+    let mut pred_mask: Vec<u32> = vec![0; sorted.len()];
+    for (idx, ins) in node_inputs.iter().enumerate() {
+        for c in ins {
+            if !cuts.contains(c) {
+                if let Some(&p) = sources.get(c) {
+                    if let Some(p_idx) = sorted.iter().position(|&x| x == p) {
+                        pred_mask[idx] |= 1u32 << p_idx;
+                    }
+                }
+            }
+        }
     }
     fn finish(_nodes:&[Box<dyn Node>],slots:&[Option<usize>],sources:&HashMap<ChannelID,usize>,sinks:&HashMap<ChannelID,usize>,cuts:&[ChannelID])->Option<CommLayout>{
         let pos:HashMap<_,_>=slots.iter().enumerate().filter_map(|(p,n)|n.map(|n|(n,p+1))).collect();
@@ -112,23 +130,25 @@ pub fn scan_layout(nodes: &[Box<dyn Node>], ids: &[usize], cuts: &[ChannelID]) -
         if l.input_lanes.keys().filter(|c|l.output_lanes.contains_key(c)).count()>1{return None;}
         Some(l)
     }
-    fn place(nodes:&[Box<dyn Node>],ids:&[usize],types:&[NodeType],sources:&HashMap<ChannelID,usize>,sinks:&HashMap<ChannelID,usize>,cuts:&[ChannelID],slots:&mut Vec<Option<usize>>,budget:&mut usize)->Option<CommLayout>{
+    #[allow(clippy::too_many_arguments)]
+    fn place(nodes:&[Box<dyn Node>],ids:&[usize],sorted_types:&[NodeType],pred_mask:&[u32],types:&[NodeType],sources:&HashMap<ChannelID,usize>,sinks:&HashMap<ChannelID,usize>,cuts:&[ChannelID],slots:&mut Vec<Option<usize>>,placed_mask:u32,budget:&mut usize)->Option<CommLayout>{
         if *budget==0{return None;}*budget-=1;
-        if slots.len()==types.len(){return if slots.iter().flatten().count()==ids.len(){finish(nodes,slots,sources,sinks,cuts)}else{None};}
-        if ids.len()-slots.iter().flatten().count()>types.len()-slots.len(){return None;}
+        let placed_count = placed_mask.count_ones() as usize;
+        if slots.len()==types.len(){return if placed_count==ids.len(){finish(nodes,slots,sources,sinks,cuts)}else{None};}
+        if ids.len()-placed_count>types.len()-slots.len(){return None;}
         let ty=types[slots.len()];
-        for &n in ids {
-            if node_to_nodetype(&nodes[n])!=ty || slots.contains(&Some(n)){continue;}
-            if ty!=NodeType::PMU && nodes[n].get_inputs().iter().any(|c|!cuts.contains(c) && sources.get(c).is_some_and(|p|!slots.contains(&Some(*p)))){continue;}
+        for (idx, &n) in ids.iter().enumerate() {
+            let bit = 1u32 << idx;
+            if (placed_mask & bit) != 0 || sorted_types[idx] != ty {continue;}
+            if ty != NodeType::PMU && (pred_mask[idx] & !placed_mask) != 0 {continue;}
             slots.push(Some(n));
-            if let Some(l)=place(nodes,ids,types,sources,sinks,cuts,slots,budget){return Some(l);}
+            if let Some(l)=place(nodes,ids,sorted_types,pred_mask,types,sources,sinks,cuts,slots,placed_mask | bit,budget){return Some(l);}
             slots.pop();
         }
-        {slots.push(None);if let Some(l)=place(nodes,ids,types,sources,sinks,cuts,slots,budget){return Some(l);}slots.pop();}
+        {slots.push(None);if let Some(l)=place(nodes,ids,sorted_types,pred_mask,types,sources,sinks,cuts,slots,placed_mask,budget){return Some(l);}slots.pop();}
         None
     }
-    let mut sorted=ids.to_vec();sorted.sort_unstable();
-    place(nodes,&sorted,&types,&sources,&sinks,cuts,&mut vec![],&mut 20000)
+    place(nodes,&sorted,&sorted_types,&pred_mask,&types,&sources,&sinks,cuts,&mut Vec::with_capacity(types.len()),0,&mut 20000)
 }
 
 /// Reorders a group's `node_ids` to match its ACTUAL fixed physical
@@ -224,54 +244,475 @@ pub fn group_fits_ports_with_cuts(
     CandidatePortChecker::new(nodes).fits_with_cuts(node_ids, types, usable_ports, cuts)
 }
 
+enum TokenLoopInfo {
+    InvalidPassthrough,
+    Passthrough(ChannelID),
+    Loop {
+        t_out: ChannelID,
+        t_in: ChannelID,
+        direct_internal: bool,
+        repeat_partners: Vec<(usize, usize)>,
+    },
+}
+
 /// Candidate groups share an immutable graph. Build its channel incidence once;
 /// only candidate membership and stage positions vary during packing search.
 /// This retains the same lane requests and interval coloring as code generation.
 pub(crate) struct CandidatePortChecker<'a> {
     nodes: &'a [Box<dyn Node>],
-    node_to_group: HashMap<usize, usize>,
-    producers: HashMap<ChannelID, usize>,
-    consumers: HashMap<ChannelID, usize>,
+    node_types: Vec<NodeType>,
+    raw_outputs: Vec<Vec<ChannelID>>,
+    raw_inputs: Vec<Vec<ChannelID>>,
+    out_edges: Vec<Vec<(ChannelID, usize)>>,
+    in_edges: Vec<Vec<(ChannelID, usize)>>,
+    token_loops: Vec<Option<TokenLoopInfo>>,
+    token_buf: Vec<ChannelID>,
 }
 
 impl<'a> CandidatePortChecker<'a> {
     pub(crate) fn new(nodes: &'a [Box<dyn Node>]) -> Self {
-        let mut producers = HashMap::new();
-        let mut consumers = HashMap::new();
+        let mut producers: HashMap<ChannelID, usize> = HashMap::new();
+        let mut consumers: HashMap<ChannelID, usize> = HashMap::new();
+        let mut readers: HashMap<ChannelID, Vec<usize>> = HashMap::new();
+        let mut raw_outputs: Vec<Vec<ChannelID>> = Vec::with_capacity(nodes.len());
+        let mut raw_inputs: Vec<Vec<ChannelID>> = Vec::with_capacity(nodes.len());
+        let mut node_types: Vec<NodeType> = Vec::with_capacity(nodes.len());
+        let mut repeat_by_pair: HashMap<(ChannelID, ChannelID), Vec<(usize, usize)>> = HashMap::new();
+
         for (i, node) in nodes.iter().enumerate() {
-            for ch in node.get_outputs() { producers.insert(ch, i); }
-            for ch in node.get_inputs() { consumers.insert(ch, i); }
+            node_types.push(node_to_nodetype(node));
+            let outs = node.get_outputs();
+            let ins = node.get_inputs();
+            for &ch in &outs {
+                producers.insert(ch, i);
+            }
+            for &ch in &ins {
+                consumers.insert(ch, i);
+                readers.entry(ch).or_default().push(i);
+            }
+            if let Some(rs) = node.as_any().downcast_ref::<crate::compiler::graph::nodes::RepeatStatic>() {
+                repeat_by_pair
+                    .entry((rs.input, rs.output))
+                    .or_default()
+                    .push((i, rs.count));
+            }
+            raw_outputs.push(outs);
+            raw_inputs.push(ins);
         }
-        Self { nodes, producers, consumers,
-               node_to_group: (0..nodes.len()).map(|i| (i, 1)).collect() }
+
+        let mut out_edges = Vec::with_capacity(nodes.len());
+        let mut in_edges = Vec::with_capacity(nodes.len());
+        let mut token_loops = Vec::with_capacity(nodes.len());
+        for (i, node) in nodes.iter().enumerate() {
+            let oe = raw_outputs[i]
+                .iter()
+                .filter_map(|&ch| consumers.get(&ch).map(|&cidx| (ch, cidx)))
+                .collect();
+            let ie = raw_inputs[i]
+                .iter()
+                .filter_map(|&ch| producers.get(&ch).map(|&pidx| (ch, pidx)))
+                .collect();
+            out_edges.push(oe);
+            in_edges.push(ie);
+
+            let tinfo = if let Some(b) = node.as_any().downcast_ref::<crate::compiler::graph::nodes::Bufferize>() {
+                if b.passthrough {
+                    let closed = b.token_outputs.len() == 1 && b.token_requests == b.token_outputs;
+                    let unobserved = closed
+                        && readers
+                            .get(&b.token_outputs[0])
+                            .is_none_or(|rs| rs.iter().all(|&r| r == i));
+                    if unobserved {
+                        Some(TokenLoopInfo::Passthrough(b.token_outputs[0]))
+                    } else {
+                        Some(TokenLoopInfo::InvalidPassthrough)
+                    }
+                } else if b.token_outputs.len() == 1 && b.token_requests.len() == 1 {
+                    let t_out = b.token_outputs[0];
+                    let t_in = b.token_requests[0];
+                    let direct_internal = t_out == t_in
+                        && readers
+                            .get(&t_out)
+                            .is_none_or(|rs| rs.iter().all(|&r| nodes[r].get_id() == b.get_id()));
+                    let repeat_partners = repeat_by_pair
+                        .get(&(t_out, t_in))
+                        .cloned()
+                        .unwrap_or_default();
+                    if direct_internal || !repeat_partners.is_empty() {
+                        Some(TokenLoopInfo::Loop {
+                            t_out,
+                            t_in,
+                            direct_internal,
+                            repeat_partners,
+                        })
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            token_loops.push(tinfo);
+        }
+
+        Self {
+            nodes,
+            node_types,
+            raw_outputs,
+            raw_inputs,
+            out_edges,
+            in_edges,
+            token_loops,
+            token_buf: Vec::new(),
+        }
+    }
+
+    pub(crate) fn comm_layout_fast(&self, ids: &[usize], cuts: &[ChannelID]) -> Option<CommLayout> {
+        let mut meta = Vec::new();
+        let mut arith = Vec::new();
+        for &n in ids {
+            match self.node_types[n] {
+                NodeType::Meta | NodeType::Collective => meta.push(n),
+                NodeType::ElementWise => arith.push(n),
+                _ => return None,
+            }
+        }
+        if meta.len() > 10 || arith.len() > 2 { return None; }
+        let mut sources = HashMap::new();
+        let mut sinks = HashMap::new();
+        let mut input_order = Vec::new();
+        let mut output_order = Vec::new();
+        let mut result = CommLayout {
+            input_lanes: HashMap::new(),
+            output_lanes: HashMap::new(),
+            local_inputs: HashMap::new(),
+            local_outputs: HashMap::new(),
+            slots: vec![],
+            routes: vec![None; 60],
+        };
+        for (slot, &n) in meta.iter().enumerate().chain(arith.iter().enumerate().map(|(s, n)| (s + 10, n))) {
+            let ins = &self.raw_inputs[n];
+            let outs = &self.raw_outputs[n];
+            if ins.len() > 4 || outs.len() > 4 { return None; }
+            for (lane, &ch) in ins.iter().enumerate() {
+                if sinks.insert(ch, 12 + 4 * slot as u32 + lane as u32).is_some() { return None; }
+                result.local_inputs.insert(ch, lane as u32);
+                input_order.push(ch);
+            }
+            for (lane, &ch) in outs.iter().enumerate() {
+                if sources.insert(ch, 12 + 4 * slot as u32 + lane as u32).is_some() { return None; }
+                result.local_outputs.insert(ch, lane as u32);
+                output_order.push(ch);
+            }
+        }
+        for ch in input_order {
+            let source = if !cuts.contains(&ch) && sources.contains_key(&ch) {
+                sources[&ch]
+            } else {
+                let lane = result.input_lanes.len() as u32;
+                result.input_lanes.insert(ch, lane);
+                lane
+            };
+            result.routes[sinks[&ch] as usize] = Some(source);
+        }
+        for ch in output_order {
+            if cuts.contains(&ch) || !sinks.contains_key(&ch) {
+                let lane = result.output_lanes.len() as u32;
+                if lane >= 12 { return None; }
+                result.output_lanes.insert(ch, lane);
+                result.routes[lane as usize] = Some(sources[&ch]);
+            }
+        }
+        if result.input_lanes.len() > 12 { return None; }
+        Some(result)
+    }
+
+    pub(crate) fn scan_layout_fast(&self, ids: &[usize], cuts: &[ChannelID]) -> Option<CommLayout> {
+        let types = super::rewrites::scan_pmu::pipeline_types();
+        if ids.len() > types.len() { return None; }
+        let mut sorted = ids.to_vec();
+        sorted.sort_unstable();
+        let mut pmu_count = 0usize;
+        let mut sorted_types = Vec::with_capacity(sorted.len());
+        for &n in &sorted {
+            let ty = self.node_types[n];
+            if ty == NodeType::PMU {
+                pmu_count += 1;
+                if pmu_count > 1 { return None; }
+            }
+            sorted_types.push(ty);
+        }
+        let mut tokens = Vec::new();
+        self.internal_tokens_into(&sorted, &mut tokens);
+        let mut sources = HashMap::new();
+        let mut sinks = HashMap::new();
+        for &n in &sorted {
+            for &ch in &self.raw_inputs[n] {
+                if !tokens.contains(&ch) && sinks.insert(ch, n).is_some() { return None; }
+            }
+            for &ch in &self.raw_outputs[n] {
+                if !tokens.contains(&ch) && sources.insert(ch, n).is_some() { return None; }
+            }
+        }
+        let mut pred_mask: Vec<u32> = vec![0; sorted.len()];
+        for (idx, &n) in sorted.iter().enumerate() {
+            for c in &self.raw_inputs[n] {
+                if !cuts.contains(c) {
+                    if let Some(&p) = sources.get(c) {
+                        if let Some(p_idx) = sorted.iter().position(|&x| x == p) {
+                            pred_mask[idx] |= 1u32 << p_idx;
+                        }
+                    }
+                }
+            }
+        }
+        fn finish(
+            slots: &[Option<usize>],
+            sources: &HashMap<ChannelID, usize>,
+            sinks: &HashMap<ChannelID, usize>,
+            cuts: &[ChannelID],
+        ) -> Option<CommLayout> {
+            let pos: HashMap<_, _> = slots.iter().enumerate().filter_map(|(p, n)| n.map(|n| (n, p + 1))).collect();
+            let mut channels: Vec<_> = sources.keys().chain(sinks.keys()).copied().collect();
+            channels.sort();
+            channels.dedup();
+            let mut req = Vec::with_capacity(channels.len());
+            for ch in channels {
+                match (sources.get(&ch), sinks.get(&ch)) {
+                    (Some(a), Some(b)) if pos[a] < pos[b] && !cuts.contains(&ch) => {
+                        req.push(LaneReq { ch, role: LaneRole::Internal, start: pos[a], end: pos[b] })
+                    }
+                    (a, b) => {
+                        if let Some(a) = a {
+                            req.push(LaneReq { ch, role: LaneRole::Out, start: pos[a], end: slots.len() + 1 });
+                        }
+                        if let Some(b) = b {
+                            req.push(LaneReq { ch, role: LaneRole::In, start: 0, end: pos[b] });
+                        }
+                    }
+                }
+            }
+            let lanes = color_lane_requests(&req);
+            if lanes.iter().any(|&p| p >= 4) { return None; }
+            let mut l = CommLayout {
+                input_lanes: HashMap::new(),
+                output_lanes: HashMap::new(),
+                local_inputs: HashMap::new(),
+                local_outputs: HashMap::new(),
+                routes: vec![],
+                slots: slots.to_vec(),
+            };
+            for (r, p) in req.iter().zip(lanes) {
+                match r.role {
+                    LaneRole::In => { l.input_lanes.insert(r.ch, p); l.local_inputs.insert(r.ch, p); }
+                    LaneRole::Out => { l.output_lanes.insert(r.ch, p); l.local_outputs.insert(r.ch, p); }
+                    LaneRole::Internal => { l.local_inputs.insert(r.ch, p); l.local_outputs.insert(r.ch, p); }
+                }
+            }
+            if l.input_lanes.keys().filter(|c| l.output_lanes.contains_key(c)).count() > 1 { return None; }
+            Some(l)
+        }
+        #[allow(clippy::too_many_arguments)]
+        fn place(
+            ids: &[usize],
+            sorted_types: &[NodeType],
+            pred_mask: &[u32],
+            types: &[NodeType],
+            sources: &HashMap<ChannelID, usize>,
+            sinks: &HashMap<ChannelID, usize>,
+            cuts: &[ChannelID],
+            slots: &mut Vec<Option<usize>>,
+            placed_mask: u32,
+            budget: &mut usize,
+        ) -> Option<CommLayout> {
+            if *budget == 0 { return None; }
+            *budget -= 1;
+            let placed_count = placed_mask.count_ones() as usize;
+            if slots.len() == types.len() {
+                return if placed_count == ids.len() { finish(slots, sources, sinks, cuts) } else { None };
+            }
+            if ids.len() - placed_count > types.len() - slots.len() { return None; }
+            let ty = types[slots.len()];
+            for (idx, &n) in ids.iter().enumerate() {
+                let bit = 1u32 << idx;
+                if (placed_mask & bit) != 0 || sorted_types[idx] != ty { continue; }
+                if ty != NodeType::PMU && (pred_mask[idx] & !placed_mask) != 0 { continue; }
+                slots.push(Some(n));
+                if let Some(l) = place(ids, sorted_types, pred_mask, types, sources, sinks, cuts, slots, placed_mask | bit, budget) {
+                    return Some(l);
+                }
+                slots.pop();
+            }
+            slots.push(None);
+            if let Some(l) = place(ids, sorted_types, pred_mask, types, sources, sinks, cuts, slots, placed_mask, budget) {
+                return Some(l);
+            }
+            slots.pop();
+            None
+        }
+        place(&sorted, &sorted_types, &pred_mask, &types, &sources, &sinks, cuts, &mut Vec::with_capacity(types.len()), 0, &mut 20000)
+    }
+
+    /// Populate `out` with the exact same channel set as `internal_pmu_token_channels(nodes, node_ids)`.
+    pub(crate) fn internal_tokens_into(&self, node_ids: &[usize], out: &mut Vec<ChannelID>) {
+        out.clear();
+        for &idx in node_ids {
+            match &self.token_loops[idx] {
+                None => {}
+                Some(TokenLoopInfo::InvalidPassthrough) => {
+                    panic!(
+                        "passthrough PMU cannot expose a reference stream; expected an unobserved direct token self-loop"
+                    );
+                }
+                Some(TokenLoopInfo::Passthrough(ch)) => {
+                    if !out.contains(ch) {
+                        out.push(*ch);
+                    }
+                }
+                Some(TokenLoopInfo::Loop {
+                    t_out,
+                    t_in,
+                    direct_internal,
+                    repeat_partners,
+                }) => {
+                    let mut folded_repeat = 0u16;
+                    if !repeat_partners.is_empty() {
+                        for &cand in node_ids {
+                            if let Some(&(_, count)) = repeat_partners.iter().find(|&&(r, _)| r == cand) {
+                                folded_repeat = u16::try_from(count)
+                                    .expect("PMU repeat count exceeds u16");
+                                break;
+                            }
+                        }
+                    }
+                    if *direct_internal || folded_repeat > 0 {
+                        if !out.contains(t_out) {
+                            out.push(*t_out);
+                        }
+                        if !out.contains(t_in) {
+                            out.push(*t_in);
+                        }
+                    }
+                }
+            }
+        }
     }
 
     pub(crate) fn fits(&mut self, node_ids: &[usize], types: &[NodeType], usable_ports: u32) -> bool {
         self.fits_with_cuts(node_ids, types, usable_ports, &[])
     }
 
-    fn fits_with_cuts(&mut self, node_ids: &[usize], types: &[NodeType], usable_ports: u32,
-                      cuts: &[ChannelID]) -> bool {
-        if is_routed(types) { return routed_layout(self.nodes,node_ids,types,cuts).is_some(); }
-        let order = canonical_stage_order(self.nodes, node_ids, types);
-        let mut node_to_pos = HashMap::new();
-        for (pos, &nid) in order.iter().enumerate() {
-            self.node_to_group.insert(nid, 0);
-            node_to_pos.insert(nid, pos);
+    /// Fast path when `order` is already in canonical stage order for a non-routed template.
+    pub(crate) fn fits_ordered(&mut self, order: &[usize], usable_ports: u32) -> bool {
+        self.fits_ordered_with_cuts(order, usable_ports, &[])
+    }
+
+    fn fits_ordered_with_cuts(
+        &mut self,
+        order: &[usize],
+        usable_ports: u32,
+        cuts: &[ChannelID],
+    ) -> bool {
+        let n = order.len();
+        if n == 0 {
+            return true;
         }
-        let mut reqs = lane_requests_for_group(self.nodes, 0, &order, &self.node_to_group,
-            &node_to_pos, &self.producers, &self.consumers);
-        // Restore membership before evaluating cuts/coloring, so a failed
-        // candidate cannot affect the next one.
-        for &nid in &order { self.node_to_group.insert(nid, 1); }
-        for ch in cuts {
-            if let Some(i) = reqs.iter().position(|r| r.ch == *ch && r.role == LaneRole::Internal) {
-                let old = reqs.remove(i);
-                reqs.push(LaneReq { ch: *ch, role: LaneRole::Out, start: old.start, end: order.len() + 1 });
-                reqs.push(LaneReq { ch: *ch, role: LaneRole::In, start: 0, end: old.end });
+        let mut tokens = std::mem::take(&mut self.token_buf);
+        self.internal_tokens_into(order, &mut tokens);
+        let entry = 0usize;
+        let exit = n + 1;
+        let mut stack_diff = [0i32; 32];
+        let mut heap_diff;
+        let diff: &mut [i32] = if exit < stack_diff.len() {
+            &mut stack_diff[..=exit]
+        } else {
+            heap_diff = vec![0i32; exit + 1];
+            &mut heap_diff
+        };
+
+        for (pos, &nid) in order.iter().enumerate() {
+            let ppos = pos + 1;
+            for &(ch, cidx) in &self.out_edges[nid] {
+                if tokens.contains(&ch) {
+                    continue;
+                }
+                if let Some(cpos0) = order.iter().position(|&x| x == cidx) {
+                    let cpos = cpos0 + 1;
+                    if ppos < cpos && !cuts.contains(&ch) {
+                        diff[ppos] += 1;
+                        diff[cpos] -= 1;
+                    } else {
+                        diff[ppos] += 1;
+                        diff[exit] -= 1;
+                        diff[entry] += 1;
+                        diff[cpos] -= 1;
+                    }
+                } else {
+                    diff[ppos] += 1;
+                    diff[exit] -= 1;
+                }
+            }
+            for &(ch, pidx) in &self.in_edges[nid] {
+                if tokens.contains(&ch) {
+                    continue;
+                }
+                if order.contains(&pidx) {
+                    continue;
+                }
+                diff[entry] += 1;
+                diff[ppos] -= 1;
             }
         }
-        color_lane_requests(&reqs).iter().all(|&lane| lane < usable_ports)
+        self.token_buf = tokens;
+
+        let limit = usable_ports as i32;
+        let mut active = 0i32;
+        for &d in &diff[..=n] {
+            active += d;
+            if active > limit {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn fits_with_cuts(&mut self, node_ids: &[usize], types: &[NodeType], usable_ports: u32,
+                      cuts: &[ChannelID]) -> bool {
+        if is_scan(types) { return self.scan_layout_fast(node_ids, cuts).is_some(); }
+        if is_comm(types) { return self.comm_layout_fast(node_ids, cuts).is_some(); }
+        let mut by_type: [Vec<usize>; 6] = Default::default();
+        let nt_idx = |t: NodeType| -> usize {
+            match t {
+                NodeType::IO => 0,
+                NodeType::PMU => 1,
+                NodeType::Matmul => 2,
+                NodeType::ElementWise => 3,
+                NodeType::Meta => 4,
+                NodeType::Collective => 5,
+            }
+        };
+        for &nid in node_ids {
+            by_type[nt_idx(self.node_types[nid])].push(nid);
+        }
+        let mut cursors = [0usize; 6];
+        let mut order = Vec::with_capacity(node_ids.len());
+        for &t in types {
+            let ti = nt_idx(t);
+            let c = cursors[ti];
+            if let Some(&nid) = by_type[ti].get(c) {
+                order.push(nid);
+                cursors[ti] = c + 1;
+            }
+        }
+        assert_eq!(
+            order.len(), node_ids.len(),
+            "canonical_stage_order: {} of {} nodes in this group have a NodeType \
+             not present in its template's role sequence {:?}",
+            node_ids.len() - order.len(), node_ids.len(), types,
+        );
+        self.fits_ordered_with_cuts(&order, usable_ports, cuts)
     }
 }
 
@@ -459,6 +900,7 @@ fn color_lane_requests(reqs: &[LaneReq]) -> Vec<u32> {
 /// caught immediately rather than silently miscompiled. This checks the lanes
 /// actually emitted into `ch_to_port` (out/internal side) and `ch_to_dst`
 /// (in side), so it covers group inputs as well as outputs and internals.
+#[allow(dead_code)]
 fn validate_port_intervals(
     nodes: &[Box<dyn Node>],
     groups: &[(String, Vec<usize>, Vec<NodeType>)],
@@ -538,36 +980,22 @@ pub fn assign_ports(
 ) -> PortAssignment {
     assert!(usable_ports > 0, "usable_ports must be > 0");
     let k = usable_ports;
+    let n_nodes = nodes.len();
+    let checker = CandidatePortChecker::new(nodes);
 
-    // node -> group id
-    let mut node_to_group: HashMap<usize, usize> = HashMap::new();
+    // node -> group id (dense)
+    let mut node_to_group = vec![usize::MAX; n_nodes];
     for (gid, (_, node_ids, _)) in groups.iter().enumerate() {
         for &nid in node_ids {
-            node_to_group.insert(nid, gid);
+            node_to_group[nid] = gid;
         }
     }
 
-    // Each group's node_ids reordered to match its actual fixed hardware
-    // pipeline stage sequence (see `canonical_stage_order`) -- every
-    // position-sensitive computation below uses THIS order, never the raw
-    // `node_ids` insertion order.
-    let stage_order: Vec<Vec<usize>> = groups.iter()
-        .map(|(_, node_ids, nts)| canonical_stage_order(nodes, node_ids, nts))
-        .collect();
-
-    // node -> position in its group's stage order (defines "forward" vs "backedge")
-    let mut node_to_pos: HashMap<usize, usize> = HashMap::new();
-    for order in &stage_order {
-        for (pos, &nid) in order.iter().enumerate() {
-            node_to_pos.insert(nid, pos);
-        }
-    }
-
-    // Channel -> consumer (single-consumer enforced)
-    let mut ch_consumer: HashMap<ChannelID, usize> = HashMap::new();
-    for (i, n) in nodes.iter().enumerate() {
-        for ch in n.get_inputs() {
-            if ch_consumer.insert(ch.clone(), i).is_some() {
+    // Channel -> consumer (single-consumer enforced) & producer (single-producer enforced)
+    let mut ch_consumer: HashMap<ChannelID, usize> = HashMap::with_capacity(n_nodes * 2);
+    for (i, ins) in checker.raw_inputs.iter().enumerate() {
+        for &ch in ins {
+            if ch_consumer.insert(ch, i).is_some() {
                 panic!(
                     "Channel {:?} has multiple consumers; expected single-consumer graph.",
                     ch
@@ -575,12 +1003,10 @@ pub fn assign_ports(
             }
         }
     }
-
-    // Channel -> producer (single-producer enforced)
-    let mut ch_producer: HashMap<ChannelID, usize> = HashMap::new();
-    for (i, n) in nodes.iter().enumerate() {
-        for ch in n.get_outputs() {
-            if ch_producer.insert(ch.clone(), i).is_some() {
+    let mut ch_producer: HashMap<ChannelID, usize> = HashMap::with_capacity(n_nodes * 2);
+    for (i, outs) in checker.raw_outputs.iter().enumerate() {
+        for &ch in outs {
+            if ch_producer.insert(ch, i).is_some() {
                 panic!(
                     "Channel {:?} has multiple producers; expected single-producer graph.",
                     ch
@@ -589,42 +1015,120 @@ pub fn assign_ports(
         }
     }
 
-    // Degree cap check for group ports (both in/out) against k. This gives a
-    // clearer error than the coloring running out of lanes.
+    // Each group's node_ids reordered to match its actual fixed hardware
+    // pipeline stage sequence, caching scan_layout_fast so we never run it 3x.
+    let nt_idx = |t: NodeType| -> usize {
+        match t {
+            NodeType::IO => 0,
+            NodeType::PMU => 1,
+            NodeType::Matmul => 2,
+            NodeType::ElementWise => 3,
+            NodeType::Meta => 4,
+            NodeType::Collective => 5,
+        }
+    };
+    let mut stage_order: Vec<Vec<usize>> = Vec::with_capacity(groups.len());
+    let mut routed_layouts: Vec<Option<CommLayout>> = Vec::with_capacity(groups.len());
+    let mut is_group_comm: Vec<bool> = Vec::with_capacity(groups.len());
+    let mut is_group_scan: Vec<bool> = Vec::with_capacity(groups.len());
+    for (_, node_ids, nts) in groups {
+        let scan = is_scan(nts);
+        let comm = !scan && is_comm(nts);
+        is_group_scan.push(scan);
+        is_group_comm.push(comm);
+        if scan {
+            let layout = checker
+                .scan_layout_fast(node_ids, &[])
+                .expect("invalid scan pipeline");
+            stage_order.push(layout.slots.iter().flatten().copied().collect());
+            routed_layouts.push(Some(layout));
+        } else if comm {
+            let order: Vec<usize> = node_ids
+                .iter()
+                .copied()
+                .filter(|&n| matches!(checker.node_types[n], NodeType::Meta | NodeType::Collective))
+                .chain(
+                    node_ids
+                        .iter()
+                        .copied()
+                        .filter(|&n| checker.node_types[n] == NodeType::ElementWise),
+                )
+                .collect();
+            stage_order.push(order);
+            routed_layouts.push(None);
+        } else {
+            let mut by_type: [Vec<usize>; 6] = Default::default();
+            for &nid in node_ids {
+                by_type[nt_idx(checker.node_types[nid])].push(nid);
+            }
+            let mut cursors = [0usize; 6];
+            let mut order = Vec::with_capacity(node_ids.len());
+            for &t in nts {
+                let ti = nt_idx(t);
+                let c = cursors[ti];
+                if let Some(&nid) = by_type[ti].get(c) {
+                    order.push(nid);
+                    cursors[ti] = c + 1;
+                }
+            }
+            assert_eq!(
+                order.len(),
+                node_ids.len(),
+                "canonical_stage_order: {} of {} nodes in this group have a NodeType \
+                 not present in its template's role sequence {:?}",
+                node_ids.len() - order.len(),
+                node_ids.len(),
+                nts,
+            );
+            stage_order.push(order);
+            routed_layouts.push(None);
+        }
+    }
+
+    // node -> position in its group's stage order (dense)
+    let mut node_to_pos = vec![0usize; n_nodes];
+    for order in &stage_order {
+        for (pos, &nid) in order.iter().enumerate() {
+            node_to_pos[nid] = pos;
+        }
+    }
+
+    // Degree cap check for group ports (both in/out) against k.
+    let mut token_buf = Vec::new();
     {
         let mut deg_out = vec![0usize; groups.len()];
         let mut deg_in = vec![0usize; groups.len()];
-        let internal_tokens: std::collections::HashSet<_> = groups.iter()
-            .flat_map(|(_, ids, _)| internal_pmu_token_channels(nodes, ids))
-            .collect();
-        for (pidx, n) in nodes.iter().enumerate() {
-            let Some(&pgid) = node_to_group.get(&pidx) else { continue; };
-            for ch in n.get_outputs() {
+        let mut internal_tokens: std::collections::HashSet<ChannelID> = std::collections::HashSet::new();
+        for (_, ids, _) in groups {
+            checker.internal_tokens_into(ids, &mut token_buf);
+            internal_tokens.extend(token_buf.iter().copied());
+        }
+        for pidx in 0..n_nodes {
+            let pgid = node_to_group[pidx];
+            if pgid == usize::MAX { continue; }
+            for &(ch, cidx) in &checker.out_edges[pidx] {
                 if internal_tokens.contains(&ch) { continue; }
-                let Some(&cidx) = ch_consumer.get(&ch) else { continue; };
-                let Some(&cgid) = node_to_group.get(&cidx) else { continue; };
+                let cgid = node_to_group[cidx];
+                if cgid == usize::MAX { continue; }
                 if pgid != cgid {
                     deg_out[pgid] += 1;
                     deg_in[cgid] += 1;
                 } else {
-                    let ppos = node_to_pos[&pidx];
-                    let cpos = node_to_pos[&cidx];
-                    if ppos >= cpos && !is_comm(&groups[pgid].2) {
+                    let ppos = node_to_pos[pidx];
+                    let cpos = node_to_pos[cidx];
+                    if ppos >= cpos && !is_group_comm[pgid] {
                         deg_out[pgid] += 1;
                         deg_in[cgid] += 1;
                     }
                 }
             }
         }
-        // Name the offending nodes, not just the group index. Without this the
-        // message gives a PACKER group index, which is easy to mistake for a
-        // placement colour and sends you editing the wrong thing.
         if std::env::var("HWSIM_PORT_DIAG").is_ok() {
             for g in 0..groups.len() {
                 if deg_out[g] > k as usize || deg_in[g] > k as usize {
                     eprintln!("[port-diag] group {g} in={} out={} nodes:", deg_in[g], deg_out[g]);
                     for (pidx, n) in nodes.iter().enumerate() {
-                        if node_to_group.get(&pidx) == Some(&g) {
+                        if node_to_group[pidx] == g {
                             eprintln!("[port-diag]    node {pidx} {:?}", n);
                         }
                     }
@@ -632,7 +1136,7 @@ pub fn assign_ports(
             }
         }
         for g in 0..groups.len() {
-            let k=if is_comm(&groups[g].2) {12} else {k};
+            let k = if is_group_comm[g] { 12 } else { k };
             assert!(
                 deg_out[g] <= k as usize,
                 "group {} out-degree {} exceeds usable_ports={}",
@@ -647,20 +1151,61 @@ pub fn assign_ports(
     }
 
     // Independent, per-group lane assignment.
-    let mut ch_to_port: HashMap<ChannelID, u32> = HashMap::new();
-    let mut ch_to_dst: HashMap<ChannelID, (usize, u32)> = HashMap::new();
+    let mut ch_to_port: HashMap<ChannelID, u32> = HashMap::with_capacity(ch_producer.len());
+    let mut ch_to_dst: HashMap<ChannelID, (usize, u32)> = HashMap::with_capacity(ch_consumer.len());
+    let mut all_reqs: Vec<Vec<LaneReq>> = Vec::with_capacity(groups.len());
 
     for gid in 0..groups.len() {
-        if is_routed(&groups[gid].2) {
-            let layout=routed_layout(nodes,&groups[gid].1,&groups[gid].2,&[]).expect("invalid COMM route layout");
-            ch_to_port.extend(layout.output_lanes);
-            for (ch,lane) in layout.input_lanes { ch_to_dst.insert(ch,(gid,lane)); }
+        if is_group_scan[gid] || is_group_comm[gid] {
+            if is_group_comm[gid] {
+                let layout = checker
+                    .comm_layout_fast(&groups[gid].1, &[])
+                    .expect("invalid COMM route layout");
+                routed_layouts[gid] = Some(layout);
+            }
+            let layout = routed_layouts[gid].as_ref().unwrap();
+            for (&ch, &lane) in &layout.output_lanes {
+                ch_to_port.insert(ch, lane);
+            }
+            for (&ch, &lane) in &layout.input_lanes {
+                ch_to_dst.insert(ch, (gid, lane));
+            }
+            all_reqs.push(Vec::new());
             continue;
         }
         let order = &stage_order[gid];
-        let reqs = lane_requests_for_group(
-            nodes, gid, order, &node_to_group, &node_to_pos, &ch_producer, &ch_consumer,
-        );
+        let mut reqs = Vec::new();
+        if !order.is_empty() {
+            checker.internal_tokens_into(order, &mut token_buf);
+            let n = order.len();
+            let entry = 0usize;
+            let exit = n + 1;
+            for &nid in order {
+                let ppos = node_to_pos[nid] + 1;
+                for &(ch, cidx) in &checker.out_edges[nid] {
+                    if token_buf.contains(&ch) { continue; }
+                    let cgid = node_to_group[cidx];
+                    if cgid == usize::MAX { continue; }
+                    if cgid == gid {
+                        let cpos = node_to_pos[cidx] + 1;
+                        if ppos < cpos {
+                            reqs.push(LaneReq { ch, role: LaneRole::Internal, start: ppos, end: cpos });
+                        } else {
+                            reqs.push(LaneReq { ch, role: LaneRole::Out, start: ppos, end: exit });
+                            reqs.push(LaneReq { ch, role: LaneRole::In, start: entry, end: cpos });
+                        }
+                    } else {
+                        reqs.push(LaneReq { ch, role: LaneRole::Out, start: ppos, end: exit });
+                    }
+                }
+                for &(ch, pidx) in &checker.in_edges[nid] {
+                    if token_buf.contains(&ch) { continue; }
+                    if node_to_group[pidx] == gid { continue; }
+                    let cpos = node_to_pos[nid] + 1;
+                    reqs.push(LaneReq { ch, role: LaneRole::In, start: entry, end: cpos });
+                }
+            }
+        }
         let lanes = color_lane_requests(&reqs);
 
         for (req, &lane) in reqs.iter().zip(lanes.iter()) {
@@ -672,23 +1217,56 @@ pub fn assign_ports(
             );
             match req.role {
                 LaneRole::Out => {
-                    ch_to_port.insert(req.ch.clone(), lane);
+                    ch_to_port.insert(req.ch, lane);
                 }
                 LaneRole::In => {
-                    ch_to_dst.insert(req.ch.clone(), (gid, lane));
+                    ch_to_dst.insert(req.ch, (gid, lane));
                 }
                 LaneRole::Internal => {
-                    ch_to_port.insert(req.ch.clone(), lane);
-                    ch_to_dst.insert(req.ch.clone(), (gid, lane));
+                    ch_to_port.insert(req.ch, lane);
+                    ch_to_dst.insert(req.ch, (gid, lane));
+                }
+            }
+        }
+        all_reqs.push(reqs);
+    }
+
+    // Validate emitted intervals without recomputing layouts or lane requests.
+    for gid in 0..groups.len() {
+        if let Some(c) = &routed_layouts[gid] {
+            for (&ch, &p) in &c.output_lanes { assert_eq!(ch_to_port.get(&ch), Some(&p)); }
+            for (&ch, &p) in &c.input_lanes { assert_eq!(ch_to_dst.get(&ch), Some(&(gid, p))); }
+            continue;
+        }
+        let gname = &groups[gid].0;
+        let reqs = &all_reqs[gid];
+        let mut placed: Vec<(u32, usize, usize, ChannelID)> = Vec::with_capacity(reqs.len());
+        for req in reqs {
+            let lane = match req.role {
+                LaneRole::Out | LaneRole::Internal => *ch_to_port.get(&req.ch)
+                    .expect("out/internal edge missing ch_to_port after assignment"),
+                LaneRole::In => ch_to_dst.get(&req.ch)
+                    .expect("in edge missing ch_to_dst after assignment").1,
+            };
+            placed.push((lane, req.start, req.end, req.ch));
+        }
+        for i in 0..placed.len() {
+            for j in (i + 1)..placed.len() {
+                let (l0, s0, e0, ch0) = placed[i];
+                let (l1, s1, e1, ch1) = placed[j];
+                if l0 != l1 { continue; }
+                if ch0 == ch1 { continue; }
+                if s0 < e1 && s1 < e0 {
+                    panic!(
+                        "port_assignment: group {} ({}) lane {} has overlapping channels \
+                         {:?} [{}..{}] and {:?} [{}..{}] -- two unrelated values would be \
+                         driven onto the same physical lane at overlapping times",
+                        gid, gname, l0, ch0, s0, e0, ch1, s1, e1,
+                    );
                 }
             }
         }
     }
-
-    validate_port_intervals(
-        nodes, groups, &stage_order, &ch_to_port, &ch_to_dst,
-        &ch_consumer, &ch_producer, &node_to_group, &node_to_pos,
-    );
 
     PortAssignment { ch_to_port, ch_to_dst }
 }

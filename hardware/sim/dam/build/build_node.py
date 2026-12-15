@@ -519,8 +519,11 @@ def main():
     if pipeline_alus == '1':
         common += ['-D', 'PIPELINE_ALUS']
     if args.transport_mode == 'hybrid':
-        extra_slots = (1 if args.boundary_pipeline_latency == 1 else 2*args.boundary_pipeline_latency) if streaming_setup == '1' else 2*args.boundary_pipeline_latency
-        common += ['-D', 'HYBRID_VC', '-D', f'HYBRID_BOUNDARY_EXTRA_SLOTS={extra_slots}']
+        common += ['-D', 'HYBRID_VC']
+        if args.boundary_pipeline_latency > 1:
+            extra_slots = (2 * args.boundary_pipeline_latency if streaming_setup == '1'
+                           else 2 * args.boundary_pipeline_latency + 1)
+            common += ['-D', f'HYBRID_BOUNDARY_EXTRA_SLOTS={extra_slots}']
     if args.composed_service:
         name='DamUpperNode' if args.composed_service=='upper' else 'DamMemoryNode'
         source=ROOT/(name+'.bsv');top='mk'+name
@@ -579,15 +582,27 @@ def main():
             '-I'+str(ramulator_root/'src'),'-I'+str(ramulator_root/'ext/fmt/include'),
             '-c',str(ELASTICY/'sim/ramulator_io/ramulator_io.cpp'),'-o',str(memory_obj)],check=True)
         memory_link=['-L',str(ramulator_root),'-l','ramulator','-Xl','-Wl,-rpath,'+str(ramulator_root),str(memory_obj)]
-    env = dict(os.environ, CXX=str(ELASTICY / 'sim/dam/build/cxx_wrapper.py'),
+    wrapper_dir = str(ELASTICY / 'sim/dam/build')
+    env = dict(os.environ,
+               PATH=wrapper_dir + os.pathsep + os.environ.get('PATH', ''),
+               CXX='cxx_wrapper.py',
                DAM_CXX=compiler, DAM_BUILD_JOBS=str(args.jobs), DAM_LINK_MODE=args.link_mode)
-    subprocess.run([bsc, *common, '-e', top, '-o', str(build / 'node'),
-                    '-parallel-sim-link', str(args.jobs), '-Xc++', f'-O{args.opt_level}', *memory_link, str(obj)],
+    subprocess.run([bsc, *common, '-e', top, '-o', 'node',
+                    '-parallel-sim-link', str(args.jobs), '-Xc++', f'-O{args.opt_level}', *memory_link, 'node_bridge.o'],
                    cwd=build, env=env, check=True)
-    if darwin and (build / 'node').is_file():
+    # BSC's generated shell launcher leaves $0.so and `basename $0` unquoted,
+    # which breaks when the repository path contains spaces.
+    launcher = build / 'node'
+    launcher_text = launcher.read_text(errors='replace')
+    launcher_text = (launcher_text
+                     .replace('$BLUESPECDIR/tcllib/bluespec/bluesim.tcl', '"$BLUESPECDIR/tcllib/bluespec/bluesim.tcl"')
+                     .replace(' $0.so ', ' "$0.so" ')
+                     .replace('`basename $0`', '"$(basename "$0")"'))
+    launcher.write_text(launcher_text)
+    if darwin and launcher.is_file():
         # Replace bsc's #!/bin/sh wrapper with a native Mach-O launcher so macOS SIP
         # does not strip DYLD_INSERT_LIBRARIES=stackfix.dylib on /bin/sh exec.
-        script_txt = (build / 'node').read_text(errors='replace')
+        script_txt = launcher_text
         m_ct = re.search(r'--creation_time\s+(\d+)', script_txt)
         ct = m_ct.group(1) if m_ct else '0'
         bluedir = subprocess.check_output([bsc, '-print-flags'], text=True, stderr=subprocess.DEVNULL)
@@ -632,7 +647,7 @@ def main():
         )
         subprocess.run([compiler, '-O2', str(launcher_c), '-o', str(build / 'node.bin')], check=True)
         (build / 'node.sh').write_text(script_txt)
-        (build / 'node.bin').replace(build / 'node')
+        (build / 'node.bin').replace(launcher)
     # Verify selection against compiled packages, before accepting the model.
     # A misspelled/ignored flag must never qualify a PMU as a cache model.
     if args.l2_node:

@@ -44,7 +44,7 @@ class IOReadPCInterleave : public IAddrMapper, public AddrMapperBase {
 
 namespace {
 constexpr unsigned lanes=32, max_pending_per_lane=256;
-struct Region { uint64_t base,size;unsigned scalar_bits;bool metadata,synthetic;std::string path; };
+struct Region { uint64_t base,size;unsigned scalar_bits;bool metadata,synthetic;std::string path;uint8_t phase; };
 struct Stack {
   std::unordered_map<uint32_t,Region> regions;
   bool layout_loaded=false;
@@ -126,7 +126,7 @@ extern "C" uint64_t ramio_pop(uint32_t h,uint32_t lane) {
  } catch(const std::exception& e){die(__func__,e);}
 }
 extern "C" uint64_t ramio_stat(uint32_t h,uint32_t field) {
- try {auto& s=at(h);switch(field){case 0:return s.cycles;case 1:return s.ticks;case 2:return s.submitted;case 3:return s.returned;case 4:return s.refused;case 5:return s.highwater;case 6:return s.tick_fs;case 7:return s.logical_reads;case 8:return s.logical_bytes;case 9:return s.chiplet;default:throw std::runtime_error("invalid stat");}}
+ try {auto& s=at(h);switch(field){case 0:return s.cycles;case 1:return s.ticks;case 2:return s.submitted;case 3:return s.returned;case 4:return s.refused;case 5:return s.highwater;case 6:return s.tick_fs;case 7:return s.logical_reads;case 8:return s.logical_bytes;case 9:return s.chiplet;case 10:return s.submitted*32;case 11:return s.submitted*32;default:throw std::runtime_error("invalid stat");}}
  catch(const std::exception& e){die(__func__,e);}
 }
 extern "C" void ramio_destroy(uint32_t h) {
@@ -142,7 +142,8 @@ Region& region(Stack& s,uint32_t file) {
   auto region_list=config["regions"];
   for(const auto& v:region_list.seq()){
    if(v["chiplet"].as<unsigned>()!=s.chiplet)continue;
-   Region r{v["base"].as<uint64_t>(),v["size"].as<uint64_t>(),v["simulation_scalar_bits"].as<unsigned>(),v["metadata"].as<bool>(),v["synthetic"].as<bool>(),v["path"].as<std::string>()};
+   uint8_t phase = bool(v["phase"]) ? static_cast<uint8_t>(v["phase"].as<unsigned>()) : 0;
+   Region r{v["base"].as<uint64_t>(),v["size"].as<uint64_t>(),v["simulation_scalar_bits"].as<unsigned>(),v["metadata"].as<bool>(),v["synthetic"].as<bool>(),v["path"].as<std::string>(),phase};
    if(!r.size || (r.base&31) || (r.size&31) || r.base> (uint64_t(16)<<30) || r.size>(uint64_t(16)<<30)-r.base || !r.scalar_bits || 16%r.scalar_bits)throw std::runtime_error("invalid tensor memory region");
    for(const auto& [id,old]:s.regions)if(r.base<old.base+old.size && old.base<r.base+r.size)throw std::runtime_error("overlapping tensor regions");
    if(r.metadata && r.synthetic)throw std::runtime_error("control metadata cannot use synthetic data");
@@ -152,6 +153,10 @@ Region& region(Stack& s,uint32_t file) {
  }
  auto it=s.regions.find(file);if(it==s.regions.end())throw std::runtime_error("tensor file has no physical allocation on this chiplet");return it->second;
 }
+}
+extern "C" uint8_t ramio_read_phase(uint32_t h,uint32_t file){
+ try{return region(at(h),file).phase;}
+ catch(const std::exception&e){die(__func__,e);}
 }
 extern "C" uint64_t ramio_address(uint32_t h,uint32_t file,uint64_t addr,uint32_t bits,uint8_t metadata){
  try{auto& s=at(h);auto&r=region(s,file);if(bool(metadata)!=r.metadata)throw std::runtime_error("metadata/layout mismatch");

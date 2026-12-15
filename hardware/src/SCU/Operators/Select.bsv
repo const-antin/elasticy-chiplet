@@ -111,13 +111,13 @@ endinterface
 // reproduction of the original bug.
 //
 // == Multiple control contexts (num_contexts > 1) ==
-// A Scan whose carried state spans multiple hardware sub-tiles gets
-// `S = num_contexts` INDEPENDENT control contexts (one per sub-tile; see
-// docs/scan-multi-subtile-state-design.md §6): the downtiler appends the
-// state's fold axes INSIDE the scanned axis, so sub-tiles arrive
+// A Scan whose carried state spans multiple physical tiles gets
+// `S = num_contexts` INDEPENDENT control contexts (one per physical tile; see
+// docs/scan-multi-physical-tile-state-design.md §6): the downtiler appends the
+// state's fold axes INSIDE the scanned axis, so physical tiles arrive
 // interleaved per step (step0: sub0..subS-1, step1: sub0..subS-1, ...)
 // and each is an independent loop carry. A single-context Select on that
-// stream chains sub-tile s's accumulator into sub-tile s+1's recurrence:
+// stream chains physical tile s's accumulator into physical tile s+1's recurrence:
 // all counts stay right (so everything drains and LOOKS healthy) but the
 // numbers are wrong.
 //

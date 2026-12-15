@@ -53,7 +53,7 @@ use std::collections::{HashMap, HashSet};
 use dam::channel::ChannelID;
 
 use crate::compiler::color_dag::{contract_color_cycles, topological_color_order};
-use crate::compiler::graph::nodes::Node;
+use crate::compiler::graph::nodes::{ChipletPlacement, Node};
 use crate::compiler::passes::config_gen::bsv::ConvertPackedToDynamicBluespecPass;
 use crate::compiler::{graph::nodetype::NodeType, passes::{packing::{hardware_groups, node_to_nodetype, pick_min_len_template_starting},
     placer::{self, TileType},
@@ -451,6 +451,223 @@ fn group_buffers_input_with(
     true
 }
 
+struct GraphIndex {
+    node_to_group: Vec<usize>,
+    node_inputs: Vec<Vec<ChannelID>>,
+    node_outputs: Vec<Vec<ChannelID>>,
+    node_types: Vec<NodeType>,
+    ch_to_prod: HashMap<ChannelID, usize>,
+    ch_prod_dup: HashSet<ChannelID>,
+    ch_to_cons: HashMap<ChannelID, Vec<usize>>,
+    ch_to_last_cons: HashMap<ChannelID, usize>,
+}
+
+impl GraphIndex {
+    fn build(all_nodes: &[Box<dyn Node>], safe_packed: &PackedGroups) -> Self {
+        let n = all_nodes.len();
+        let mut node_to_group = vec![usize::MAX; n];
+        for (gid, (_, nids, _)) in safe_packed.iter().enumerate() {
+            for &nid in nids {
+                node_to_group[nid] = gid;
+            }
+        }
+        let mut node_inputs = Vec::with_capacity(n);
+        let mut node_outputs = Vec::with_capacity(n);
+        let mut node_types = Vec::with_capacity(n);
+        let mut ch_to_prod: HashMap<ChannelID, usize> = HashMap::with_capacity(n * 2);
+        let mut ch_prod_dup: HashSet<ChannelID> = HashSet::new();
+        let mut ch_to_cons: HashMap<ChannelID, Vec<usize>> = HashMap::with_capacity(n * 2);
+        let mut ch_to_last_cons: HashMap<ChannelID, usize> = HashMap::with_capacity(n * 2);
+        for (idx, node) in all_nodes.iter().enumerate() {
+            let outs = node.get_outputs();
+            let ins = node.get_inputs();
+            for &ch in &outs {
+                if let Some(prev) = ch_to_prod.insert(ch, idx) {
+                    if prev != idx {
+                        ch_prod_dup.insert(ch);
+                    }
+                }
+            }
+            for &ch in &ins {
+                let entry = ch_to_cons.entry(ch).or_default();
+                if entry.last() != Some(&idx) {
+                    entry.push(idx);
+                }
+                ch_to_last_cons.insert(ch, idx);
+            }
+            node_types.push(node_to_nodetype(node));
+            node_outputs.push(outs);
+            node_inputs.push(ins);
+        }
+        Self {
+            node_to_group,
+            node_inputs,
+            node_outputs,
+            node_types,
+            ch_to_prod,
+            ch_prod_dup,
+            ch_to_cons,
+            ch_to_last_cons,
+        }
+    }
+}
+
+fn proven_input_shape_indexed(
+    nodes: &[Box<dyn Node>],
+    index: &GraphIndex,
+    mut channel: ChannelID,
+) -> Option<Vec<usize>> {
+    use crate::compiler::graph::{nodes::{AddressReader, Broadcast}, tile::SymTileDim};
+    let mut seen: Vec<ChannelID> = Vec::new();
+    loop {
+        if seen.contains(&channel) {
+            return None;
+        }
+        seen.push(channel);
+        if index.ch_prod_dup.contains(&channel) {
+            return None;
+        }
+        let &pidx = index.ch_to_prod.get(&channel)?;
+        let producer = &nodes[pidx];
+        if let Some(reader) = producer.as_any().downcast_ref::<AddressReader>() {
+            if reader.out_shape_tiled.is_empty() {
+                return None;
+            }
+            return reader.out_shape_tiled.iter().map(|d| match d {
+                SymTileDim::Static(v) if *v > 0 => Some(*v),
+                _ => None,
+            }).collect();
+        }
+        if let Some(broadcast) = producer.as_any().downcast_ref::<Broadcast>() {
+            channel = broadcast.input;
+            continue;
+        }
+        return None;
+    }
+}
+
+fn pmu_holds_whole_stream_indexed(
+    nodes: &[Box<dyn Node>],
+    index: &GraphIndex,
+    nid: usize,
+    on_chip_entries: usize,
+    cache: &mut [Option<bool>],
+) -> bool {
+    if let Some(v) = cache[nid] {
+        return v;
+    }
+    let res = (|| {
+        use crate::compiler::graph::nodes::Bufferize;
+        use crate::compiler::passes::config_gen::config::STOP_TOKEN_MAX;
+        let Some(b) = nodes[nid].as_any().downcast_ref::<Bufferize>() else { return false; };
+        if b.passthrough { return false; }
+        if b.rank == STOP_TOKEN_MAX as usize { return true; }
+        if b.rank == 0 || b.rank > STOP_TOKEN_MAX as usize || b.accum_rank.is_some()
+            || b.accum_fn.is_some() || b.retile.is_some() || b.retile_tile_dims.is_some()
+            || b.parallel_reorder.is_some() || b.transpose || !b.permute.is_empty()
+            || b.token_outputs.len() != 1 || b.token_requests != b.token_outputs
+            || b.data_inputs.len() != 1 || b.data_outputs.len() != 1 {
+            return false;
+        }
+        let tok = b.token_outputs[0];
+        if index.ch_to_cons.get(&tok).is_some_and(|cs| cs.iter().any(|&other| other != nid)) {
+            return false;
+        }
+        let Some(shape) = proven_input_shape_indexed(nodes, index, b.data_inputs[0]) else {
+            return false;
+        };
+        let split = shape.len().saturating_sub(b.rank);
+        let product = |dims: &[usize]| dims.iter().try_fold(1usize, |a, &d| a.checked_mul(d));
+        let (Some(chunks), Some(chunk_tiles), Some(tiles)) =
+            (product(&shape[..split]), product(&shape[split..]), product(&shape))
+            else { return false; };
+        if b.size_hint.is_some_and(|hint| hint != 0 && usize::from(hint) != chunk_tiles) {
+            return false;
+        }
+        chunks == 1 && chunks <= b.storage_limit.unwrap_or(5) as usize && tiles < on_chip_entries
+    })();
+    cache[nid] = Some(res);
+    res
+}
+
+fn group_is_forward_holding_buffer_indexed(
+    nodes: &[Box<dyn Node>],
+    index: &GraphIndex,
+    group_node_ids: &[usize],
+    on_chip_entries: usize,
+    pmu_holds_cache: &mut [Option<bool>],
+) -> bool {
+    let is_pmu = |nid: usize| matches!(index.node_types[nid], NodeType::PMU);
+    if !group_node_ids.iter().copied().any(is_pmu) {
+        return false;
+    }
+    for &nid in group_node_ids {
+        if is_pmu(nid) {
+            continue;
+        }
+        let inputs = &index.node_inputs[nid];
+        if inputs.is_empty() {
+            return false;
+        }
+        for &ch in inputs {
+            match index.ch_to_prod.get(&ch) {
+                Some(&p) if group_node_ids.contains(&p) => {}
+                _ => return false,
+            }
+        }
+    }
+    group_node_ids
+        .iter()
+        .copied()
+        .filter(|&nid| is_pmu(nid))
+        .all(|nid| pmu_holds_whole_stream_indexed(nodes, index, nid, on_chip_entries, pmu_holds_cache))
+}
+
+fn group_buffers_input_indexed(
+    nodes: &[Box<dyn Node>],
+    index: &GraphIndex,
+    group: &[usize],
+    consumer: usize,
+    channel: ChannelID,
+    on_chip_entries: usize,
+    pmu_holds_cache: &mut [Option<bool>],
+) -> bool {
+    use crate::compiler::graph::nodes::Bufferize;
+    let mut pending = vec![(consumer, channel)];
+    let mut seen: Vec<(usize, ChannelID)> = Vec::new();
+    while let Some((nid, input)) = pending.pop() {
+        if !group.contains(&nid) || seen.contains(&(nid, input)) {
+            return false;
+        }
+        seen.push((nid, input));
+        if let Some(buffer) = nodes[nid].as_any().downcast_ref::<Bufferize>() {
+            let holds = pmu_holds_whole_stream_indexed(nodes, index, nid, on_chip_entries, pmu_holds_cache);
+            if buffer.data_inputs.contains(&input) && holds {
+                continue;
+            }
+            return false;
+        }
+        let inputs = &index.node_inputs[nid];
+        if inputs.len() != 1 || inputs[0] != input {
+            return false;
+        }
+        let outputs = &index.node_outputs[nid];
+        if outputs.is_empty() {
+            return false;
+        }
+        for &output in outputs {
+            let Some(consumers) = index.ch_to_cons.get(&output) else {
+                return false;
+            };
+            if consumers.is_empty() {
+                return false;
+            }
+            pending.extend(consumers.iter().map(|&idx| (idx, output)));
+        }
+    }
+    true
+}
+
 /// Find every packed-group edge whose endpoints sit in different contexts
 /// and classify how (if at all) it's already buffered.
 fn classify_context_crossings(
@@ -458,35 +675,47 @@ fn classify_context_crossings(
     safe_packed: &PackedGroups,
     group_ctxs: &[usize],
 ) -> Vec<ContextCrossing> {
-    let mut node_to_group: HashMap<usize, usize> = HashMap::new();
-    for (gid, (_, nids, _)) in safe_packed.iter().enumerate() {
-        for &nid in nids {
-            node_to_group.insert(nid, gid);
-        }
-    }
-    let mut ch_to_prod: HashMap<ChannelID, usize> = HashMap::new();
-    for (idx, node) in all_nodes.iter().enumerate() {
-        for ch in node.get_outputs() {
-            ch_to_prod.insert(ch, idx);
-        }
-    }
+    let index = GraphIndex::build(all_nodes, safe_packed);
+    classify_context_crossings_with_index(all_nodes, safe_packed, group_ctxs, &index)
+}
+
+fn classify_context_crossings_with_index(
+    all_nodes: &[Box<dyn Node>],
+    safe_packed: &PackedGroups,
+    group_ctxs: &[usize],
+    index: &GraphIndex,
+) -> Vec<ContextCrossing> {
+    let on_chip_entries = pmu_on_chip_entries();
+    let mut pmu_holds_cache: Vec<Option<bool>> = vec![None; all_nodes.len()];
+    let mut forward_hold_cache: Vec<Option<bool>> = vec![None; safe_packed.len()];
 
     let mut crossings = Vec::new();
-    for (cons_idx, node) in all_nodes.iter().enumerate() {
-        let Some(&cons_group) = node_to_group.get(&cons_idx) else { continue };
+    for (cons_idx, cons_inputs) in index.node_inputs.iter().enumerate() {
+        let cons_group = index.node_to_group[cons_idx];
+        if cons_group == usize::MAX { continue; }
         let cons_ctx = group_ctxs[cons_group];
-        for ch in node.get_inputs() {
-            let Some(&prod_idx) = ch_to_prod.get(&ch) else { continue };
-            let Some(&prod_group) = node_to_group.get(&prod_idx) else { continue };
-            if prod_group == cons_group { continue; }
+        for &ch in cons_inputs {
+            let Some(&prod_idx) = index.ch_to_prod.get(&ch) else { continue };
+            let prod_group = index.node_to_group[prod_idx];
+            if prod_group == usize::MAX || prod_group == cons_group { continue; }
             let prod_ctx = group_ctxs[prod_group];
             if prod_ctx == cons_ctx { continue; }
 
-            let prod_is_forward_holding =
-                placer::group_is_forward_holding_buffer(all_nodes, &safe_packed[prod_group].1);
+            let prod_is_forward_holding = match forward_hold_cache[prod_group] {
+                Some(v) => v,
+                None => {
+                    let v = group_is_forward_holding_buffer_indexed(
+                        all_nodes, index, &safe_packed[prod_group].1, on_chip_entries, &mut pmu_holds_cache,
+                    );
+                    forward_hold_cache[prod_group] = Some(v);
+                    v
+                }
+            };
             let kind = if prod_is_forward_holding {
                 CrossingKind::ForwardBuffered
-            } else if group_buffers_input(all_nodes, &safe_packed[cons_group].1, cons_idx, ch) {
+            } else if group_buffers_input_indexed(
+                all_nodes, index, &safe_packed[cons_group].1, cons_idx, ch, on_chip_entries, &mut pmu_holds_cache,
+            ) {
                 CrossingKind::BackwardBuffered
             } else {
                 // A fused group's Flatten/Promote/etc. may bypass its PMU.
@@ -576,30 +805,131 @@ struct UpstreamSplice {
     volume: usize,
 }
 
+fn fits_with_cuts_fast<'a>(
+    nodes: &'a [Box<dyn Node>],
+    index: &GraphIndex,
+    checker: &mut Option<crate::compiler::passes::port_assignment::CandidatePortChecker<'a>>,
+    token_buf: &mut Vec<ChannelID>,
+    node_ids: &[usize],
+    types: &[NodeType],
+    usable_ports: u32,
+    cuts: &[ChannelID],
+) -> bool {
+    use crate::compiler::passes::port_assignment::{is_routed, routed_layout, CandidatePortChecker};
+    if is_routed(types) {
+        return routed_layout(nodes, node_ids, types, cuts).is_some();
+    }
+    let mut by_type: [Vec<usize>; 6] = Default::default();
+    let nt_idx = |t: NodeType| -> usize {
+        match t {
+            NodeType::IO => 0,
+            NodeType::PMU => 1,
+            NodeType::Matmul => 2,
+            NodeType::ElementWise => 3,
+            NodeType::Meta => 4,
+            NodeType::Collective => 5,
+        }
+    };
+    for &nid in node_ids {
+        by_type[nt_idx(index.node_types[nid])].push(nid);
+    }
+    let mut cursors = [0usize; 6];
+    let mut order = Vec::with_capacity(node_ids.len());
+    for &t in types {
+        let ti = nt_idx(t);
+        let c = cursors[ti];
+        if let Some(&nid) = by_type[ti].get(c) {
+            order.push(nid);
+            cursors[ti] = c + 1;
+        }
+    }
+    assert_eq!(
+        order.len(),
+        node_ids.len(),
+        "canonical_stage_order: {} of {} nodes in this group have a NodeType \
+         not present in its template's role sequence {:?}",
+        node_ids.len() - order.len(),
+        node_ids.len(),
+        types,
+    );
+    let n = order.len();
+    if n == 0 {
+        return true;
+    }
+    let chk = checker.get_or_insert_with(|| CandidatePortChecker::new(nodes));
+    chk.internal_tokens_into(&order, token_buf);
+    let entry = 0usize;
+    let exit = n + 1;
+    let mut stack_diff = [0i32; 32];
+    let mut heap_diff;
+    let diff: &mut [i32] = if exit < stack_diff.len() {
+        &mut stack_diff[..=exit]
+    } else {
+        heap_diff = vec![0i32; exit + 1];
+        &mut heap_diff
+    };
+
+    for (pos, &nid) in order.iter().enumerate() {
+        let ppos = pos + 1;
+        for &ch in &index.node_outputs[nid] {
+            let Some(&cidx) = index.ch_to_last_cons.get(&ch) else { continue; };
+            if token_buf.contains(&ch) {
+                continue;
+            }
+            if let Some(cpos0) = order.iter().position(|&x| x == cidx) {
+                let cpos = cpos0 + 1;
+                if ppos < cpos && !cuts.contains(&ch) {
+                    diff[ppos] += 1;
+                    diff[cpos] -= 1;
+                } else {
+                    diff[ppos] += 1;
+                    diff[exit] -= 1;
+                    diff[entry] += 1;
+                    diff[cpos] -= 1;
+                }
+            } else {
+                diff[ppos] += 1;
+                diff[exit] -= 1;
+            }
+        }
+        for &ch in &index.node_inputs[nid] {
+            let Some(&pidx) = index.ch_to_prod.get(&ch) else { continue; };
+            if token_buf.contains(&ch) {
+                continue;
+            }
+            if order.contains(&pidx) {
+                continue;
+            }
+            diff[entry] += 1;
+            diff[ppos] -= 1;
+        }
+    }
+
+    let limit = usable_ports as i32;
+    let mut active = 0i32;
+    for &d in &diff[..=n] {
+        active += d;
+        if active > limit {
+            return false;
+        }
+    }
+    true
+}
+
 /// Try to plan an [`UpstreamSplice`] for every crossing (`None` = splice on
 /// the crossing edge as before). Conservative on purpose: any fan-out,
 /// unknown volume, multi-input node, context change, or shared edge falls
 /// back to the old behavior. Disable wholesale with
 /// `HWSIM_NO_UPSTREAM_BARRIER_SPLICE`.
-fn plan_upstream_splices(
+fn plan_upstream_splices_with_index(
     all_nodes: &[Box<dyn Node>],
     safe_packed: &PackedGroups,
     group_ctxs: &[usize],
     crossings: &[ContextCrossing],
+    index: &GraphIndex,
 ) -> Vec<Option<UpstreamSplice>> {
     use crate::compiler::graph::nodes::Bufferize;
 
-
-    let mut ch_prod: HashMap<ChannelID, usize> = HashMap::new();
-    let mut ch_cons: HashMap<ChannelID, Vec<usize>> = HashMap::new();
-    for (i, n) in all_nodes.iter().enumerate() {
-        for o in n.get_outputs() { ch_prod.insert(o, i); }
-        for ic in n.get_inputs() { ch_cons.entry(ic).or_default().push(i); }
-    }
-    let mut node_to_group: HashMap<usize, usize> = HashMap::new();
-    for (gid, (_, nids, _)) in safe_packed.iter().enumerate() {
-        for &nid in nids { node_to_group.insert(nid, gid); }
-    }
     let static_vol = |idx: usize| -> Option<usize> {
         let dims = all_nodes[idx].get_meta().out_shape.as_ref()?;
         let mut prod = 1usize;
@@ -617,20 +947,22 @@ fn plan_upstream_splices(
         if let Some(b) = all_nodes[idx].as_any().downcast_ref::<Bufferize>() {
             return if b.data_inputs.len() == 1 { Some(b.data_inputs[0]) } else { None };
         }
-        let ins = all_nodes[idx].get_inputs();
+        let ins = &index.node_inputs[idx];
         if ins.len() == 1 { Some(ins[0]) } else { None }
     };
 
     let mut out: Vec<Option<UpstreamSplice>> = Vec::with_capacity(crossings.len());
     let mut taken_edges: std::collections::HashSet<ChannelID> = std::collections::HashSet::new();
-    let mut planned_cuts = Vec::new();
+    let mut planned_cuts: Vec<ChannelID> = Vec::new();
+    let mut port_checker = None;
+    let mut token_buf: Vec<ChannelID> = Vec::new();
 
     'per_crossing: for c in crossings {
         if c.kind != CrossingKind::NeedsPmu {
             out.push(None);
             continue;
         }
-        let Some(full_vol) = crossing_volume_tiles(all_nodes, c.prod_idx) else {
+        let Some(full_vol) = crossing_volume_tiles_with_index(all_nodes, c.prod_idx, index) else {
             out.push(None);
             continue;
         };
@@ -643,20 +975,24 @@ fn plan_upstream_splices(
         let mut best: Option<(usize, ChannelID, usize, usize, usize)> = None; // (vol, ch, prod, cons, chain_len)
         for _ in 0..MAX_DEPTH {
             let Some(ch) = data_input(cur) else { break };
-            let Some(&up) = ch_prod.get(&ch) else { break };
-            let Some(&up_g) = node_to_group.get(&up) else { break };
+            let Some(&up) = index.ch_to_prod.get(&ch) else { break };
+            let up_g = index.node_to_group[up];
+            if up_g == usize::MAX { break; }
             if group_ctxs[up_g] != c.prod_ctx { break; }
             if let Some(v) = static_vol(up) {
-                let mut cuts = planned_cuts.clone();
-                cuts.push(ch);
-                let group = &safe_packed[up_g];
-                let ports_fit = crate::compiler::passes::port_assignment::group_fits_ports_with_cuts(
-                    all_nodes, &group.1, &group.2, 4, &cuts);
                 if v.saturating_mul(2) <= full_vol
-                    && ports_fit
                     && best.map_or(true, |(bv, ..)| v < bv)
                 {
-                    best = Some((v, ch, up, cur, chain.len()));
+                    planned_cuts.push(ch);
+                    let group = &safe_packed[up_g];
+                    let ports_fit = fits_with_cuts_fast(
+                        all_nodes, index, &mut port_checker, &mut token_buf,
+                        &group.1, &group.2, 4, &planned_cuts,
+                    );
+                    planned_cuts.pop();
+                    if ports_fit {
+                        best = Some((v, ch, up, cur, chain.len()));
+                    }
                 }
             }
             chain.push(up);
@@ -682,11 +1018,11 @@ fn plan_upstream_splices(
             i += 1;
             let Some(b) = all_nodes[nid].as_any().downcast_ref::<Bufferize>() else { continue };
             for &tok_out in &b.token_outputs {
-                for &ln in ch_cons.get(&tok_out).into_iter().flatten() {
+                for &ln in index.ch_to_cons.get(&tok_out).into_iter().flatten() {
                     if chain_nodes.contains(&ln) { continue; }
                     // Loop node must feed only this Bufferize.
-                    let ok = all_nodes[ln].get_outputs().iter().all(|o| {
-                        ch_cons.get(o).map_or(true, |cs| cs.iter().all(|&x| x == nid))
+                    let ok = index.node_outputs[ln].iter().all(|o| {
+                        index.ch_to_cons.get(o).map_or(true, |cs| cs.iter().all(|&x| x == nid))
                     });
                     if !ok { out.push(None); continue 'per_crossing; }
                     chain_nodes.push(ln);
@@ -699,8 +1035,8 @@ fn plan_upstream_splices(
         // crossing edge must have the crossing consumer as its only reader.
         let chain_set: std::collections::HashSet<usize> = chain_nodes.iter().copied().collect();
         for &nid in &chain_nodes {
-            for o in all_nodes[nid].get_outputs() {
-                for &consumer in ch_cons.get(&o).into_iter().flatten() {
+            for &o in &index.node_outputs[nid] {
+                for &consumer in index.ch_to_cons.get(&o).into_iter().flatten() {
                     if chain_set.contains(&consumer) { continue; }
                     let is_crossing_edge = nid == c.prod_idx && o == c.ch && consumer == c.cons_idx;
                     if !is_crossing_edge { out.push(None); continue 'per_crossing; }
@@ -712,7 +1048,8 @@ fn plan_upstream_splices(
         // its packed group for the reservation.
         let mut chain_groups: Vec<usize> = Vec::new();
         for &nid in &chain_nodes {
-            let Some(&g) = node_to_group.get(&nid) else { out.push(None); continue 'per_crossing };
+            let g = index.node_to_group[nid];
+            if g == usize::MAX { out.push(None); continue 'per_crossing; }
             if group_ctxs[g] != c.prod_ctx { out.push(None); continue 'per_crossing; }
             if !chain_groups.contains(&g) { chain_groups.push(g); }
         }
@@ -748,6 +1085,52 @@ pub fn pmu_on_chip_entries() -> usize {
 /// This is deliberately an UNDER-estimate when it resolves: intervening retile
 /// or streamify nodes can only hold or grow the tile count, never shrink it
 /// below the last known value in a way that matters for a full-stream hold.
+fn crossing_volume_tiles_with_index(
+    all_nodes: &[Box<dyn Node>],
+    prod_idx: usize,
+    index: &GraphIndex,
+) -> Option<usize> {
+    const MAX_DEPTH: usize = 12;
+    let static_product = |dims: &Vec<crate::compiler::graph::tile::SymTileDim>| -> Option<usize> {
+        let mut prod = 1usize;
+        for d in dims {
+            match d {
+                crate::compiler::graph::tile::SymTileDim::Static(v) => prod *= v,
+                _ => return None,
+            }
+        }
+        Some(prod)
+    };
+    if let Some(dims) = all_nodes[prod_idx].get_meta().out_shape.as_ref() {
+        if let Some(v) = static_product(dims) { return Some(v); }
+    }
+    let mut frontier: Vec<usize> = index.node_inputs[prod_idx]
+        .iter()
+        .filter_map(|c| index.ch_to_prod.get(c).copied())
+        .collect();
+    let mut seen: std::collections::HashSet<usize> = frontier.iter().copied().collect();
+    let mut best: Option<usize> = None;
+    for _ in 0..MAX_DEPTH {
+        if frontier.is_empty() { break; }
+        let mut next = Vec::new();
+        for &up in &frontier {
+            match all_nodes[up].get_meta().out_shape.as_ref().and_then(static_product) {
+                Some(v) => best = Some(best.map_or(v, |b: usize| b.max(v))),
+                None => {
+                    for c in &index.node_inputs[up] {
+                        if let Some(&u2) = index.ch_to_prod.get(c) {
+                            if seen.insert(u2) { next.push(u2); }
+                        }
+                    }
+                }
+            }
+        }
+        if best.is_some() { break; }
+        frontier = next;
+    }
+    best
+}
+
 fn crossing_volume_tiles(all_nodes: &[Box<dyn Node>], prod_idx: usize) -> Option<usize> {
     const MAX_DEPTH: usize = 12;
     let static_product = |dims: &Vec<crate::compiler::graph::tile::SymTileDim>| -> Option<usize> {
@@ -1020,7 +1403,7 @@ fn reuse_boundary_pmu_slots(
 /// fabric (no interconnect change needed).
 ///
 /// `rank: 1` = one LOGICAL tile, which after downtiling is exactly the
-/// `hidden_dim/16` physical sub-tiles the reconvergence needs. Bounded by
+/// `hidden_dim/16` physical tiles the reconvergence needs. Bounded by
 /// `hidden_dim`, independent of sequence length and batch.
 pub fn buffer_reconvergent_fast_paths(nodes: &mut Vec<Box<dyn Node>>) -> usize {
     use crate::compiler::graph::nodes::Bufferize;
@@ -1556,6 +1939,7 @@ fn merged_phase_spec(s: usize, end: usize, bundles: &[PhaseSpec]) -> PhaseSpec {
 struct LiveEntry {
     gid: usize,
     tile_type: TileType,
+    owner: Option<ChipletPlacement>,
     anneal_phase: usize,
     until_bundle: usize,
     /// Whether resolving this obligation (the window containing
@@ -1571,40 +1955,135 @@ struct LiveEntry {
     covered_by_native_once_resolved: bool,
 }
 
+#[derive(Debug)]
+struct TrialCost {
+    global: HashMap<TileType, usize>,
+    per_owner: HashMap<(ChipletPlacement, TileType), usize>,
+}
+
+#[allow(clippy::too_many_arguments)]
 fn trial_cost(
     s: usize,
     end: usize,
     native_demand: &[HashMap<TileType, usize>],
+    native_owner_demand: &[HashMap<(ChipletPlacement, TileType), usize>],
     outgoing: &[Vec<usize>],
     crossings: &[ContextCrossing],
     bundle_of_ctx: &HashMap<usize, usize>,
+    tile_type_of: &[TileType],
+    owner_of: &[Option<ChipletPlacement>],
+    crossing_pmu_owner: &[Option<ChipletPlacement>],
     live: &[LiveEntry],
     mmu_crossing: Option<usize>,
-) -> HashMap<TileType, usize> {
-    let mut total: HashMap<TileType, usize> = HashMap::new();
+) -> TrialCost {
+    let mut global: HashMap<TileType, usize> = HashMap::new();
+    let mut per_owner: HashMap<(ChipletPlacement, TileType), usize> = HashMap::new();
     for bi in s..end {
         for (&ty, &cnt) in &native_demand[bi] {
-            *total.entry(ty).or_insert(0) += cnt;
+            *global.entry(ty).or_insert(0) += cnt;
         }
-    }
-    for e in live {
-        if !e.covered_by_native_once_resolved || e.until_bundle >= end {
-            *total.entry(e.tile_type).or_insert(0) += 1;
-        }
-    }
-    for bi in s..end {
-        for &ci in &outgoing[bi] {
-            let c = &crossings[ci];
-            if c.kind == CrossingKind::NeedsPmu && bundle_of_ctx[&c.cons_ctx] >= end {
-                *total.entry(if mmu_crossing == Some(ci) { TileType::MMU } else { TileType::PMU }).or_insert(0) += 1;
+        if let Some(od) = native_owner_demand.get(bi) {
+            for (&(owner, ty), &cnt) in od {
+                *per_owner.entry((owner, ty)).or_insert(0) += cnt;
             }
         }
     }
-    total
+    let mut live_gids: HashSet<usize> = HashSet::new();
+    for e in live {
+        live_gids.insert(e.gid);
+        if !e.covered_by_native_once_resolved || e.until_bundle >= end {
+            *global.entry(e.tile_type).or_insert(0) += 1;
+            if let Some(owner) = e.owner {
+                *per_owner.entry((owner, e.tile_type)).or_insert(0) += 1;
+            }
+        }
+    }
+    let mut backward_seen: HashSet<usize> = HashSet::new();
+    for bi in s..end {
+        for &ci in &outgoing[bi] {
+            let c = &crossings[ci];
+            if bundle_of_ctx[&c.cons_ctx] < end {
+                continue;
+            }
+            match c.kind {
+                CrossingKind::NeedsPmu => {
+                    let ty = if mmu_crossing == Some(ci) { TileType::MMU } else { TileType::PMU };
+                    *global.entry(ty).or_insert(0) += 1;
+                    if let Some(Some(owner)) = crossing_pmu_owner.get(ci) {
+                        *per_owner.entry((*owner, ty)).or_insert(0) += 1;
+                    }
+                }
+                CrossingKind::BackwardBuffered => {
+                    if !live_gids.contains(&c.cons_group) && backward_seen.insert(c.cons_group) {
+                        let ty = tile_type_of[c.cons_group];
+                        *global.entry(ty).or_insert(0) += 1;
+                        if let Some(Some(owner)) = owner_of.get(c.cons_group) {
+                            *per_owner.entry((*owner, ty)).or_insert(0) += 1;
+                        }
+                    }
+                }
+                CrossingKind::ForwardBuffered => {}
+            }
+        }
+    }
+    TrialCost { global, per_owner }
 }
 
-fn fits(total: &HashMap<TileType, usize>, cap: &HashMap<TileType, usize>) -> bool {
-    total.iter().all(|(ty, &need)| need <= cap.get(ty).copied().unwrap_or(0))
+fn fits(
+    cost: &TrialCost,
+    cap: &HashMap<TileType, usize>,
+    per_chiplet_cap: Option<&HashMap<TileType, usize>>,
+) -> bool {
+    if !cost
+        .global
+        .iter()
+        .all(|(ty, &need)| need <= cap.get(ty).copied().unwrap_or(0))
+    {
+        return false;
+    }
+    if let Some(chip_cap) = per_chiplet_cap {
+        if !cost
+            .per_owner
+            .iter()
+            .all(|((_, ty), &need)| need <= chip_cap.get(ty).copied().unwrap_or(0))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+fn format_capacity_error(
+    s: usize,
+    colors: &[u32],
+    cost: &TrialCost,
+    cap: &HashMap<TileType, usize>,
+    per_chiplet_cap: Option<&HashMap<TileType, usize>>,
+) -> String {
+    if let Some(chip_cap) = per_chiplet_cap {
+        let mut violations: Vec<String> = cost
+            .per_owner
+            .iter()
+            .filter_map(|(&(owner, ty), &need)| {
+                let avail = chip_cap.get(&ty).copied().unwrap_or(0);
+                (need > avail).then(|| format!("shard {} {:?} {need}/{avail}", owner.shard, ty))
+            })
+            .collect();
+        violations.sort();
+        if !violations.is_empty() {
+            return format!(
+                "bundle {s} (colors {:?}) alone exceeds per-chiplet capacity ({}) [global {:?} vs {:?}]",
+                colors,
+                violations.join(", "),
+                cost.global,
+                cap,
+            );
+        }
+    }
+    format!(
+        "bundle {s} (colors {:?}) alone needs {:?}, which fabric_capacity {cap:?} cannot supply",
+        colors, cost.global,
+    )
 }
 
 /// Materialize every crossing leaving the just-closed window `[s, end)`
@@ -1628,12 +2107,22 @@ fn close_window(
     upstream_splices: &[Option<UpstreamSplice>],
     bundle_of_ctx: &HashMap<usize, usize>,
     tile_type_of: &[TileType],
+    owner_of: &[Option<ChipletPlacement>],
+    crossing_pmu_owner: &[Option<ChipletPlacement>],
     live: &mut Vec<LiveEntry>,
     reservations: &mut Vec<ReservedGroup>,
     splice_order: &mut Vec<usize>,
     next_new_gid: &mut usize,
     mmu_crossing: Option<usize>,
 ) {
+    let push_or_extend_live = |live: &mut Vec<LiveEntry>, entry: LiveEntry| {
+        if let Some(existing) = live.iter_mut().find(|e| e.gid == entry.gid) {
+            existing.until_bundle = existing.until_bundle.max(entry.until_bundle);
+            existing.covered_by_native_once_resolved &= entry.covered_by_native_once_resolved;
+        } else {
+            live.push(entry);
+        }
+    };
     for bi in s..end {
         for &ci in &outgoing[bi] {
             let c = &crossings[ci];
@@ -1641,7 +2130,7 @@ fn close_window(
             if cons_bundle < end {
                 continue; // resolved inside this window: an ordinary same-phase wire.
             }
-            let (gid, tile_type, covered_by_native_once_resolved) = match c.kind {
+            let (gid, tile_type, owner, covered_by_native_once_resolved) = match c.kind {
                 CrossingKind::NeedsPmu => {
                     let gid = *next_new_gid;
                     *next_new_gid += 1;
@@ -1654,26 +2143,50 @@ fn close_window(
                     // ForwardBuffered producer's tile.
                     if let Some(us) = upstream_splices.get(ci).and_then(|o| o.as_ref()) {
                         for &g in &us.chain_groups {
-                            let already = live.iter()
-                                .any(|e| e.gid == g && e.until_bundle >= cons_bundle);
-                            if !already {
-                                live.push(LiveEntry {
-                                    gid: g, tile_type: tile_type_of[g],
-                                    anneal_phase: phase_idx, until_bundle: cons_bundle,
+                            push_or_extend_live(
+                                live,
+                                LiveEntry {
+                                    gid: g,
+                                    tile_type: tile_type_of[g],
+                                    owner: owner_of.get(g).copied().flatten(),
+                                    anneal_phase: phase_idx,
+                                    until_bundle: cons_bundle,
                                     covered_by_native_once_resolved: false,
-                                });
-                            }
+                                },
+                            );
                         }
                     }
-                    (gid, if mmu_crossing == Some(ci) { TileType::MMU } else { TileType::PMU }, false)
+                    (
+                        gid,
+                        if mmu_crossing == Some(ci) { TileType::MMU } else { TileType::PMU },
+                        crossing_pmu_owner.get(ci).copied().flatten(),
+                        false,
+                    )
                 }
-                CrossingKind::ForwardBuffered => (c.prod_group, tile_type_of[c.prod_group], false),
-                CrossingKind::BackwardBuffered => (c.cons_group, tile_type_of[c.cons_group], true),
+                CrossingKind::ForwardBuffered => (
+                    c.prod_group,
+                    tile_type_of[c.prod_group],
+                    owner_of.get(c.prod_group).copied().flatten(),
+                    false,
+                ),
+                CrossingKind::BackwardBuffered => (
+                    c.cons_group,
+                    tile_type_of[c.cons_group],
+                    owner_of.get(c.cons_group).copied().flatten(),
+                    true,
+                ),
             };
-            live.push(LiveEntry {
-                gid, tile_type, anneal_phase: phase_idx, until_bundle: cons_bundle,
-                covered_by_native_once_resolved,
-            });
+            push_or_extend_live(
+                live,
+                LiveEntry {
+                    gid,
+                    tile_type,
+                    owner,
+                    anneal_phase: phase_idx,
+                    until_bundle: cons_bundle,
+                    covered_by_native_once_resolved,
+                },
+            );
         }
     }
     live.retain(|e| {
@@ -1738,6 +2251,37 @@ fn plan_phases_with_boundary_host(
     exact: bool,
     mmu_crossing: Option<usize>,
 ) -> Result<(Vec<PhaseSpec>, Vec<ReservedGroup>, Vec<usize>), String> {
+    plan_phases_with_chiplet_limits(
+        bundles,
+        crossings,
+        upstream_splices,
+        native_demand,
+        &[],
+        tile_type_of,
+        &[],
+        &[],
+        fabric_capacity,
+        None,
+        exact,
+        mmu_crossing,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn plan_phases_with_chiplet_limits(
+    bundles: &[PhaseSpec],
+    crossings: &[ContextCrossing],
+    upstream_splices: &[Option<UpstreamSplice>],
+    native_demand: &[HashMap<TileType, usize>],
+    native_owner_demand: &[HashMap<(ChipletPlacement, TileType), usize>],
+    tile_type_of: &[TileType],
+    owner_of: &[Option<ChipletPlacement>],
+    crossing_pmu_owner: &[Option<ChipletPlacement>],
+    fabric_capacity: &HashMap<TileType, usize>,
+    per_chiplet_capacity: Option<&HashMap<TileType, usize>>,
+    exact: bool,
+    mmu_crossing: Option<usize>,
+) -> Result<(Vec<PhaseSpec>, Vec<ReservedGroup>, Vec<usize>), String> {
     assert!(!bundles.is_empty(), "plan_phases called with no bundles");
 
     let bundle_of_ctx: HashMap<usize, usize> = bundles.iter().enumerate()
@@ -1759,39 +2303,46 @@ fn plan_phases_with_boundary_host(
 
     for i in 0..bundles.len() {
         if exact && i > s {
-            close_window(s, i, final_phases.len(), &outgoing, crossings, upstream_splices,
-                &bundle_of_ctx, tile_type_of, &mut live, &mut reservations,
-                &mut splice_order, &mut next_new_gid, mmu_crossing);
+            close_window(
+                s, i, final_phases.len(), &outgoing, crossings, upstream_splices,
+                &bundle_of_ctx, tile_type_of, owner_of, crossing_pmu_owner,
+                &mut live, &mut reservations, &mut splice_order, &mut next_new_gid, mmu_crossing,
+            );
             final_phases.push(bundles[s].clone());
             s = i;
             window_end = i;
         }
-        let candidate = trial_cost(s, i + 1, native_demand, &outgoing, crossings, &bundle_of_ctx, &live, mmu_crossing);
-        if fits(&candidate, fabric_capacity) {
+        let candidate = trial_cost(
+            s, i + 1, native_demand, native_owner_demand, &outgoing, crossings,
+            &bundle_of_ctx, tile_type_of, owner_of, crossing_pmu_owner, &live, mmu_crossing,
+        );
+        if fits(&candidate, fabric_capacity, per_chiplet_capacity) {
             window_end = i + 1;
             continue;
         }
 
         if window_end == s {
-            return Err(format!(
-                "bundle {s} (colors {:?}) alone needs {candidate:?}, which fabric_capacity {fabric_capacity:?} cannot supply",
-                bundles[s].group_ids,
+            return Err(format_capacity_error(
+                s, &bundles[s].group_ids, &candidate, fabric_capacity, per_chiplet_capacity,
             ));
         }
 
         let phase_idx = final_phases.len();
         close_window(
             s, window_end, phase_idx, &outgoing, crossings, upstream_splices, &bundle_of_ctx,
-            tile_type_of, &mut live, &mut reservations, &mut splice_order, &mut next_new_gid, mmu_crossing,
+            tile_type_of, owner_of, crossing_pmu_owner,
+            &mut live, &mut reservations, &mut splice_order, &mut next_new_gid, mmu_crossing,
         );
         final_phases.push(merged_phase_spec(s, window_end, bundles));
         s = window_end;
 
-        let solo = trial_cost(s, i + 1, native_demand, &outgoing, crossings, &bundle_of_ctx, &live, mmu_crossing);
-        if !fits(&solo, fabric_capacity) {
-            return Err(format!(
-                "bundle {s} (colors {:?}) alone needs {solo:?}, which fabric_capacity {fabric_capacity:?} cannot supply",
-                bundles[s].group_ids,
+        let solo = trial_cost(
+            s, i + 1, native_demand, native_owner_demand, &outgoing, crossings,
+            &bundle_of_ctx, tile_type_of, owner_of, crossing_pmu_owner, &live, mmu_crossing,
+        );
+        if !fits(&solo, fabric_capacity, per_chiplet_capacity) {
+            return Err(format_capacity_error(
+                s, &bundles[s].group_ids, &solo, fabric_capacity, per_chiplet_capacity,
             ));
         }
         window_end = i + 1;
@@ -1800,7 +2351,8 @@ fn plan_phases_with_boundary_host(
     let phase_idx = final_phases.len();
     close_window(
         s, window_end, phase_idx, &outgoing, crossings, upstream_splices, &bundle_of_ctx,
-        tile_type_of, &mut live, &mut reservations, &mut splice_order, &mut next_new_gid, mmu_crossing,
+        tile_type_of, owner_of, crossing_pmu_owner,
+        &mut live, &mut reservations, &mut splice_order, &mut next_new_gid, mmu_crossing,
     );
     final_phases.push(if exact { bundles[s].clone() } else { merged_phase_spec(s, window_end, bundles) });
 
@@ -1848,18 +2400,21 @@ fn phase_concat_with_policy(
     fabric_capacity: &HashMap<TileType, usize>,
     exact: bool,
 ) -> (Vec<PhaseSpec>, Vec<ReservedGroup>) {
-    let crossings = classify_context_crossings(&packed.all_nodes, &packed.safe_packed, &packed.group_ctxs);
+    let graph_index = GraphIndex::build(&packed.all_nodes, &packed.safe_packed);
+    let crossings = classify_context_crossings_with_index(
+        &packed.all_nodes, &packed.safe_packed, &packed.group_ctxs, &graph_index,
+    );
 
     // [T5] Plan barrier relocations BEFORE phase planning: an upstream splice
     // changes both what the barrier holds (capacity guard below) and which
     // extra groups must be reserved across the boundary (plan_phases).
-    let upstream_splices = plan_upstream_splices(
-        &packed.all_nodes, &packed.safe_packed, &packed.group_ctxs, &crossings,
+    let upstream_splices = plan_upstream_splices_with_index(
+        &packed.all_nodes, &packed.safe_packed, &packed.group_ctxs, &crossings, &graph_index,
     );
     for (ci, us) in upstream_splices.iter().enumerate() {
         let Some(us) = us else { continue };
         let c = &crossings[ci];
-        let full = crossing_volume_tiles(&packed.all_nodes, c.prod_idx);
+        let full = crossing_volume_tiles_with_index(&packed.all_nodes, c.prod_idx, &graph_index);
         eprintln!(
             "[T5 upsplice] ctx{} -> ctx{}: boundary barrier moved above the re-expansion \
              (node#{} -> node#{}): holds {} tile(s) instead of {:?}; {} chain group(s) reserved through the consumer's phase",
@@ -1870,8 +2425,37 @@ fn phase_concat_with_policy(
         );
     }
 
-    let (extracted_groups, _) = placer::extract_problem(&packed.all_nodes, &packed.safe_packed);
-    let tile_type_of: Vec<TileType> = extracted_groups.iter().map(|g| g.tile_type).collect();
+    let tile_type_of: Vec<TileType> = packed
+        .safe_packed
+        .iter()
+        .map(|(_, _, nts)| placer::node_type_to_tile_type(nts))
+        .collect();
+    let owner_of: Vec<Option<ChipletPlacement>> = packed
+        .safe_packed
+        .iter()
+        .enumerate()
+        .map(|(gid, (_, node_ids, _))| {
+            crate::compiler::graph::nodes::merged_chiplet_placement(
+                node_ids.iter().map(|&nid| packed.all_nodes[nid].get_meta()),
+            )
+            .unwrap_or_else(|e| panic!("packed group {gid}: {e}"))
+        })
+        .collect();
+    let crossing_pmu_owner: Vec<Option<ChipletPlacement>> = crossings
+        .iter()
+        .enumerate()
+        .map(|(ci, c)| {
+            let (p_idx, c_idx) = match upstream_splices.get(ci).and_then(|o| o.as_ref()) {
+                Some(us) => (us.edge_prod_idx, us.edge_cons_idx),
+                None => (c.prod_idx, c.cons_idx),
+            };
+            packed.all_nodes[p_idx]
+                .get_meta()
+                .chiplet_placement
+                .or(packed.all_nodes[c_idx].get_meta().chiplet_placement)
+        })
+        .collect();
+    let per_chiplet_capacity: Option<HashMap<TileType, usize>> = None;
 
     // Native demand is always uniform -- every group counts at its own
     // bundle, full stop. A BackwardBuffered consumer's tile is never
@@ -1894,19 +2478,45 @@ fn phase_concat_with_policy(
         }
         d
     }).collect();
+    let native_owner_demand: Vec<HashMap<(ChipletPlacement, TileType), usize>> = bundles
+        .iter()
+        .map(|b| {
+            let mut d: HashMap<(ChipletPlacement, TileType), usize> = HashMap::new();
+            for &ctx in &b.group_ids {
+                for &gid in ctx_to_gids.get(&(ctx as usize)).into_iter().flatten() {
+                    if let Some(owner) = owner_of[gid] {
+                        *d.entry((owner, tile_type_of[gid])).or_insert(0) += 1;
+                    }
+                }
+            }
+            d
+        })
+        .collect();
 
     // Explicitly target one closed, inserted boundary (not an existing PMU's
     // possibly exposed references). Select a stable source/consumer node pair.
     let mmu_crossing: Option<usize> = None;
 
-    let (final_phases, mut reservations, splice_order) =
-        match plan_phases_with_boundary_host(bundles, &crossings, &upstream_splices, &native_demand, &tile_type_of, fabric_capacity, exact, mmu_crossing) {
-            Ok(v) => v,
-            Err(msg) => {
-                eprintln!("{msg}. No legal phase fit found with the packing search budget; phase annotations were not changed.");
-                std::process::exit(1);
-            }
-        };
+    let (final_phases, mut reservations, splice_order) = match plan_phases_with_chiplet_limits(
+        bundles,
+        &crossings,
+        &upstream_splices,
+        &native_demand,
+        &native_owner_demand,
+        &tile_type_of,
+        &owner_of,
+        &crossing_pmu_owner,
+        fabric_capacity,
+        per_chiplet_capacity.as_ref(),
+        exact,
+        mmu_crossing,
+    ) {
+        Ok(v) => v,
+        Err(msg) => {
+            eprintln!("{msg}. No legal phase fit found with the packing search budget; phase annotations were not changed.");
+            std::process::exit(1);
+        }
+    };
 
     // [T1] Diagnostic: is each spliced barrier actually crossing a FINAL phase
     // boundary? Crossings are computed over the 11 raw contexts, but phases are
@@ -1929,7 +2539,7 @@ fn phase_concat_with_policy(
         // an upstream splice was planned, the crossing volume otherwise.
         let v = match upstream_splices.get(ci).and_then(|o| o.as_ref()) {
             Some(us) => Some(us.volume),
-            None => crossing_volume_tiles(&packed.all_nodes, crossings[ci].prod_idx),
+            None => crossing_volume_tiles_with_index(&packed.all_nodes, crossings[ci].prod_idx, &graph_index),
         };
         if let Some(v) = v {
             if v >= cap { over.push((ci, v)); }
@@ -2103,7 +2713,7 @@ fn phase_concat_with_policy(
     let mut fanout_spliced = 0usize;
 
     println!(
-        "[auto-split] Packed {} bundle(s) into {} final phase(s); spliced {} new boundary PMU(s){}",
+        "[phase-merge] Packed {} bundle(s) into {} final phase(s); spliced {} new boundary PMU(s){}",
         bundles.len(), final_phases.len(), splice_order.len(),
         if sibling_spliced + fanout_spliced + reconv_spliced > 0 {
             format!(" + {} sibling + {} fan-out + {} reconvergent barrier(s) [T1]",
@@ -2137,35 +2747,48 @@ pub fn apply_protobuf_colors(
 /// ones via predecessor edges.
 pub fn propagate_contexts(nodes: &mut [Box<dyn Node>]) {
     let n = nodes.len();
-    let mut context: Vec<Option<usize>> = vec![None; n];
-
+    let mut context: Vec<Option<usize>> = Vec::with_capacity(n);
+    let mut uncolored: Vec<usize> = Vec::new();
     for (idx, node) in nodes.iter().enumerate() {
-        context[idx] = node.get_meta().context;
-    }
-
-    let mut channel_to_producer: HashMap<ChannelID, usize> = HashMap::new();
-    for (idx, node) in nodes.iter().enumerate() {
-        for ch in node.get_outputs() {
-            channel_to_producer.insert(ch, idx);
+        let c = node.get_meta().context;
+        if c.is_none() {
+            uncolored.push(idx);
         }
+        context.push(c);
     }
 
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for idx in 0..n {
-            if context[idx].is_some() {
-                continue;
+    if !uncolored.is_empty() {
+        let mut channel_to_producer: HashMap<ChannelID, usize> = HashMap::with_capacity(n * 2);
+        for (idx, node) in nodes.iter().enumerate() {
+            for ch in node.get_outputs() {
+                channel_to_producer.insert(ch, idx);
             }
-            for ch in nodes[idx].get_inputs() {
-                if let Some(&pred) = channel_to_producer.get(&ch) {
+        }
+        let mut uncolored_preds: Vec<(usize, Vec<usize>)> = uncolored
+            .into_iter()
+            .map(|idx| {
+                let preds = nodes[idx]
+                    .get_inputs()
+                    .into_iter()
+                    .filter_map(|ch| channel_to_producer.get(&ch).copied())
+                    .collect();
+                (idx, preds)
+            })
+            .collect();
+
+        let mut changed = true;
+        while changed {
+            changed = false;
+            uncolored_preds.retain(|(idx, preds)| {
+                for &pred in preds {
                     if let Some(c) = context[pred] {
-                        context[idx] = Some(c);
+                        context[*idx] = Some(c);
                         changed = true;
-                        break;
+                        return false;
                     }
                 }
-            }
+                true
+            });
         }
     }
 
@@ -2284,7 +2907,7 @@ pub fn place_packed_phases(
     out_dir: &str,
 ) {
     assert!(!phases.is_empty(), "place_packed_phases called with empty phases");
-    let hardware_tile_size = 16;
+    let physical_tile_size = 16;
     let output_name = format!("{out_dir}/graph");
     std::fs::create_dir_all(out_dir).expect("failed to create output directory");
 
@@ -2520,10 +3143,15 @@ pub fn place_packed_phases(
         };
         let mut result = placer::anneal_with_config(&problem, &config);
 
+        let mut new_to_old: Vec<usize> = vec![usize::MAX; old_to_new.len()];
+        for (&old_id, &new_id) in &old_to_new {
+            new_to_old[new_id] = old_id;
+        }
+
         // These endpoints are not movable native groups, but their routed
         // traffic must remain visible to audits and placement visualizations.
         let fixed_anchor_export = serde_json::json!(config.fixed_positions.iter().map(|(&local,&(row,col))| {
-            let global = *old_to_new.iter().find(|(_, &new)| new == local).unwrap().0;
+            let global = new_to_old[local];
             serde_json::json!({"id":local,"global_id":global,"row":row,"col":col})
         }).collect::<Vec<_>>());
 
@@ -2549,10 +3177,10 @@ pub fn place_packed_phases(
         for state in ["initial", "final"] {
             for g in placement_json[state]["groups"].as_array_mut().unwrap() {
                 let local = g["id"].as_u64().unwrap() as usize;
-                let global = old_to_new.iter().find(|(_, &new)| new == local).unwrap().0;
+                let global = new_to_old[local];
                 g["global_id"] = serde_json::json!(global);
                 if g["fixed"] == serde_json::json!(true) {
-                    g["owner"] = serde_json::json!(groups[*global].chiplet_placement.map(|o|
+                    g["owner"] = serde_json::json!(groups[global].chiplet_placement.map(|o|
                         serde_json::json!({"domain":o.domain,"shard":o.shard,
                             "grid_rows":o.grid_rows,"grid_cols":o.grid_cols})));
                 }
@@ -2589,7 +3217,7 @@ pub fn place_packed_phases(
     for (gid, (_, ids, _)) in safe_packed.iter().enumerate() {
         for &nid in ids { all_nodes[nid].get_meta_mut().context = Some(group_phase[gid]); }
     }
-    run_bluespec_codegen(&output_name, hardware_tile_size, &all_nodes,
+    run_bluespec_codegen(&output_name, physical_tile_size, &all_nodes,
         &safe_packed, Some(&placed_positions));
     println!("Codegen: PackedConfigs.bsv written to {out_dir}/");
 }
@@ -2597,7 +3225,7 @@ pub fn place_packed_phases(
 
 fn run_bluespec_codegen(
     file_name: &str,
-    hardware_tile_size: usize,
+    physical_tile_size: usize,
     nodes: &NodeVec,
     packed_groups: &PackedGroups,
     placement: Option<&std::collections::HashMap<usize, (usize, usize)>>,
@@ -2608,7 +3236,7 @@ fn run_bluespec_codegen(
     // Templates (Reconfigurable_*.bsv) are hand-maintained; only PackedConfigs.bsv
     // is generated here.
     let mut packed_pass = ConvertPackedToDynamicBluespecPass::new(
-        hardware_tile_size,
+        physical_tile_size,
         file_name.replace(".pb", "").to_string() + "/",
     );
     packed_pass.convert_to_bluespec(nodes, packed_groups, placement);

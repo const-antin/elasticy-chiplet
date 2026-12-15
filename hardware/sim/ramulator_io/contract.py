@@ -13,7 +13,7 @@ def fingerprint(elasticy):
     paths = [root/'src/OffChip'/name for name in
              ('ChipletReadFabric.bsv', 'RamulatorEndpoint.bsv', 'IOReadMemory.bsv')]
     paths += [root/'sim/ramulator_io'/name for name in
-              ('ramulator_io.cpp', 'ramulator_io.h', 'hbm3_config.py', 'UPSTREAM_REVISION',
+              ('ramulator_io.cpp', 'ramulator_io.h', 'hbm3_config.py', 'memory_config.py', 'UPSTREAM_REVISION',
                'ReadFabricTest.bsv', 'IOReadMemoryTest.bsv', 'IOUnitMemoryTest.bsv', 'backend_test.cpp',
                'throughput_reference.cpp', 'run_tests.py', 'contract.py',
                'EndpointAdmissionTest.bsv', 'admission_model.cpp', 'audit_refresh.py')]
@@ -26,7 +26,7 @@ def fingerprint(elasticy):
         'src/Misc/Transpose_tile.bsv', 'src/SCU/elements/AddressStreamFile.bsv')]
     return {str(p.relative_to(root)): sha256(p) for p in paths}
 
-def require_pass(report, elasticy, config=None, period_fs=None):
+def require_pass(report, elasticy, config=None, period_fs=None, ramulator_root=None, frontend_tiles=None):
     r = json.loads(Path(report).read_text())
     if r.get('schema') != 2 or r.get('sources') != fingerprint(elasticy):
         raise ValueError('IO Ramulator throughput gate is missing or stale')

@@ -6,14 +6,25 @@ use rayon::prelude::*;
 fn local_problem(p:&PlacementProblem,s:&PlacementState,chip:(usize,usize))->(PlacementProblem,PlacementState) {
     let t=p.fabric.chiplets.as_ref().unwrap();let (cr,cc)=t.comm_offset.unwrap();
     let gateway=(chip.0*t.local_height+cr,chip.1*t.local_width+cc);
-    let mut q=p.clone();
-    q.groups.retain(|g|p.fabric.chiplet_at(s.pos[&g.id])==chip && s.pos[&g.id]!=gateway);
-    q.groups.sort_by_key(|g|g.id);
-    let ids:HashSet<_>=q.groups.iter().map(|g|g.id).collect();
-    q.co_location_sets.retain(|set|set.iter().any(|g|ids.contains(g)));
+    let mut groups:Vec<GroupInfo>=p.groups.iter()
+        .filter(|g|p.fabric.chiplet_at(s.pos[&g.id])==chip && s.pos[&g.id]!=gateway)
+        .cloned().collect();
+    groups.sort_by_key(|g|g.id);
+    let ids:HashSet<_>=groups.iter().map(|g|g.id).collect();
+    let co_location_sets:Vec<Vec<usize>>=p.co_location_sets.iter()
+        .filter(|set|set.iter().any(|g|ids.contains(g)))
+        .cloned().collect();
     let mut local=PlacementState::new();
-    for (&g,&pos) in &s.pos { if p.fabric.chiplet_at(pos)==chip { local.place(g,pos.0,pos.1); } }
-    q.connections.clear();
+    let mut cluster_membership:HashMap<usize,Vec<usize>>=HashMap::new();
+    for (&g,&pos) in &s.pos {
+        if p.fabric.chiplet_at(pos)==chip {
+            local.place(g,pos.0,pos.1);
+            if let Some(cm)=p.cluster_membership.get(&g) {
+                cluster_membership.insert(g,cm.clone());
+            }
+        }
+    }
+    let mut connections=Vec::new();
     let mut aliases=HashMap::new();let mut next=s.pos.keys().max().copied().unwrap_or(0)+1;
     for e in &p.connections {
         let a=p.fabric.chiplet_at(s.pos[&e.src]);let b=p.fabric.chiplet_at(s.pos[&e.dst]);
@@ -22,12 +33,21 @@ fn local_problem(p:&PlacementProblem,s:&PlacementState,chip:(usize,usize))->(Pla
         for id in [&mut edge.src,&mut edge.dst] {
             if p.fabric.chiplet_at(s.pos[id])!=chip {
                 let alias=*aliases.entry(*id).or_insert_with(|| {let n=next;next+=1;n});
-                q.cluster_membership.insert(alias,p.cluster_membership[id].clone());
+                cluster_membership.insert(alias,p.cluster_membership[id].clone());
                 local.place(alias,gateway.0,gateway.1);*id=alias;
             }
         }
-        q.connections.push(edge);
+        connections.push(edge);
     }
+    let q=PlacementProblem {
+        fabric: p.fabric.clone(),
+        groups,
+        connections,
+        cluster_membership,
+        co_location_sets,
+        group_context: p.group_context.clone(),
+        blocked_contexts: p.blocked_contexts.clone(),
+    };
     assert!(legal(&q,&local,true));
     (q,local)
 }
@@ -38,23 +58,33 @@ fn search(p:&PlacementProblem,s:&PlacementState,chip:(usize,usize),budget:usize,
     let ids:Vec<_>=q.groups.iter().map(|g|g.id).collect();
     let movable:HashSet<_>=ids.iter().copied().collect();
     let fixed:HashMap<_,_>=initial.pos.iter().filter(|(g,_)|!movable.contains(g)).map(|(&g,&pos)|(g,pos)).collect();
-    let moves=MoveSpace::new(&q);let mut rng=rand::rngs::StdRng::seed_from_u64(seed);
-    let propose=|state:&PlacementState,rng:&mut rand::rngs::StdRng| {
-        let mut candidate=state.clone();
-        if let Some(&g)=ids.choose(rng) {
-            let a=state.pos[&g];let sites=&moves.local[&(chip.0,chip.1,q.fabric.tile_type_at(a.0,a.1))];
-            if let Some(&b)=sites.choose(rng) {swap_positions(&mut candidate,a,b);}
+    let fixed_tiles:HashSet<(usize,usize)>=fixed.values().copied().collect();
+    let t=q.fabric.chiplets.as_ref().unwrap();
+    let mut local_sites:HashMap<TileType,Vec<(usize,usize)>>=HashMap::new();
+    let r0=chip.0*t.local_height;let c0=chip.1*t.local_width;
+    for r in r0..r0+t.local_height {
+        for c in c0..c0+t.local_width {
+            local_sites.entry(q.fabric.tile_type_at(r,c)).or_default().push((r,c));
         }
-        candidate
-    };
+    }
+    let mut rng=rand::rngs::StdRng::seed_from_u64(seed);
     let valid=|candidate:&PlacementState|legal(&q,candidate,true)
         && fixed.iter().all(|(g,pos)|candidate.pos.get(g)==Some(pos));
     let obj=PhysicalObjective::new(&q);let mut state=initial;
     let mut cache=IncrementalCost::new(&q,&state);let mut current=obj.evaluate(&cache);
     let mut best=current;let mut best_state=state.clone();let mut deltas=Vec::new();
     for _ in 0..if budget>0 {64}else{0} {
-        let trial=propose(&state,&mut rng);
-        if valid(&trial) {let v=obj.evaluate(&IncrementalCost::new(&q,&trial));let d=obj.score(v)-obj.score(current);if d>0. {deltas.push(d);}}
+        let Some(&g)=ids.choose(&mut rng) else {continue;};
+        let a=state.pos[&g];
+        let sites=&local_sites[&q.fabric.tile_type_at(a.0,a.1)];
+        let Some(&b)=sites.choose(&mut rng) else {continue;};
+        if a==b {continue;}
+        if fixed_tiles.contains(&a) || fixed_tiles.contains(&b) {continue;}
+        cache.apply_same_chiplet_swap(&q,&mut state,a,b);
+        let v=obj.evaluate(&cache);
+        cache.undo_last_same_chiplet_swap(&q,&mut state,a,b);
+        let d=obj.score(v)-obj.score(current);
+        if d>0. {deltas.push(d);}
     }
     let hot=if deltas.is_empty(){10.}else{deltas.iter().sum::<f64>()/deltas.len() as f64/-0.8f64.ln()};
     let mut records=Vec::new();
@@ -67,16 +97,21 @@ fn search(p:&PlacementProblem,s:&PlacementState,chip:(usize,usize),budget:usize,
     trace("stage_start",0,0,hot,current,best);let mut epoch=0;let mut temperature=hot;
     for step in 0..budget {
         let (ep,temp)=reheat_schedule(step as f64/budget as f64,hot,tmin);temperature=temp;
-        if ep!=epoch {epoch=ep;state=best_state.clone();current=best;cache=IncrementalCost::new(&q,&state);trace("reheat",step,epoch,temp,current,best);}
+        if ep!=epoch {epoch=ep;state=best_state.clone();current=best;cache.reset_state(&q,&state);trace("reheat",step,epoch,temp,current,best);}
         if step%100==0 {trace("sample",step,epoch,temp,current,best);}
-        let candidate=propose(&state,&mut rng);
-        if candidate.pos==state.pos || !valid(&candidate) {continue;}
-        cache.transition(&q,&state,&candidate);let trial=obj.evaluate(&cache);
+        let Some(&g)=ids.choose(&mut rng) else {continue;};
+        let a=state.pos[&g];
+        let sites=&local_sites[&q.fabric.tile_type_at(a.0,a.1)];
+        let Some(&b)=sites.choose(&mut rng) else {continue;};
+        if a==b || fixed_tiles.contains(&a) || fixed_tiles.contains(&b) {continue;}
+        if state.groups_at(a.0,a.1).is_empty() && state.groups_at(b.0,b.1).is_empty() {continue;}
+        cache.apply_same_chiplet_swap(&q,&mut state,a,b);
+        let trial=obj.evaluate(&cache);
         let delta=obj.score(trial)-obj.score(current);
         if trial<=current || rng.gen::<f64>()<(-delta/temp).exp() {
-            state=candidate;current=trial;
+            current=trial;
             if current<best {best=current;best_state=state.clone();trace("improvement",step+1,epoch,temp,current,best);}
-        }else{cache.transition(&q,&candidate,&state);}
+        }else{cache.undo_last_same_chiplet_swap(&q,&mut state,a,b);}
     }
     trace("stage_end",budget,epoch,temperature,current,best);
     assert!(valid(&best_state));Outcome{chip,state:best_state,ids,records}
@@ -89,18 +124,25 @@ pub(super) fn run(p:&PlacementProblem,s:&PlacementState,budget:usize,rng:&mut dy
     let pool=rayon::ThreadPoolBuilder::new().num_threads(workers.max(1).min(chips.len())).build().unwrap();
     let outcomes:Vec<_>=pool.install(||tasks.par_iter().map(|&(chip,n,seed)|search(p,s,chip,n,seed,config.t_min,start)).collect());
     println!("CHIPLET_PARALLEL {}",serde_json::json!({"workers":pool.current_num_threads(),"chiplets":chips.len(),"total_proposals":budget*chips.len(),"budget_scope":"per_chiplet","proposals_per_chiplet":tasks.iter().map(|x|x.1).collect::<Vec<_>>(),"merge":"deterministic full-objective nonregression; upper routes invariant"}));
-    let obj=PhysicalObjective::new(p);let mut result=s.clone();let mut best=obj.evaluate(&IncrementalCost::new(p,s));
+    let obj=PhysicalObjective::new(p);let mut result=s.clone();
+    let mut cache=IncrementalCost::new(p,s);
+    let upper_from_maps=|maps:&[CongestionMap]| -> Vec<HashMap<Link,u32>> {
+        maps.iter().map(|m|m.usage.iter().filter(|(l,_)|p.fabric.chiplet_at((l.r1,l.c1))!=p.fabric.chiplet_at((l.r2,l.c2))).map(|(&l,&w)|(l,w)).collect()).collect()
+    };
+    let initial_upper=upper_from_maps(&cache.maps);
+    let mut best=obj.evaluate(&cache);
     for out in outcomes {
         if trace {for row in out.records {println!("CHIPLET_LOCAL_PROGRESS {}",row);}}
         let mut candidate=result.clone();for &g in &out.ids {let (r,c)=out.state.pos[&g];candidate.place(g,r,c);}
         assert!(legal(p,&candidate,true) && anchors_unchanged(config,&candidate));
         assert!(s.pos.iter().all(|(g,pos)|p.fabric.chiplet_at(*pos)==p.fabric.chiplet_at(candidate.pos[g])));
-        let trial=obj.evaluate(&IncrementalCost::new(p,&candidate));let accepted=trial<=best;
+        cache.transition_moved(p,&result,&candidate,&out.ids);
+        let trial=obj.evaluate(&cache);let accepted=trial<=best;
         if accepted {result=candidate;best=trial;}
+        else {cache.transition_moved(p,&candidate,&result,&out.ids);}
         println!("CHIPLET_LOCAL_MERGE {}",serde_json::json!({"chiplet":out.chip,"accepted":accepted,"candidate":trial,"best":best,"elapsed_seconds":start.elapsed().as_secs_f64()}));
     }
-    let upper=|state:&PlacementState| {let maps=IncrementalCost::new(p,state).maps;maps.into_iter().map(|m|m.usage.into_iter().filter(|(l,_)|p.fabric.chiplet_at((l.r1,l.c1))!=p.fabric.chiplet_at((l.r2,l.c2))).collect::<HashMap<_,_>>()).collect::<Vec<_>>()};
-    assert_eq!(upper(s),upper(&result),"local optimization changed upper routes");result
+    assert_eq!(initial_upper,upper_from_maps(&cache.maps),"local optimization changed upper routes");result
 }
 
 #[cfg(test)]

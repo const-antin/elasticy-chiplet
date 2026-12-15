@@ -111,5 +111,5 @@ impl Context for AccumRetile {
     }
 }
 
-// --- AccumBigTile (simplified FSM) ----------------------------------------
+// --- AccumLogicalTile (simplified FSM) ----------------------------------------
 

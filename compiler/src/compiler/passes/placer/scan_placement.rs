@@ -21,7 +21,13 @@ impl ScanRecurrence {
     }
 
     fn critical_latency(&self, edge_latency: &[f64]) -> f64 {
-        let mut longest = vec![0.0_f64; self.dag.len()];
+        let mut longest = Vec::new();
+        self.critical_latency_into(edge_latency, &mut longest)
+    }
+
+    fn critical_latency_into(&self, edge_latency: &[f64], longest: &mut Vec<f64>) -> f64 {
+        longest.clear();
+        longest.resize(self.dag.len(), 0.0_f64);
         for (i, incoming) in self.dag.iter().enumerate() {
             for &(predecessor, route) in incoming {
                 assert!(
@@ -101,31 +107,119 @@ pub fn apply_scan_refinement(
         result.state=refine_scan_placement_scaled(&movable,recurrences,&before,budget,scale,peak);
         by_chip.clear();
     }
-    for (chip, scans) in by_chip {
-        let mut local = actual.clone();
-        local.groups.retain(|g| actual.fabric.chiplet_at(before.pos[&g.id]) == chip && !frozen.contains(&g.id));
-        for &id in &frozen { if let Some(&(r,c))=before.pos.get(&id) { local.fabric.grid[r][c]=TileType::Reserved; } }
-        let ids: HashSet<_> = local.groups.iter().map(|g|g.id).collect();
-        // Include fixed-to-fixed traffic too: it still occupies directed links.
-        local.connections.retain(|e| actual.fabric.chiplet_at(before.pos[&e.src]) == chip
-            || actual.fabric.chiplet_at(before.pos[&e.dst]) == chip);
-        let mut needed = ids.clone();
-        for scan in &scans { for &(a,b) in &scan.edges { needed.insert(a); needed.insert(b); } }
-        for e in &local.connections { needed.insert(e.src); needed.insert(e.dst); }
-        // External endpoints are anchors, never proposal targets.
-        let mut state = PlacementState::new();
-        for id in needed { let p=result.state.pos[&id]; state.place(id,p.0,p.1); }
-        let scale = if trace_weighted { local.connections.iter().map(|e|e.weight).max().unwrap_or(1).max(1) as f64 } else { 1.0 };
-        let peak = if trace_weighted { Some(compute_cost(&local,&state).1.max_congestion) } else { None };
-        let refined = refine_scan_placement_scaled(&local,&scans,&state,budget,scale,peak);
-        // Rebuild occupancy atomically after the local permutation.
+    let measured_env = std::env::var_os("HWSIM_SCAN_TRAFFIC").is_some();
+    if measured_env && !trace_weighted && by_chip.len() > 1 {
+        use rayon::prelude::*;
+        let chip_entries: Vec<_> = by_chip.into_iter().collect();
+        let outcomes: Vec<_> = chip_entries
+            .into_par_iter()
+            .map(|(chip, scans)| {
+                let mut fabric = actual.fabric.clone();
+                for &id in &frozen {
+                    if let Some(&(r, c)) = before.pos.get(&id) {
+                        fabric.grid[r][c] = TileType::Reserved;
+                    }
+                }
+                let groups: Vec<GroupInfo> = actual
+                    .groups
+                    .iter()
+                    .filter(|g| {
+                        actual.fabric.chiplet_at(before.pos[&g.id]) == chip
+                            && !frozen.contains(&g.id)
+                    })
+                    .cloned()
+                    .collect();
+                let ids: HashSet<_> = groups.iter().map(|g| g.id).collect();
+                let connections: Vec<Connection> = actual
+                    .connections
+                    .iter()
+                    .filter(|e| {
+                        actual.fabric.chiplet_at(before.pos[&e.src]) == chip
+                            || actual.fabric.chiplet_at(before.pos[&e.dst]) == chip
+                    })
+                    .cloned()
+                    .collect();
+                let mut needed = ids.clone();
+                for scan in &scans {
+                    for &(a, b) in &scan.edges {
+                        needed.insert(a);
+                        needed.insert(b);
+                    }
+                }
+                for e in &connections {
+                    needed.insert(e.src);
+                    needed.insert(e.dst);
+                }
+                let local = PlacementProblem {
+                    fabric,
+                    groups,
+                    connections,
+                    cluster_membership: actual.cluster_membership.clone(),
+                    co_location_sets: actual.co_location_sets.clone(),
+                    group_context: actual.group_context.clone(),
+                    blocked_contexts: actual.blocked_contexts.clone(),
+                };
+                let mut state = PlacementState::new();
+                for id in needed {
+                    let p = before.pos[&id];
+                    state.place(id, p.0, p.1);
+                }
+                let refined = refine_scan_placement_scaled(&local, &scans, &state, budget, 1.0, None);
+                (chip, scans.len(), ids, refined)
+            })
+            .collect();
         let mut next = PlacementState::new();
-        for (&id,&p) in &result.state.pos {
-            let p=if ids.contains(&id) { refined.pos[&id] } else { p };
-            next.place(id,p.0,p.1);
+        let mut merged_pos = result.state.pos.clone();
+        for (chip, scan_count, ids, refined) in outcomes {
+            for id in ids {
+                merged_pos.insert(id, refined.pos[&id]);
+            }
+            eprintln!("Scan placement: chiplet {:?}, {} recurrences, {} proposals", chip, scan_count, budget);
         }
-        result.state=next;
-        eprintln!("Scan placement: chiplet {:?}, {} recurrences, {} proposals",chip,scans.len(),budget);
+        for (id, p) in merged_pos {
+            next.place(id, p.0, p.1);
+        }
+        result.state = next;
+    } else {
+        for (chip, scans) in by_chip {
+            let mut fabric = actual.fabric.clone();
+            for &id in &frozen { if let Some(&(r,c))=before.pos.get(&id) { fabric.grid[r][c]=TileType::Reserved; } }
+            let groups: Vec<GroupInfo> = actual.groups.iter()
+                .filter(|g| actual.fabric.chiplet_at(before.pos[&g.id]) == chip && !frozen.contains(&g.id))
+                .cloned().collect();
+            let ids: HashSet<_> = groups.iter().map(|g|g.id).collect();
+            // Include fixed-to-fixed traffic too: it still occupies directed links.
+            let connections: Vec<Connection> = actual.connections.iter()
+                .filter(|e| actual.fabric.chiplet_at(before.pos[&e.src]) == chip
+                    || actual.fabric.chiplet_at(before.pos[&e.dst]) == chip)
+                .cloned().collect();
+            let mut needed = ids.clone();
+            for scan in &scans { for &(a,b) in &scan.edges { needed.insert(a); needed.insert(b); } }
+            for e in &connections { needed.insert(e.src); needed.insert(e.dst); }
+            let local = PlacementProblem {
+                fabric,
+                groups,
+                connections,
+                cluster_membership: actual.cluster_membership.clone(),
+                co_location_sets: actual.co_location_sets.clone(),
+                group_context: actual.group_context.clone(),
+                blocked_contexts: actual.blocked_contexts.clone(),
+            };
+            // External endpoints are anchors, never proposal targets.
+            let mut state = PlacementState::new();
+            for id in needed { let p=result.state.pos[&id]; state.place(id,p.0,p.1); }
+            let scale = if trace_weighted { local.connections.iter().map(|e|e.weight).max().unwrap_or(1).max(1) as f64 } else { 1.0 };
+            let peak = if trace_weighted { Some(compute_cost(&local,&state).1.max_congestion) } else { None };
+            let refined = refine_scan_placement_scaled(&local,&scans,&state,budget,scale,peak);
+            // Rebuild occupancy atomically after the local permutation.
+            let mut next = PlacementState::new();
+            for (&id,&p) in &result.state.pos {
+                let p=if ids.contains(&id) { refined.pos[&id] } else { p };
+                next.place(id,p.0,p.1);
+            }
+            result.state=next;
+            eprintln!("Scan placement: chiplet {:?}, {} recurrences, {} proposals",chip,scans.len(),budget);
+        }
     }
     let (cost, metrics) = compute_cost(&actual, &result.state);
     result.cost = cost;
@@ -175,6 +269,19 @@ pub fn extract_scan_recurrences(
         .filter_map(|(n, node)| node.as_any().downcast_ref::<Select>().map(|s| (n, s)))
         .collect();
     let feedback: HashSet<_> = selects.iter().map(|(_, s)| s.feedback_input).collect();
+    let mut ch_unique_consumer: HashMap<ChannelID, Option<usize>> = HashMap::new();
+    for (idx, node) in nodes.iter().enumerate() {
+        for ch in node.get_inputs() {
+            ch_unique_consumer
+                .entry(ch)
+                .and_modify(|slot| {
+                    if *slot != Some(idx) {
+                        *slot = None;
+                    }
+                })
+                .or_insert(Some(idx));
+        }
+    }
     let mut forward = vec![Vec::new(); nodes.len()];
     let mut reverse = vec![Vec::new(); nodes.len()];
     for (dst, node) in nodes.iter().enumerate() {
@@ -191,8 +298,7 @@ pub fn extract_scan_recurrences(
                         .is_some_and(|b| b.passthrough
                             && b.token_outputs == vec![ch]
                             && b.token_requests == b.token_outputs
-                            && nodes.iter().enumerate().all(|(other, n)|
-                                other == dst || !n.get_inputs().contains(&ch))) {
+                            && ch_unique_consumer.get(&ch).copied().flatten() == Some(dst)) {
                         continue;
                     }
                     forward[src].push(dst);
@@ -244,17 +350,18 @@ pub fn extract_scan_recurrences(
             // Preserve operator dependencies: contracting to packed groups can
             // create false cycles through unrelated stages on the same tile.
             let body: HashSet<_> = from_select.intersection(&to_feedback).copied().collect();
-            let mut remaining: std::collections::BTreeSet<_> = body.iter().copied().collect();
-            let mut indices = HashMap::new();
-            let mut dag = Vec::new();
-            while !remaining.is_empty() {
-                let ready = remaining.iter().copied().find(|&n| {
-                    reverse[n]
-                        .iter()
-                        .filter(|p| body.contains(p))
-                        .all(|p| indices.contains_key(p))
-                });
-                let Some(n) = ready else { break };
+            let mut indeg: HashMap<usize, usize> = HashMap::with_capacity(body.len());
+            let mut ready: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+            for &n in &body {
+                let d = reverse[n].iter().filter(|p| body.contains(p)).count();
+                indeg.insert(n, d);
+                if d == 0 {
+                    ready.insert(n);
+                }
+            }
+            let mut indices = HashMap::with_capacity(body.len());
+            let mut dag = Vec::with_capacity(body.len() + 1);
+            while let Some(n) = ready.pop_first() {
                 let incoming = reverse[n]
                     .iter()
                     .filter(|p| body.contains(p))
@@ -270,9 +377,16 @@ pub fn extract_scan_recurrences(
                     .collect();
                 indices.insert(n, dag.len());
                 dag.push(incoming);
-                remaining.remove(&n);
+                for &succ in &forward[n] {
+                    if let Some(d) = indeg.get_mut(&succ) {
+                        *d -= 1;
+                        if *d == 0 {
+                            ready.insert(succ);
+                        }
+                    }
+                }
             }
-            if !remaining.is_empty() {
+            if indices.len() != body.len() {
                 println!("Scan placement: node {select_node} contains another cyclic dependency; keeping its placement");
                 continue;
             }
@@ -323,6 +437,18 @@ impl ScanLatencyModel {
         self.loop_cycles + recurrence.critical_latency(&edges)
     }
 
+    fn latency_with_bufs(
+        &self,
+        recurrence: &ScanRecurrence,
+        distances: &[f64],
+        edges_buf: &mut Vec<f64>,
+        longest_buf: &mut Vec<f64>,
+    ) -> f64 {
+        edges_buf.clear();
+        edges_buf.extend(distances.iter().map(|d| self.edge_cycles + d));
+        self.loop_cycles + recurrence.critical_latency_into(edges_buf, longest_buf)
+    }
+
     fn service_cycles(&self, recurrence: &ScanRecurrence, distances: &[f64], target_step_cycles: f64) -> f64 {
         // Convert a feedback round trip into the time to serve the measured
         // number of state updates. This is comparable to directed-link flits
@@ -338,28 +464,39 @@ fn reject_scan_candidate(old_peak: u64, new_peak: u64, old_bound: f64, new_bound
         || ((new_bound - old_bound).abs() <= 1e-9 && new_peak > old_peak)
 }
 
-fn collateral_cost(problem: &PlacementProblem, state: &PlacementState, routing_scale: f64) -> f64 {
-    let (_, metrics) = compute_cost(problem, state);
-    // Normalize before subtracting the one-stream link allowance or squaring.
-    // With scale=1 this is exactly the original logical-channel objective.
-    let mut total_congestion = 0.0;
-    let mut max_congestion = 0.0_f64;
-    for load in metrics.cluster_maps.iter().flat_map(|m| m.usage.values()) {
-        let congestion = (*load as f64 / routing_scale - 1.0).max(0.0);
-        total_congestion += congestion;
-        max_congestion = max_congestion.max(congestion);
-    }
-    let volume_scale = problem
-        .connections
-        .iter()
-        .map(|e| e.traffic_volume)
-        .max()
-        .unwrap_or(1)
-        .max(1) as f64;
-    metrics.total_wirelength as f64 / routing_scale
+fn collateral_cost_from_cache(
+    cache: &chiplet_placer::IncrementalCost,
+    routing_scale: f64,
+    volume_scale: f64,
+) -> f64 {
+    let (total_congestion, max_congestion) = if routing_scale == 1.0 {
+        let tc = cache
+            .maps
+            .iter()
+            .map(|m| m.total_congestion() as u64)
+            .sum::<u64>() as f64;
+        let mc = cache
+            .maps
+            .iter()
+            .map(|m| m.max_congestion() as u64)
+            .max()
+            .unwrap_or(0) as f64;
+        (tc, mc)
+    } else {
+        let mut tc = 0.0;
+        let mut mc = 0.0_f64;
+        for load in cache.maps.iter().flat_map(|m| m.usage.values()) {
+            let congestion = (*load as f64 / routing_scale - 1.0).max(0.0);
+            tc += congestion;
+            mc = mc.max(congestion);
+        }
+        (tc, mc)
+    };
+    let total_wl = cache.wl.iter().map(|&w| w as u64).sum::<u64>() as f64;
+    total_wl / routing_scale
         + 4.0 * total_congestion
         + 16.0 * max_congestion.powi(2)
-        + chiplet_placer::traffic_cost(problem, state) / volume_scale
+        + cache.traffic / volume_scale
 }
 
 pub fn refine_scan_placement(
@@ -410,48 +547,88 @@ fn refine_scan_placement_scaled(
     let distance =
         |a: (usize, usize), b: (usize, usize)| (a.0.abs_diff(b.0) + a.1.abs_diff(b.1)) as f64;
     let latency_model = ScanLatencyModel::from_env();
-    let score = |s: &PlacementState| {
+    let target_rounds: Vec<f64> = recurrences
+        .iter()
+        .map(|r| r.target_round_cycles(target_step_cycles))
+        .collect();
+    let volume_scale = problem
+        .connections
+        .iter()
+        .map(|e| e.traffic_volume)
+        .max()
+        .unwrap_or(1)
+        .max(1) as f64;
+    let has_chiplets = problem.fabric.chiplets.is_some();
+    let mut dist_buf: Vec<f64> = Vec::new();
+    let mut edge_buf: Vec<f64> = Vec::new();
+    let mut longest_buf: Vec<f64> = Vec::new();
+    let eval_phase1 = |s: &PlacementState,
+                       tcache: Option<&scan_traffic::ScanTrafficCache>,
+                       rcache: Option<&chiplet_placer::IncrementalCost>,
+                       dist_buf: &mut Vec<f64>,
+                       edge_buf: &mut Vec<f64>,
+                       longest_buf: &mut Vec<f64>| {
         let mut sum = 0.0;
         let mut worst: f64 = 0.0;
-        for r in recurrences {
+        for (ri, r) in recurrences.iter().enumerate() {
             // Fixed endpoint overhead plus route length. The boundary penalty
             // models additional registered chiplet crossings, not traffic volume.
-            let edge_latencies: Vec<f64> = r
-                .edges
-                .iter()
-                .map(|&(a, b)| {
-                    let (a, b) = (s.pos[&a], s.pos[&b]);
-                    let boundary = if problem.fabric.chiplets.is_some() {
-                        distance(problem.fabric.chiplet_at(a), problem.fabric.chiplet_at(b))
-                    } else {
-                        0.0
-                    };
-                    distance(a, b) + 3.0 * boundary
-                })
-                .collect();
-            let latency = latency_model.latency(r, &edge_latencies);
-            let target = r.target_round_cycles(target_step_cycles);
-            let interval = latency / target;
+            dist_buf.clear();
+            for &(a, b) in &r.edges {
+                let (a, b) = (s.pos[&a], s.pos[&b]);
+                let boundary = if has_chiplets {
+                    distance(problem.fabric.chiplet_at(a), problem.fabric.chiplet_at(b))
+                } else {
+                    0.0
+                };
+                dist_buf.push(distance(a, b) + 3.0 * boundary);
+            }
+            let latency = latency_model.latency_with_bufs(r, dist_buf, edge_buf, longest_buf);
+            let interval = latency / target_rounds[ri];
             worst = worst.max(interval);
             sum += interval;
         }
         if measured {
-            let (peak,scan,energy)=scan_traffic::congestion_score(problem,s,recurrences);
+            let (peak, scan, energy) = tcache.unwrap().score();
             // Demand is measured tiles per decode, not observed rate after
             // throttling. Dominant term minimizes service time at one tile/CC.
             peak as f64 / 4096.0 * 1_000_000.0
                 + scan as f64 / 4096.0 * 100_000.0
-                + energy as f64 / (4096.0*4096.0) * 100.0
-                + 10.0 * worst + sum
-        } else {1000.0 * worst + 100.0 * sum + collateral_cost(problem, s, routing_scale)}
+                + energy as f64 / (4096.0 * 4096.0) * 100.0
+                + 10.0 * worst
+                + sum
+        } else {
+            1000.0 * worst
+                + 100.0 * sum
+                + collateral_cost_from_cache(rcache.unwrap(), routing_scale, volume_scale)
+        }
     };
     let mut rng = placer_rng();
     let mut best = initial.clone();
-    let mut best_score = score(&best);
+    let init_tcache = measured.then(|| scan_traffic::ScanTrafficCache::new(problem, &best, recurrences));
+    let init_rcache = (!measured || peak_limit.is_some())
+        .then(|| chiplet_placer::IncrementalCost::new(problem, &best));
+    let mut best_score = eval_phase1(
+        &best,
+        init_tcache.as_ref(),
+        init_rcache.as_ref(),
+        &mut dist_buf,
+        &mut edge_buf,
+        &mut longest_buf,
+    );
+    drop(init_tcache);
+    let mut rcache = init_rcache;
     for round in 0..3 {
         let round_budget = budget / 3 + usize::from(round < budget % 3);
         let mut current = best.clone();
         let mut current_score = best_score;
+        let mut tcache =
+            measured.then(|| scan_traffic::ScanTrafficCache::new(problem, &current, recurrences));
+        if round > 0 {
+            if let Some(rc) = rcache.as_mut() {
+                rc.reset_state(problem, &current);
+            }
+        }
         for step in 0..round_budget {
             let g = targets[rng.gen_range(0..targets.len())];
             let slots = &destinations[&g];
@@ -460,100 +637,242 @@ fn refine_scan_placement_scaled(
             if src == dest {
                 continue;
             }
-            let mut candidate = current.clone();
-            chiplet_placer::swap_positions(&mut candidate, src, dest);
-            if !chiplet_placer::legal(problem, &candidate, true) {
-                continue;
+            // Same-chiplet, same-tile-type occupancy swap on a legal state is always legal.
+            if let Some(tc) = tcache.as_mut() {
+                if let Some(rc) = rcache.as_mut() {
+                    let moved: Vec<usize> = current
+                        .groups_at(src.0, src.1)
+                        .iter()
+                        .chain(current.groups_at(dest.0, dest.1))
+                        .copied()
+                        .collect();
+                    let old_state = current.clone();
+                    tc.apply_swap(problem, &mut current, src, dest);
+                    rc.transition_moved(problem, &old_state, &current, &moved);
+                } else {
+                    tc.apply_swap(problem, &mut current, src, dest);
+                }
+            } else if let Some(rc) = rcache.as_mut() {
+                rc.apply_same_chiplet_swap(problem, &mut current, src, dest);
             }
-            if peak_limit.is_some_and(|limit| compute_cost(problem, &candidate).1.max_congestion > limit) {
-                continue;
+            if let Some(limit) = peak_limit {
+                let mc = rcache
+                    .as_ref()
+                    .unwrap()
+                    .maps
+                    .iter()
+                    .map(|m| m.max_congestion())
+                    .max()
+                    .unwrap_or(0);
+                if mc > limit {
+                    if let Some(tc) = tcache.as_mut() {
+                        let cur_copy = current.clone();
+                        tc.undo_last_swap(problem, &mut current, src, dest);
+                        rcache.as_mut().unwrap().transition(problem, &cur_copy, &current);
+                    } else if let Some(rc) = rcache.as_mut() {
+                        rc.undo_last_same_chiplet_swap(problem, &mut current, src, dest);
+                    }
+                    continue;
+                }
             }
-            let cost = score(&candidate);
-            let temperature = (if measured {250_000.0}else{1000.0}) * 0.0001_f64.powf(step as f64 / round_budget as f64);
+            let cost = eval_phase1(
+                &current,
+                tcache.as_ref(),
+                rcache.as_ref(),
+                &mut dist_buf,
+                &mut edge_buf,
+                &mut longest_buf,
+            );
+            let temperature = (if measured { 250_000.0 } else { 1000.0 })
+                * 0.0001_f64.powf(step as f64 / round_budget as f64);
             if cost <= current_score
                 || rng.gen::<f64>() < ((current_score - cost) / temperature).exp()
             {
-                current = candidate;
                 current_score = cost;
                 if cost < best_score {
                     best = current.clone();
                     best_score = cost;
                 }
+            } else if let Some(tc) = tcache.as_mut() {
+                if let Some(rc) = rcache.as_mut() {
+                    let cur_copy = current.clone();
+                    tc.undo_last_swap(problem, &mut current, src, dest);
+                    rc.transition(problem, &cur_copy, &current);
+                } else {
+                    tc.undo_last_swap(problem, &mut current, src, dest);
+                }
+            } else if let Some(rc) = rcache.as_mut() {
+                rc.undo_last_same_chiplet_swap(problem, &mut current, src, dest);
             }
         }
     }
     if measured {
-        let ceiling = scan_traffic::congestion_score(problem, &best, recurrences).0;
-        let round_score = |s: &PlacementState| {
+        let mut current = best.clone();
+        let mut tcache = scan_traffic::ScanTrafficCache::new(problem, &current, recurrences);
+        if let Some(rc) = rcache.as_mut() {
+            rc.reset_state(problem, &current);
+        }
+        let (ceiling, init_scan, init_energy) = tcache.score();
+        let eval_phase2 = |s: &PlacementState,
+                           scan: u64,
+                           energy: u128,
+                           dist_buf: &mut Vec<f64>,
+                           edge_buf: &mut Vec<f64>,
+                           longest_buf: &mut Vec<f64>| {
             let mut worst = 0.0_f64;
             let mut excess = 0.0_f64;
             let mut total = 0.0_f64;
-            for r in recurrences {
-                let edge_latency: Vec<_> = r.edges.iter().map(|&(a,b)|
-                    distance(s.pos[&a], s.pos[&b])).collect();
-                let target = r.target_round_cycles(target_step_cycles);
-                let interval = latency_model.latency(r, &edge_latency) / target;
+            for (ri, r) in recurrences.iter().enumerate() {
+                dist_buf.clear();
+                for &(a, b) in &r.edges {
+                    dist_buf.push(distance(s.pos[&a], s.pos[&b]));
+                }
+                let interval = latency_model.latency_with_bufs(r, dist_buf, edge_buf, longest_buf)
+                    / target_rounds[ri];
                 worst = worst.max(interval);
                 excess += (interval - 1.0).max(0.0).powi(2);
                 total += interval;
             }
-            let (_,scan,energy) = scan_traffic::congestion_score(problem,s,recurrences);
-            10000.0 * worst + 1000.0 * excess + 100.0 * total
-                + scan as f64 / 4096.0 + energy as f64 / (4096.0*4096.0) * 0.01
+            10000.0 * worst
+                + 1000.0 * excess
+                + 100.0 * total
+                + scan as f64 / 4096.0
+                + energy as f64 / (4096.0 * 4096.0) * 0.01
         };
-        let before_latency = round_score(&best);
+        let before_latency = eval_phase2(
+            &best,
+            init_scan,
+            init_energy,
+            &mut dist_buf,
+            &mut edge_buf,
+            &mut longest_buf,
+        );
         let mut best_latency = before_latency;
-        let mut current = best.clone();
         let mut current_latency = best_latency;
         // A strict congestion ceiling can disconnect otherwise good layouts:
         // moving just one endpoint temporarily overlays two full-rate routes.
         // Propose a pair of legal swaps atomically, testing the *final* routes
         // against the same ceiling. Pinned endpoints remain unavailable.
         let paired_moves = std::env::var("HWSIM_SCAN_PAIRED_MOVES").as_deref() == Ok("1");
-        let scan_targets: Vec<Vec<usize>> = recurrences.iter().map(|r| {
-            let mut ids: Vec<_> = r.edges.iter().flat_map(|&(a,b)| [a,b])
-                .filter(|id| destinations.contains_key(id)).collect();
-            ids.sort_unstable(); ids.dedup(); ids
-        }).collect();
+        let scan_targets: Vec<Vec<usize>> = recurrences
+            .iter()
+            .map(|r| {
+                let mut ids: Vec<_> = r
+                    .edges
+                    .iter()
+                    .flat_map(|&(a, b)| [a, b])
+                    .filter(|id| destinations.contains_key(id))
+                    .collect();
+                ids.sort_unstable();
+                ids.dedup();
+                ids
+            })
+            .collect();
         for step in 0..budget {
             let pair = if paired_moves && step % 3 == 0 {
                 let ids = &scan_targets[rng.gen_range(0..scan_targets.len())];
                 if ids.len() >= 2 {
                     let a = rng.gen_range(0..ids.len());
-                    let mut b = rng.gen_range(0..ids.len()-1);
-                    if b >= a { b += 1; }
-                    Some((ids[a],ids[b]))
-                } else { None }
-            } else { None };
-            let g = pair.map(|p| p.0).unwrap_or_else(|| targets[rng.gen_range(0..targets.len())]);
+                    let mut b = rng.gen_range(0..ids.len() - 1);
+                    if b >= a {
+                        b += 1;
+                    }
+                    Some((ids[a], ids[b]))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let g = pair
+                .map(|p| p.0)
+                .unwrap_or_else(|| targets[rng.gen_range(0..targets.len())]);
             let slots = &destinations[&g];
             let dest = slots[rng.gen_range(0..slots.len())];
             let src = current.pos[&g];
-            if src == dest { continue; }
-            let mut candidate = current.clone();
-            chiplet_placer::swap_positions(&mut candidate,src,dest);
-            if let Some((_,second)) = pair {
+            if src == dest {
+                continue;
+            }
+            let saved_for_rc = peak_limit.is_some().then(|| current.clone());
+            tcache.apply_swap(problem, &mut current, src, dest);
+            let second_swap = if let Some((_, second)) = pair {
                 let slots = &destinations[&second];
                 let destination = slots[rng.gen_range(0..slots.len())];
-                let source = candidate.pos[&second];
-                chiplet_placer::swap_positions(&mut candidate,source,destination);
+                let source = current.pos[&second];
+                if source != destination {
+                    tcache.apply_swap(problem, &mut current, source, destination);
+                    Some((source, destination))
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let (peak, scan, energy) = tcache.score();
+            let mut rejected = peak > ceiling;
+            if !rejected {
+                if let Some(limit) = peak_limit {
+                    let rc = rcache.as_mut().unwrap();
+                    rc.transition(problem, saved_for_rc.as_ref().unwrap(), &current);
+                    let mc = rc
+                        .maps
+                        .iter()
+                        .map(|m| m.max_congestion())
+                        .max()
+                        .unwrap_or(0);
+                    if mc > limit {
+                        rc.transition(problem, &current, saved_for_rc.as_ref().unwrap());
+                        rejected = true;
+                    }
+                }
             }
-            if !chiplet_placer::legal(problem,&candidate,true) { continue; }
-            if scan_traffic::congestion_score(problem,&candidate,recurrences).0 > ceiling { continue; }
-            if peak_limit.is_some_and(|limit| compute_cost(problem,&candidate).1.max_congestion > limit) { continue; }
-            let value = round_score(&candidate);
+            if rejected {
+                if let Some((source, destination)) = second_swap {
+                    tcache.apply_swap(problem, &mut current, destination, source);
+                    tcache.apply_swap(problem, &mut current, dest, src);
+                } else {
+                    tcache.undo_last_swap(problem, &mut current, src, dest);
+                }
+                continue;
+            }
+            let value = eval_phase2(
+                &current,
+                scan,
+                energy,
+                &mut dist_buf,
+                &mut edge_buf,
+                &mut longest_buf,
+            );
             let temperature = 2000.0 * 0.0001_f64.powf(step as f64 / budget as f64);
-            if value <= current_latency || rng.gen::<f64>() < ((current_latency-value)/temperature).exp() {
-                current=candidate;current_latency=value;
-                if value < best_latency { best=current.clone();best_latency=value; }
+            if value <= current_latency
+                || rng.gen::<f64>() < ((current_latency - value) / temperature).exp()
+            {
+                current_latency = value;
+                if value < best_latency {
+                    best = current.clone();
+                    best_latency = value;
+                }
+            } else {
+                if let Some(ref old_s) = saved_for_rc {
+                    rcache.as_mut().unwrap().transition(problem, &current, old_s);
+                }
+                if let Some((source, destination)) = second_swap {
+                    tcache.apply_swap(problem, &mut current, destination, source);
+                    tcache.apply_swap(problem, &mut current, dest, src);
+                } else {
+                    tcache.undo_last_swap(problem, &mut current, src, dest);
+                }
             }
         }
-        eprintln!("SCAN_ANCHORED_LATENCY {}",serde_json::json!({
-            "chiplet":problem.fabric.chiplet_at(best.pos[&targets[0]]),
-            "recurrences":recurrences.len(), "peak_flit_ceiling":ceiling,
-            "edge_cycles":latency_model.edge_cycles,"loop_cycles":latency_model.loop_cycles,
-            "paired_moves":paired_moves,
-            "before_latency_score":before_latency,"after_latency_score":best_latency}));
+        eprintln!(
+            "SCAN_ANCHORED_LATENCY {}",
+            serde_json::json!({
+                "chiplet":problem.fabric.chiplet_at(best.pos[&targets[0]]),
+                "recurrences":recurrences.len(), "peak_flit_ceiling":ceiling,
+                "edge_cycles":latency_model.edge_cycles,"loop_cycles":latency_model.loop_cycles,
+                "paired_moves":paired_moves,
+                "before_latency_score":before_latency,"after_latency_score":best_latency})
+        );
     }
     assert!(chiplet_placer::legal(problem, &best, true));
     if measured {
