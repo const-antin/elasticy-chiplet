@@ -85,7 +85,7 @@ function Bit#(NUM_PORTS) ioAuxiliaryInputs(ReconfigurableIO_3META_PMU_Config cfg
         case(pc) matches
             tagged Tag_Bufferize .b: begin
                 ins[b.data_input_idx]=1;outs[b.data_output_idx]=1;
-                if(!b.passthrough) begin
+                if(!b.passthrough && b.repeat_cfg.count == 0) begin
                     if(b.token_input_idx matches tagged Valid .p) ins[p]=1;
                     if(b.token_output_idx matches tagged Valid .p) outs[p]=1;
                 end
@@ -536,7 +536,7 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
         // Phase 255 is the no-reader sentinel and must leave PMU reloads eligible.
         Bool load_matches=io1.read_credit_phase!='1 && io1.read_credit_phase==oc_grant_phase;
         exec_read=exec_read && execution_io.read_credit_phase==oc_grant_phase;
-        pmu_read=pmu_read && oc_grant_phase=='1 && !exec_read && !load_matches;
+        pmu_read=pmu_read && (oc_grant_phase==0 || oc_grant_phase=='1);
         io1.read_credit_grant_phase(oc_grant_phase);
         execution_io.read_credit_grant_phase(oc_grant_phase);
 `endif
@@ -558,9 +558,13 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
     rule snapshot_credit_wants;
 `ifdef DAM_PHASED_READS
         Bit#(8) phase='1;
-        if (io1.offchip_read_credit_wanted) phase=io1.read_credit_phase;
-        if (execution_io.offchip_read_credit_wanted && execution_io.read_credit_phase<phase)
-            phase=execution_io.read_credit_phase;
+        if (pmu1.offchip_read_credit_wanted) begin
+            phase=0;
+        end else begin
+            if (io1.offchip_read_credit_wanted) phase=io1.read_credit_phase;
+            if (execution_io.offchip_read_credit_wanted && execution_io.read_credit_phase<phase)
+                phase=execution_io.read_credit_phase;
+        end
         rg_oc_rd_phase[1]<=phase;
 `endif
         rg_oc_rd_want[1]<=io1.offchip_read_credit_wanted || execution_io.offchip_read_credit_wanted || pmu1.offchip_read_credit_wanted;
@@ -590,14 +594,9 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
     rule sample_spill_completion (spill_completion!=output_complete);
         spill_completion<=output_complete;
     endrule
-    rule retire_output (output_active && output_complete && execution_drained()
-        && transport_idle_wire && (output_prefetched || input_transport_idle_wire));
+    rule retire_output (output_active && output_prefetched && output_complete && execution_drained()
+        && transport_idle_wire);
         scheduler.put_done; output_active<=False;done_sent<=True;
-        if (!output_prefetched) begin
-            Bit#(MAX_STREAM_IDS_PER_TYPE) npp = non_prefetch_pending[0];
-            npp[output_order] = 0;
-            non_prefetch_pending[0] <= npp;
-        end
 `ifdef IO_PMU_TRACE
         let ticks<-$time;
         $display("DB_STATE cycle=%0d config=%0d event=output_retired",ticks/10,fromMaybe(?,output_id).sid.id);
@@ -862,11 +861,23 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
     Bool auxiliary_inputs_closed=True;
     for(Integer p=0;p<valueOf(NUM_PORTS);p=p+1)
         auxiliary_inputs_closed=auxiliary_inputs_closed && (input_auxiliary_mask[p]==0 || input_auxiliary_ended[p]);
-    rule retire_input (input_active && input_transport_idle_wire && inputDrained()
-        && (input_prefetched ? (queued_io.issued(input_order) && auxiliary_inputs_closed)
-            : (output_active && input_owner==tagged Valid fromMaybe(?,output_id).sid
-                && output_complete && execution_drained() && transport_idle_wire)));
+    rule retire_input (input_active && input_prefetched && input_transport_idle_wire && inputDrained()
+        && queued_io.issued(input_order) && auxiliary_inputs_closed);
         input_scheduler.put_done;input_active<=False;
+    endrule
+    rule retire_non_prefetch (output_active && !output_prefetched && input_active && !input_prefetched
+        && input_owner==tagged Valid fromMaybe(?,output_id).sid
+        && output_complete && execution_drained() && inputDrained()
+        && transport_idle_wire && input_transport_idle_wire);
+        scheduler.put_done; input_scheduler.put_done;
+        output_active<=False; input_active<=False; done_sent<=True;
+        Bit#(MAX_STREAM_IDS_PER_TYPE) npp = non_prefetch_pending[0];
+        npp[output_order] = 0;
+        non_prefetch_pending[0] <= npp;
+`ifdef IO_PMU_TRACE
+        let ticks<-$time;
+        $display("DB_STATE cycle=%0d config=%0d event=output_retired",ticks/10,fromMaybe(?,output_id).sid.id);
+`endif
     endrule
 
     // Ensure block tokens have priority over regular data messages
@@ -1033,7 +1044,8 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
     method Bool is_finished() = transport_idle_wire && scheduler.is_finished() && input_scheduler.is_finished()
         && input_transport_idle_wire && done_sent && !output_active && !isValid(pending_config)
         && io1.all_outputs_end_token_dequeued && loaded_orders==0
-        && !memory_request_queue.notEmpty && !response_stage.notEmpty;
+        && !memory_request_queue.notEmpty && !response_stage.notEmpty
+        && !pmu1.has_remote_output();
 
     method Action transport_idle(Bool idle);
         transport_idle_wire <= idle;

@@ -8459,6 +8459,7 @@ module mkBSV_PMU#(
         && !rg_small_requested && !w_restoring && !rg_space_req_in_flight
         && !w_reconfiguring && !rg_evicting && fifo_local_alloc_blocked
         && shared_mapped[0][shared_alloc_ptr]==0 && ready_pages_notFull_remote
+        && ready_pages_count == 0
         &&& unused_remote_spare matches tagged Valid .spare);
         shared_remote_pages.upd(shared_alloc_ptr,vpLocToRef(spare));
         Bit#(FIFO_PAGE_SLOTS) mapping=shared_mapped[0];
@@ -11710,7 +11711,8 @@ module mkBSV_PMU#(
         && !rg_small_setup && fifo_local_alloc_blocked && !rg_space_req_in_flight
         && valueOf(BFS_DEPTH)>0
         && !(isValid(unused_remote_spare) && shared_mapped[0][shared_alloc_ptr]==0)
-        && !shared_linked_demand && shared_mapped[0][shared_alloc_ptr]==0 && ready_pages_notFull_remote);
+        && !shared_linked_demand && shared_mapped[0][shared_alloc_ptr]==0
+        && ready_pages_notFull_remote && ready_pages_count == 0);
         let d=shared_alloc_dir;
         if(neighbors[d] && fifo_out_req_space[d].notFull) begin
             fifo_out_req_space[d].enq(pack(msgReqSpace(px,py)));
@@ -12962,7 +12964,13 @@ module mkBSV_PMU#(
 
     UInt#(32) fifo_live_slots = zeroExtend(shared_reserved - shared_release[0]);
     UInt#(32) fifo_in_flight = zeroExtend(shared_reserved - shared_write);
-    UInt#(32) fifo_page_slots = zeroExtend(ready_pages_count) * fromInteger(valueOf(FRAMES_PER_SET));
+    UInt#(32) fifo_open_tail_slots = 0;
+    for (Integer i = 0; i < valueOf(MAX_FIFO_CONTEXTS); i = i + 1)
+        if (ctx_valid[i][0] && !ctx_closed[i][0] && ctx_has_page[i] && ctx_tail_off[i] != 0)
+            fifo_open_tail_slots = fifo_open_tail_slots
+                + (fromInteger(valueOf(FRAMES_PER_SET)) - zeroExtend(ctx_tail_off[i]));
+    UInt#(32) fifo_page_slots = zeroExtend(ready_pages_count) * fromInteger(valueOf(FRAMES_PER_SET))
+        + fifo_open_tail_slots;
     UInt#(32) fifo_backed_slots = (fifo_page_slots > fifo_in_flight) ? (fifo_page_slots - fifo_in_flight) : 0;
     UInt#(32) fifo_max_room = (fromInteger(valueOf(FIFO_MAX_ENTRIES)) > fifo_live_slots)
         ? (fromInteger(valueOf(FIFO_MAX_ENTRIES)) - fifo_live_slots) : 0;
@@ -13130,7 +13138,11 @@ module mkBSV_PMU#(
     interface in_req_data  = map(toPut, fifo_in_req_data);
 
     method Bool has_remote_output();
-        Bool pending = noc_out_fifo.notEmpty;
+        Bool pending = noc_out_fifo.notEmpty
+            || (shared_remote[0] != 0)
+            || fifo_pending_remote_dealloc.notEmpty
+            || fifo_ack_remote_dealloc.notEmpty
+            || shared_alloc_remote;
         for (Integer d = 0; d < valueOf(NUM_DIRS); d = d + 1)
             pending = pending || fifo_out_req_space[d].notEmpty
                 || fifo_out_rsp_space[d].notEmpty || fifo_out_dealloc[d].notEmpty
