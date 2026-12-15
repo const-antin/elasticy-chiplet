@@ -9,9 +9,6 @@ use crate::compiler::fabric::CgraFabric;
 use rand::{Rng, SeedableRng};
 use std::collections::BTreeMap;
 
-#[path = "prepacker.rs"]
-mod prepacker;
-
 #[derive(Clone, Debug)]
 pub struct PackingConfig {
     pub seed: u64,
@@ -108,6 +105,119 @@ impl ConvexScratch {
     }
 }
 
+#[inline]
+fn node_type_slot_idx(nt: NodeType) -> usize {
+    match nt {
+        NodeType::IO => 0,
+        NodeType::PMU => 1,
+        NodeType::Matmul => 2,
+        NodeType::ElementWise => 3,
+        NodeType::Meta => 4,
+        NodeType::Collective => 5,
+    }
+}
+
+/// Iterative Tarjan SCC algorithm on `forward` adjacency lists.
+/// Returns `(scc_rank, in_nontrivial_scc)` where `scc_rank[u] <= scc_rank[v]`
+/// for every edge `u -> v` (strict `<` across distinct SCCs), and
+/// `in_nontrivial_scc[u]` is true iff `u`'s SCC has size > 1 or a self-loop.
+fn compute_scc_ranks(forward: &[Vec<usize>]) -> (Vec<u32>, Vec<bool>) {
+    let n = forward.len();
+    let mut index = vec![u32::MAX; n];
+    let mut lowlink = vec![0u32; n];
+    let mut on_stack = vec![false; n];
+    let mut tarjan_stack: Vec<usize> = Vec::with_capacity(n.min(1024));
+    let mut call_stack: Vec<(usize, usize)> = Vec::with_capacity(n.min(1024));
+    let mut scc_id = vec![0u32; n];
+    let mut scc_sizes: Vec<u32> = Vec::new();
+    let mut cur_index = 0u32;
+
+    for root in 0..n {
+        if index[root] != u32::MAX {
+            continue;
+        }
+        index[root] = cur_index;
+        lowlink[root] = cur_index;
+        cur_index += 1;
+        tarjan_stack.push(root);
+        on_stack[root] = true;
+        call_stack.push((root, 0));
+
+        while let Some((v, next_i)) = call_stack.last_mut() {
+            let v_node = *v;
+            if *next_i < forward[v_node].len() {
+                let w = forward[v_node][*next_i];
+                *next_i += 1;
+                if index[w] == u32::MAX {
+                    index[w] = cur_index;
+                    lowlink[w] = cur_index;
+                    cur_index += 1;
+                    tarjan_stack.push(w);
+                    on_stack[w] = true;
+                    call_stack.push((w, 0));
+                } else if on_stack[w] {
+                    if index[w] < lowlink[v_node] {
+                        lowlink[v_node] = index[w];
+                    }
+                }
+            } else {
+                call_stack.pop();
+                if let Some(&(parent, _)) = call_stack.last() {
+                    if lowlink[v_node] < lowlink[parent] {
+                        lowlink[parent] = lowlink[v_node];
+                    }
+                }
+                if lowlink[v_node] == index[v_node] {
+                    let cid = scc_sizes.len() as u32;
+                    let mut sz = 0u32;
+                    while let Some(w) = tarjan_stack.pop() {
+                        on_stack[w] = false;
+                        scc_id[w] = cid;
+                        sz += 1;
+                        if w == v_node {
+                            break;
+                        }
+                    }
+                    scc_sizes.push(sz);
+                }
+            }
+        }
+    }
+
+    let num_sccs = scc_sizes.len();
+    let mut scc_members: Vec<Vec<usize>> = vec![Vec::new(); num_sccs];
+    for u in 0..n {
+        scc_members[scc_id[u] as usize].push(u);
+    }
+    // Longest-path depth in the SCC condensation DAG:
+    // Tarjan emits SCCs in reverse topological order (edges go high cid -> low cid),
+    // so iterating cid from num_sccs-1 down to 0 processes every predecessor SCC first.
+    // For every edge u -> v: scc_depth[u] <= scc_depth[v] (strict < across distinct SCCs).
+    let mut scc_comp_depth = vec![0u32; num_sccs];
+    for cid in (0..num_sccs).rev() {
+        let d_next = scc_comp_depth[cid] + 1;
+        for &u in &scc_members[cid] {
+            for &v in &forward[u] {
+                let v_cid = scc_id[v] as usize;
+                if v_cid != cid && d_next > scc_comp_depth[v_cid] {
+                    scc_comp_depth[v_cid] = d_next;
+                }
+            }
+        }
+    }
+
+    let mut scc_rank = vec![0u32; n];
+    let mut in_nontrivial = vec![false; n];
+    for u in 0..n {
+        let cid = scc_id[u] as usize;
+        scc_rank[u] = scc_comp_depth[cid];
+        if scc_sizes[cid] > 1 || forward[u].contains(&u) {
+            in_nontrivial[u] = true;
+        }
+    }
+    (scc_rank, in_nontrivial)
+}
+
 struct Problem<'a> {
     ctx: GraphPackingCtx<'a>,
     scan_hot_channels: HashSet<ChannelID>,
@@ -141,13 +251,17 @@ struct Problem<'a> {
     template_is_collective: Vec<bool>,
     template_is_matmul: Vec<bool>,
     template_len: Vec<usize>,
+    template_type_counts: Vec<[u8; 6]>,
+    template_has_cap: Vec<bool>,
     max_template_len: usize,
+    node_type_idx: Vec<u8>,
     is_forward_dag: bool,
     topo_rank: Vec<u32>,
-    convex_scratch: std::cell::RefCell<ConvexScratch>,
+    scc_rank: Vec<u32>,
+    in_nontrivial_scc: Vec<bool>,
+    convex_scratch: ConvexScratch,
     key_buf: Vec<usize>,
     token_buf: Vec<ChannelID>,
-    scan_budget: usize,
     // Keys use stable vector indices, never process-global node/channel IDs.
     layouts: HashMap<Vec<usize>, Vec<Group>>,
 }
@@ -161,6 +275,8 @@ impl<'a> Problem<'a> {
         self.template_is_collective.clear();
         self.template_is_matmul.clear();
         self.template_len.clear();
+        self.template_type_counts.clear();
+        self.template_has_cap.clear();
         let mut max_len = 0usize;
         for tpl in &self.templates {
             let ty = node_type_to_tile_type(&tpl.types);
@@ -171,6 +287,12 @@ impl<'a> Problem<'a> {
             self.template_is_collective.push(tpl.types.contains(&NodeType::Collective));
             self.template_is_matmul.push(tpl.name == "MATMUL_2BUF_1BUF");
             self.template_len.push(tpl.types.len());
+            let mut counts = [0u8; 6];
+            for &nt in &tpl.types {
+                counts[node_type_slot_idx(nt)] += 1;
+            }
+            self.template_type_counts.push(counts);
+            self.template_has_cap.push(self.capacity.get(&ty).copied().unwrap_or(0) > 0);
             if tpl.types.len() > max_len {
                 max_len = tpl.types.len();
             }
@@ -300,9 +422,12 @@ impl<'a> Problem<'a> {
         let mut topo_rank = vec![0u32; nodes.len()];
         let mut visited = 0usize;
         while let Some(u) = kahn_q.pop_front() {
-            topo_rank[u] = visited as u32;
             visited += 1;
+            let next_d = topo_rank[u] + 1;
             for &v in &forward[u] {
+                if next_d > topo_rank[v] {
+                    topo_rank[v] = next_d;
+                }
                 indeg[v] -= 1;
                 if indeg[v] == 0 {
                     kahn_q.push_back(v);
@@ -310,6 +435,16 @@ impl<'a> Problem<'a> {
             }
         }
         let is_forward_dag = visited == nodes.len();
+        let (scc_rank, in_nontrivial_scc) = if is_forward_dag {
+            (Vec::new(), Vec::new())
+        } else {
+            compute_scc_ranks(&forward)
+        };
+        let node_type_idx: Vec<u8> = ctx
+            .node_types
+            .iter()
+            .map(|&nt| node_type_slot_idx(nt) as u8)
+            .collect();
 
         let capacity = fabric.type_counts();
         let mut owner_capacity = HashMap::new();
@@ -377,13 +512,17 @@ impl<'a> Problem<'a> {
             template_is_collective: Vec::new(),
             template_is_matmul: Vec::new(),
             template_len: Vec::new(),
+            template_type_counts: Vec::new(),
+            template_has_cap: Vec::new(),
             max_template_len: 0,
+            node_type_idx,
             is_forward_dag,
             topo_rank,
-            convex_scratch: std::cell::RefCell::new(ConvexScratch::new(n_nodes)),
+            scc_rank,
+            in_nontrivial_scc,
+            convex_scratch: ConvexScratch::new(n_nodes),
             key_buf: Vec::with_capacity(16),
             token_buf: Vec::new(),
-            scan_budget: 20_000,
             layouts: HashMap::new(),
         };
         problem.sync_templates();
@@ -568,102 +707,125 @@ impl<'a> Problem<'a> {
         !self.is_replay_anchor[node]
     }
 
-    fn layouts(&mut self, ids: Vec<usize>) -> Vec<Group> {
-        self.layouts_ref(&ids).to_vec()
+    #[inline]
+    fn template_accepts_counts(&self, template: usize, counts: &[u8; 6], anchors: usize) -> bool {
+        if !self.template_has_cap[template] {
+            return false;
+        }
+        if self.template_is_collective[template] && counts[5] == 0 {
+            return false;
+        }
+        if anchors == 1 && !self.template_is_matmul[template] {
+            return false;
+        }
+        if self.template_is_comm[template] {
+            return counts[0] == 0
+                && counts[1] == 0
+                && counts[2] == 0
+                && (counts[4] + counts[5]) <= 10
+                && counts[3] <= 2;
+        }
+        let tc = &self.template_type_counts[template];
+        counts[0] <= tc[0]
+            && counts[1] <= tc[1]
+            && counts[2] <= tc[2]
+            && counts[3] <= tc[3]
+            && counts[4] <= tc[4]
+            && counts[5] <= tc[5]
     }
 
-    fn layouts_ref(&mut self, raw_ids: &[usize]) -> &[Group] {
-        if self.template_tile_idx.len() != self.templates.len() {
-            self.sync_templates();
-        }
+    /// Read-only (`&self`, `Sync`) layout oracle using caller-supplied scratch
+    /// buffers so rayon workers can evaluate candidate merges in parallel.
+    fn compute_layouts_sync(
+        &self,
+        raw_ids: &[usize],
+        scratch: &mut ConvexScratch,
+        key_buf: &mut Vec<usize>,
+        token_buf: &mut Vec<ChannelID>,
+        out: &mut Vec<Group>,
+    ) {
+        out.clear();
         if raw_ids.is_empty() || raw_ids.len() > self.max_template_len {
-            return &[];
+            return;
         }
-        let anchors = raw_ids.iter().filter(|&&i| self.is_replay_anchor[i]).count();
-        // Keep parallel replay lanes on distinct MMUs, while allowing unused
-        // slots alongside each anchor to host other compatible operators.
-        if anchors > 1 {
-            return &[];
-        }
-        self.key_buf.clear();
-        self.key_buf.extend_from_slice(raw_ids);
-        self.key_buf.sort_unstable();
-        if self.layouts.contains_key(self.key_buf.as_slice()) {
-            return &self.layouts[self.key_buf.as_slice()];
-        }
-        let ids = self.key_buf.clone();
-        let mut result = Vec::new();
-        let ctx0 = self.node_context[ids[0]];
-        let contexts_match = ids.iter().all(|&n| self.node_context[n] == ctx0);
-        let mut first_pg: Option<usize> = None;
-        let mut pg_ok = true;
-        for &n in &ids {
-            if let Some(pg) = self.node_shared_pg[n] {
-                if let Some(prev) = first_pg {
-                    if prev != pg {
-                        pg_ok = false;
-                        break;
-                    }
-                } else {
-                    first_pg = Some(pg);
+        let mut anchors = 0usize;
+        let mut counts = [0u8; 6];
+        for &i in raw_ids {
+            if self.is_replay_anchor[i] {
+                anchors += 1;
+                if anchors > 1 {
+                    return;
                 }
             }
+            counts[self.node_type_idx[i] as usize] += 1;
         }
-        let owner0 = self.node_owner[ids[0]];
-        let owners_match = ids.iter().all(|&n| self.node_owner[n] == owner0);
-        if contexts_match && pg_ok && owners_match && self.convex(&ids) {
-            let topo = if ids.len() <= 32 {
-                internal_topo_order_fast(&self.out_edges, &ids)
-            } else {
-                internal_topo_order(&self.ctx, &ids)
-            };
-            let mut token_buf = std::mem::take(&mut self.token_buf);
-            for template in 0..self.templates.len() {
-                // Reserve the single dedicated PSG for its assigned collective.
-                // Otherwise spare arithmetic slots can seed several PSG groups
-                // and consume the broadcast's only physical location.
-                if self.template_is_collective[template]
-                    && !ids.iter().any(|&i| self.ctx.node_types[i] == NodeType::Collective)
-                {
-                    continue;
+        let any_tpl = (0..self.templates.len())
+            .any(|t| self.template_accepts_counts(t, &counts, anchors));
+        if !any_tpl {
+            return;
+        }
+        if raw_ids.len() > 1 {
+            let ctx0 = self.node_context[raw_ids[0]];
+            if !raw_ids.iter().all(|&n| self.node_context[n] == ctx0) {
+                return;
+            }
+            let owner0 = self.node_owner[raw_ids[0]];
+            if !raw_ids.iter().all(|&n| self.node_owner[n] == owner0) {
+                return;
+            }
+            let mut first_pg: Option<usize> = None;
+            for &n in raw_ids {
+                if let Some(pg) = self.node_shared_pg[n] {
+                    if let Some(prev) = first_pg {
+                        if prev != pg {
+                            return;
+                        }
+                    } else {
+                        first_pg = Some(pg);
+                    }
                 }
-                if anchors == 1 && !self.template_is_matmul[template] {
-                    continue;
+            }
+            if !self.convex_with_scratch(raw_ids, scratch) {
+                return;
+            }
+        }
+        key_buf.clear();
+        key_buf.extend_from_slice(raw_ids);
+        if key_buf.len() > 1 {
+            key_buf.sort_unstable();
+        }
+        let topo = if key_buf.len() <= 1 {
+            key_buf.clone()
+        } else if key_buf.len() <= 32 {
+            internal_topo_order_fast(&self.out_edges, key_buf)
+        } else {
+            internal_topo_order(&self.ctx, key_buf)
+        };
+        for template in 0..self.templates.len() {
+            if !self.template_accepts_counts(template, &counts, anchors) {
+                continue;
+            }
+            if self.template_is_scan[template] {
+                if let Some(layout) = self.port_checker.scan_layout_fast(&topo, &[]) {
+                    out.push(Group {
+                        nodes: layout.slots.into_iter().flatten().collect(),
+                        template,
+                    });
                 }
-                if self
-                    .capacity
-                    .get(&self.template_tile_type[template])
-                    .copied()
-                    .unwrap_or(0)
-                    == 0
-                {
-                    continue;
-                }
-                if self.template_is_scan[template] {
-                    if let Some(layout) = self.port_checker.scan_layout_fast_budget(&topo, &[], self.scan_budget) {
-                        result.push(Group {
-                            nodes: layout.slots.into_iter().flatten().collect(),
+                continue;
+            }
+            if let Some(ordered) = layout_on_template(&self.ctx, &topo, &self.templates[template]) {
+                if self.template_is_comm[template] {
+                    if self.port_checker.comm_layout_fast(&ordered, &[]).is_some() {
+                        out.push(Group {
+                            nodes: ordered,
                             template,
                         });
                     }
                     continue;
                 }
-                if let Some(ordered) = layout_on_template(&self.ctx, &topo, &self.templates[template]) {
-                    if self.template_is_comm[template] {
-                        if self.port_checker.comm_layout_fast(&ordered, &[]).is_some() {
-                            result.push(Group {
-                                nodes: ordered,
-                                template,
-                            });
-                        }
-                        continue;
-                    }
-                    // An ordinary value must move forward through the physical
-                    // pipeline. Routing it out and back to an earlier stage can
-                    // block the very passthrough FIFO needed by its producer.
-                    // PMU credit loops are different: codegen folds them into
-                    // the PMU's own controller, so they use no pipeline lane.
-                    self.port_checker.internal_tokens_into(&ordered, &mut token_buf);
+                if ordered.len() > 1 {
+                    self.port_checker.internal_tokens_into(&ordered, token_buf);
                     let forward = ordered.iter().enumerate().all(|(stage, &n)| {
                         self.out_edges[n].iter().all(|&(dst, ch)| {
                             token_buf.contains(&ch)
@@ -676,16 +838,66 @@ impl<'a> Problem<'a> {
                     if !forward {
                         continue;
                     }
-                    if self.port_checker.fits_ordered(&ordered, MAX_PORTS) {
-                        result.push(Group {
-                            nodes: ordered,
-                            template,
-                        });
-                    }
+                }
+                if self.port_checker.fits_ordered_with_buf(&ordered, MAX_PORTS, token_buf) {
+                    out.push(Group {
+                        nodes: ordered,
+                        template,
+                    });
                 }
             }
-            self.token_buf = token_buf;
         }
+    }
+
+    fn compute_layouts_into(&mut self, raw_ids: &[usize], out: &mut Vec<Group>) {
+        if self.template_tile_idx.len() != self.templates.len() {
+            self.sync_templates();
+        }
+        let mut scratch = std::mem::replace(&mut self.convex_scratch, ConvexScratch::new(0));
+        let mut key_buf = std::mem::take(&mut self.key_buf);
+        let mut token_buf = std::mem::take(&mut self.token_buf);
+        self.compute_layouts_sync(raw_ids, &mut scratch, &mut key_buf, &mut token_buf, out);
+        self.convex_scratch = scratch;
+        self.key_buf = key_buf;
+        self.token_buf = token_buf;
+    }
+
+    fn layouts(&mut self, ids: Vec<usize>) -> Vec<Group> {
+        let mut out = Vec::new();
+        self.compute_layouts_into(&ids, &mut out);
+        out
+    }
+
+    fn layouts_ref(&mut self, raw_ids: &[usize]) -> &[Group] {
+        if self.template_tile_idx.len() != self.templates.len() {
+            self.sync_templates();
+        }
+        if raw_ids.is_empty() || raw_ids.len() > self.max_template_len {
+            return &[];
+        }
+        let mut anchors = 0usize;
+        let mut counts = [0u8; 6];
+        for &i in raw_ids {
+            if self.is_replay_anchor[i] {
+                anchors += 1;
+                if anchors > 1 {
+                    return &[];
+                }
+            }
+            counts[self.node_type_idx[i] as usize] += 1;
+        }
+        if !(0..self.templates.len()).any(|t| self.template_accepts_counts(t, &counts, anchors)) {
+            return &[];
+        }
+        self.key_buf.clear();
+        self.key_buf.extend_from_slice(raw_ids);
+        self.key_buf.sort_unstable();
+        if self.layouts.contains_key(self.key_buf.as_slice()) {
+            return &self.layouts[self.key_buf.as_slice()];
+        }
+        let ids = self.key_buf.clone();
+        let mut result = Vec::new();
+        self.compute_layouts_into(&ids, &mut result);
         self.layouts.insert(ids, result);
         &self.layouts[self.key_buf.as_slice()]
     }
@@ -693,11 +905,18 @@ impl<'a> Problem<'a> {
     /// Do not create a new same-iteration cycle between groups by folding a dependency path
     /// around operators that remain on another tile. Real feedback to the
     /// same operator is retained; it is not a cycle introduced by grouping.
-    fn convex(&self, ids: &[usize]) -> bool {
+    #[allow(dead_code)]
+    fn convex(&mut self, ids: &[usize]) -> bool {
+        let mut scratch = std::mem::replace(&mut self.convex_scratch, ConvexScratch::new(0));
+        let ok = self.convex_with_scratch(ids, &mut scratch);
+        self.convex_scratch = scratch;
+        ok
+    }
+
+    fn convex_with_scratch(&self, ids: &[usize], scratch: &mut ConvexScratch) -> bool {
         if ids.len() <= 1 {
             return true;
         }
-        let mut scratch = self.convex_scratch.borrow_mut();
         let ids_gen = scratch.next_gen();
         let mut max_rank = 0u32;
         for &u in ids {
@@ -734,11 +953,53 @@ impl<'a> Problem<'a> {
             }
             return true;
         }
+        // Exact SCC condensation-DAG pruning: scc_rank is non-decreasing along all
+        // forward edges, so no node with scc_rank > max_scc_rank can ever reach `ids`.
+        let mut max_scc_rank = 0u32;
+        let mut any_nontrivial = false;
+        for &u in ids {
+            let r = self.scc_rank[u];
+            if r > max_scc_rank {
+                max_scc_rank = r;
+            }
+            if self.in_nontrivial_scc[u] {
+                any_nontrivial = true;
+            }
+        }
+        if !any_nontrivial {
+            // No node in `ids` lies on any cycle in `forward`, so a path starting at
+            // `start in ids` can never return to `start`; a single shared DFS is exact.
+            let seen_gen = scratch.next_gen();
+            scratch.stack.clear();
+            for &start in ids {
+                for &n in &self.forward[start] {
+                    if scratch.in_ids_gen[n] != ids_gen
+                        && self.scc_rank[n] <= max_scc_rank
+                        && scratch.seen_gen[n] != seen_gen
+                    {
+                        scratch.seen_gen[n] = seen_gen;
+                        scratch.stack.push(n);
+                    }
+                }
+            }
+            while let Some(n) = scratch.stack.pop() {
+                for &nxt in &self.forward[n] {
+                    if scratch.in_ids_gen[nxt] == ids_gen {
+                        return false;
+                    }
+                    if self.scc_rank[nxt] <= max_scc_rank && scratch.seen_gen[nxt] != seen_gen {
+                        scratch.seen_gen[nxt] = seen_gen;
+                        scratch.stack.push(nxt);
+                    }
+                }
+            }
+            return true;
+        }
         for &start in ids {
             let seen_gen = scratch.next_gen();
             scratch.stack.clear();
             for &n in &self.forward[start] {
-                if scratch.in_ids_gen[n] != ids_gen {
+                if scratch.in_ids_gen[n] != ids_gen && self.scc_rank[n] <= max_scc_rank {
                     scratch.stack.push(n);
                 }
             }
@@ -753,7 +1014,11 @@ impl<'a> Problem<'a> {
                     continue;
                 }
                 scratch.seen_gen[n] = seen_gen;
-                scratch.stack.extend(self.forward[n].iter().copied());
+                for &nxt in &self.forward[n] {
+                    if self.scc_rank[nxt] <= max_scc_rank {
+                        scratch.stack.push(nxt);
+                    }
+                }
             }
         }
         true
@@ -1374,12 +1639,49 @@ impl SearchState {
             }
         }
     }
+
+    /// O(1) MergeRemove commit using `swap_remove(a)` (instead of O(N) `remove(a)`
+    /// + full suffix re-indexing). Safe for `greedy_prepack` which indexes groups
+    /// exclusively through `node_group[u]`.
+    fn commit_merge_fast(&mut self, a: usize, b: usize, new_b: Group, new_score: Score) {
+        self.score = new_score;
+        for &(pg, ov) in &self.tentative_pg_ov {
+            self.pg_overflow[pg] = ov;
+        }
+        self.groups[b] = new_b;
+        let last = self.groups.len() - 1;
+        self.groups.swap_remove(a);
+        self.group_reserved.swap_remove(a);
+        let new_b_idx = if b == last { a } else { b };
+        for (st, &u) in self.groups[new_b_idx].nodes.iter().enumerate() {
+            self.node_group[u] = new_b_idx;
+            self.node_stage[u] = st;
+        }
+        // If another group (not b) was swapped from `last` into slot `a`, update its nodes.
+        if a < self.groups.len() && a != new_b_idx {
+            for &u in &self.groups[a].nodes {
+                self.node_group[u] = a;
+            }
+        }
+    }
 }
 
 // During initial seeding every candidate appends the SAME singleton node.
 // Group count, communication and all previous groups are therefore constant.
 // Only capacity, shared-placement type transitions and unused slots can differ.
 // Track those exactly instead of rebuilding whole-graph scores O(N^2) times.
+#[inline]
+fn tile_scarcity_rank(ty: TileType) -> usize {
+    match ty {
+        TileType::CU => 0,
+        TileType::PMU => 1,
+        TileType::Collective => 2,
+        TileType::MMU => 3,
+        TileType::IO => 4,
+        _ => 5,
+    }
+}
+
 #[derive(Default)]
 struct SeedUsage {
     usage: HashMap<(usize, TileType), usize>,
@@ -1406,7 +1708,7 @@ impl SeedUsage {
             }
         }
     }
-    fn key(&self,p:&Problem,group:&Group)->(usize,usize,usize) {
+    fn key(&self,p:&Problem,group:&Group)->(usize,usize,usize,usize) {
         assert_eq!(group.nodes.len(),1);
         let n=group.nodes[0]; let meta=p.ctx.graph[n].get_meta();
         let ty=node_type_to_tile_type(&p.templates[group.template].types);
@@ -1420,7 +1722,7 @@ impl SeedUsage {
         if let Some(pg)=meta.placement_group.filter(|pg|p.shared_placement_groups.contains(pg)) {
             overflow+=usize::from(self.coloc.get(&pg).is_some_and(|previous|*previous!=ty));
         }
-        (overflow,p.templates[group.template].types.len(),group.template)
+        (overflow,tile_scarcity_rank(ty),p.templates[group.template].types.len(),group.template)
     }
 }
 
@@ -1598,6 +1900,510 @@ fn save_snapshot(p: &Problem, atomic: &[Group], groups: &[Group], path: &str, co
 /// Empty `phases` scores resources per context (automatic phase planning
 /// follows). Explicit phases score the combined demand of their contexts.
 /// Capacity is a search objective; stage/port/ownership legality is mandatory.
+/// Deterministic O(V + E) greedy pre-packer run before SA (opt out with
+/// `HWSIM_PACK_NO_GREEDY=1`).
+///
+/// 1. Connected-neighbor coalescing (up to 4 sweeps): folds connected
+///    same-phase, same-owner operators into `IO_3META_PMU` (up to 3 Metas),
+///    `MATMUL_2BUF_1BUF` (EW/PMU around Matmul), `COMPUTE_DIRECT` (2 EW + Meta),
+///    and `PMU_SCAN` (up to 6 EW + 8 Meta chains).
+/// 2. Same-(phase, context, owner) bin-packing of remaining unreserved CU/PMU
+///    groups (bounded lookback per bucket so runtime stays O(V)): packs
+///    independent singletons/pairs into `COMPUTE_DIRECT` and idle `PMU_SCAN`.
+///
+/// Every merge uses `p.layouts_ref` (exact template/stage/4-port/convexity
+/// legality) and `state.eval_move` (exact capacity/overflow/co-location score),
+/// strictly refusing any move that increases `overflow` or fails to improve
+/// `Score`.
+fn greedy_prepack(p: &mut Problem, state: &mut SearchState) {
+    let mut merged_buf: Vec<usize> = Vec::with_capacity(p.max_template_len + 1);
+    let mut options_buf: Vec<Group> = Vec::with_capacity(p.templates.len());
+    let initial_groups = state.groups.len();
+    let mut group_uid: Vec<u64> = (0..state.groups.len() as u64).collect();
+    let mut next_uid: u64 = state.groups.len() as u64;
+    let mut failed_layouts: HashSet<(u64, u64)> = HashSet::new();
+
+    let try_merge = |p: &mut Problem,
+                     state: &mut SearchState,
+                     a: usize,
+                     b: usize,
+                     merged_buf: &mut Vec<usize>,
+                     options_buf: &mut Vec<Group>,
+                     group_uid: &mut Vec<u64>,
+                     next_uid: &mut u64,
+                     failed_layouts: &mut HashSet<(u64, u64)>|
+     -> bool {
+        if a == b || state.group_reserved[a] || state.group_reserved[b] {
+            return false;
+        }
+        let na = state.groups[a].nodes.len();
+        let nb = state.groups[b].nodes.len();
+        if na + nb > p.max_template_len {
+            return false;
+        }
+        let u0 = state.groups[a].nodes[0];
+        let v0 = state.groups[b].nodes[0];
+        if p.phase[u0] != p.phase[v0]
+            || p.node_context[u0] != p.node_context[v0]
+            || p.node_owner_id[u0] != p.node_owner_id[v0]
+        {
+            return false;
+        }
+        let (ua, ub) = (group_uid[a], group_uid[b]);
+        let fail_key = if ua < ub { (ua, ub) } else { (ub, ua) };
+        if failed_layouts.contains(&fail_key) {
+            return false;
+        }
+        merged_buf.clear();
+        merged_buf.extend_from_slice(&state.groups[b].nodes);
+        merged_buf.extend_from_slice(&state.groups[a].nodes);
+        p.compute_layouts_into(merged_buf, options_buf);
+        if options_buf.is_empty() {
+            failed_layouts.insert(fail_key);
+            return false;
+        }
+        let cur_score = state.score;
+        let mut best_opt: Option<((usize, usize, usize, usize, usize), Score, usize)> = None;
+        for (oi, opt) in options_buf.iter().enumerate() {
+            let opt_ty = p.template_tile_type[opt.template];
+            let mv = ProposedMove::MergeRemove {
+                a,
+                b,
+                new_b: opt.clone(),
+            };
+            let sc = state.eval_move(p, &mv);
+            state.abort_move(p, &mv);
+            if sc.overflow <= cur_score.overflow && sc < cur_score {
+                let rank = (
+                    sc.overflow,
+                    sc.groups,
+                    sc.external_connections,
+                    tile_scarcity_rank(opt_ty),
+                    sc.unused_slots,
+                );
+                if best_opt.as_ref().is_none_or(|(br, _, _)| rank < *br) {
+                    best_opt = Some((rank, sc, oi));
+                }
+            }
+        }
+        if let Some((_, best_sc, best_oi)) = best_opt {
+            let best_grp = options_buf.swap_remove(best_oi);
+            let mv = ProposedMove::MergeRemove {
+                a,
+                b,
+                new_b: best_grp,
+            };
+            let sc = state.eval_move(p, &mv);
+            debug_assert_eq!(sc, best_sc);
+            let ProposedMove::MergeRemove { new_b, .. } = mv else { unreachable!() };
+            state.commit_merge_fast(a, b, new_b, sc);
+            // Mirror swap_remove(a) on group_uid and assign fresh unique ID to merged group b.
+            let b_after = if b == group_uid.len() - 1 { a } else { b };
+            group_uid.swap_remove(a);
+            group_uid[b_after] = *next_uid;
+            *next_uid += 1;
+            return true;
+        }
+        false
+    };
+
+    // Pass 1: Connected-neighbor coalescing (IO -> Meta, Matmul -> EW, EW/Meta chains).
+    for _sweep in 0..4 {
+        let mut progress = 0usize;
+        let n_nodes = p.ctx.graph.len();
+        for u in 0..n_nodes {
+            let a = state.node_group[u];
+            if state.group_reserved[a] {
+                continue;
+            }
+            let n_neighbors = p.neighbors[u].len();
+            for ni in 0..n_neighbors {
+                let v = p.neighbors[u][ni];
+                let a_now = state.node_group[u];
+                let b_now = state.node_group[v];
+                if a_now == b_now {
+                    continue;
+                }
+                if try_merge(
+                    p,
+                    state,
+                    a_now,
+                    b_now,
+                    &mut merged_buf,
+                    &mut options_buf,
+                    &mut group_uid,
+                    &mut next_uid,
+                    &mut failed_layouts,
+                ) {
+                    progress += 1;
+                    break;
+                }
+            }
+        }
+        if progress == 0 {
+            break;
+        }
+    }
+
+    // Pass 2: Same-(phase, context, owner) bin-packing of remaining unreserved
+    // CU/PMU groups into COMPUTE_DIRECT and idle PMU_SCAN tiles (bounded
+    // lookback = 8 bins per bucket for strict O(V) runtime).
+    let mut buckets: HashMap<(usize, Option<usize>, Option<usize>), Vec<usize>> = HashMap::new();
+    for u in 0..p.ctx.graph.len() {
+        let g = state.node_group[u];
+        if state.group_reserved[g] || state.groups[g].nodes[0] != u {
+            continue;
+        }
+        let ty = p.template_tile_type[state.groups[g].template];
+        if matches!(ty, TileType::CU | TileType::PMU) {
+            buckets
+                .entry((p.phase[u], p.node_context[u], p.node_owner_id[u]))
+                .or_default()
+                .push(u);
+        }
+    }
+    let mut keys: Vec<_> = buckets.keys().copied().collect();
+    keys.sort_unstable();
+    for key in keys {
+        let reps = &buckets[&key];
+        let mut open_bins: Vec<usize> = Vec::new();
+        for &u in reps {
+            let a = state.node_group[u];
+            if state.group_reserved[a] {
+                continue;
+            }
+            let mut merged = false;
+            let start = open_bins.len().saturating_sub(8);
+            for idx in (start..open_bins.len()).rev() {
+                let b = state.node_group[open_bins[idx]];
+                if a == b || state.group_reserved[b] {
+                    continue;
+                }
+                if try_merge(
+                    p,
+                    state,
+                    a,
+                    b,
+                    &mut merged_buf,
+                    &mut options_buf,
+                    &mut group_uid,
+                    &mut next_uid,
+                    &mut failed_layouts,
+                ) {
+                    merged = true;
+                    break;
+                }
+            }
+            if !merged {
+                open_bins.push(u);
+            }
+        }
+    }
+
+    if state.groups.len() < initial_groups {
+        eprintln!(
+            "[greedy-prepack] {} -> {} groups (overflow={})",
+            initial_groups, state.groups.len(), state.score.overflow
+        );
+    }
+}
+
+/// Parallel `greedy_prepack` across independent `(phase, owner)` chiplet buckets
+/// using `rayon`. Safe and bit-exact when every node has a chiplet owner,
+/// `overflow == 0`, and there are no cross-group `shared_placement_groups`.
+fn greedy_prepack_parallel(p: &Problem, state: &mut SearchState, reserved: &HashSet<usize>) -> bool {
+    use rayon::prelude::*;
+
+    if p.unique_owners.len() <= 1
+        || state.score.overflow != 0
+        || !p.shared_placement_groups.is_empty()
+        || std::env::var("HWSIM_PACK_NO_PARALLEL").as_deref() == Ok("1")
+    {
+        return false;
+    }
+    if p.node_owner_id.iter().any(|o| o.is_none()) {
+        return false;
+    }
+
+    let initial_groups = state.groups.len();
+    // Group initial groups by (phase, owner_id).
+    let mut bucket_map: BTreeMap<(usize, usize), Vec<(Group, bool)>> = BTreeMap::new();
+    for (gi, grp) in state.groups.iter().enumerate() {
+        let u0 = grp.nodes[0];
+        let key = (p.phase[u0], p.node_owner_id[u0].unwrap());
+        bucket_map
+            .entry(key)
+            .or_default()
+            .push((grp.clone(), state.group_reserved[gi]));
+    }
+    let buckets: Vec<((usize, usize), Vec<(Group, bool)>)> = bucket_map.into_iter().collect();
+    let n_nodes = p.ctx.graph.len();
+
+    let results: Vec<Vec<Group>> = buckets
+        .into_par_iter()
+        .map_init(
+            || {
+                (
+                    ConvexScratch::new(n_nodes),
+                    Vec::<usize>::with_capacity(p.max_template_len + 1),
+                    Vec::<ChannelID>::with_capacity(32),
+                    Vec::<usize>::with_capacity(p.max_template_len + 1),
+                    Vec::<Group>::with_capacity(p.templates.len()),
+                )
+            },
+            |(scratch, key_buf, token_buf, merged_buf, options_buf), ((phase, owner_id), init)| {
+                let owner = p.unique_owners[owner_id];
+                let mut local_limit = [0usize; NUM_TILE_TYPES];
+                for ty in [
+                    TileType::IO,
+                    TileType::PMU,
+                    TileType::MU,
+                    TileType::CU,
+                    TileType::Collective,
+                    TileType::MMU,
+                    TileType::Reserved,
+                ] {
+                    local_limit[tile_type_idx(ty)] = p.owner_limit(phase, owner, ty);
+                }
+
+                let mut groups: Vec<Group> = Vec::with_capacity(init.len());
+                let mut g_reserved: Vec<bool> = Vec::with_capacity(init.len());
+                let mut local_used = [0usize; NUM_TILE_TYPES];
+                let mut local_nodes: Vec<usize> = Vec::new();
+                let mut node_to_local: HashMap<usize, usize> = HashMap::with_capacity(init.len() * 2);
+
+                for (gi, (grp, is_res)) in init.into_iter().enumerate() {
+                    let ti = p.template_tile_idx[grp.template];
+                    local_used[ti] += 1;
+                    for &u in &grp.nodes {
+                        local_nodes.push(u);
+                        node_to_local.insert(u, gi);
+                    }
+                    groups.push(grp);
+                    g_reserved.push(is_res);
+                }
+                local_nodes.sort_unstable();
+
+                let mut group_uid: Vec<u64> = (0..groups.len() as u64).collect();
+                let mut next_uid: u64 = groups.len() as u64;
+                let mut failed_layouts: HashSet<(u64, u64)> = HashSet::new();
+
+                #[allow(clippy::too_many_arguments)]
+                fn try_merge_local(
+                    p: &Problem,
+                    a: usize,
+                    b: usize,
+                    groups: &mut Vec<Group>,
+                    g_reserved: &mut Vec<bool>,
+                    local_used: &mut [usize; NUM_TILE_TYPES],
+                    local_limit: &[usize; NUM_TILE_TYPES],
+                    node_to_local: &mut HashMap<usize, usize>,
+                    group_uid: &mut Vec<u64>,
+                    next_uid: &mut u64,
+                    failed_layouts: &mut HashSet<(u64, u64)>,
+                    scratch: &mut ConvexScratch,
+                    key_buf: &mut Vec<usize>,
+                    token_buf: &mut Vec<ChannelID>,
+                    merged_buf: &mut Vec<usize>,
+                    options_buf: &mut Vec<Group>,
+                ) -> bool {
+                    if a == b || g_reserved[a] || g_reserved[b] {
+                        return false;
+                    }
+                    if groups[a].nodes.len() + groups[b].nodes.len() > p.max_template_len {
+                        return false;
+                    }
+                    let u0 = groups[a].nodes[0];
+                    let v0 = groups[b].nodes[0];
+                    if p.node_context[u0] != p.node_context[v0] {
+                        return false;
+                    }
+                    let (ua, ub) = (group_uid[a], group_uid[b]);
+                    let fail_key = if ua < ub { (ua, ub) } else { (ub, ua) };
+                    if failed_layouts.contains(&fail_key) {
+                        return false;
+                    }
+                    merged_buf.clear();
+                    merged_buf.extend_from_slice(&groups[b].nodes);
+                    merged_buf.extend_from_slice(&groups[a].nodes);
+                    p.compute_layouts_sync(merged_buf, scratch, key_buf, token_buf, options_buf);
+                    if options_buf.is_empty() {
+                        failed_layouts.insert(fail_key);
+                        return false;
+                    }
+
+                    let ti_a = p.template_tile_idx[groups[a].template];
+                    let ti_b = p.template_tile_idx[groups[b].template];
+                    let merged_len = merged_buf.len();
+
+                    let mut best: Option<((usize, usize), usize)> = None;
+                    for (oi, opt) in options_buf.iter().enumerate() {
+                        let ti_opt = p.template_tile_idx[opt.template];
+                        let used_after = local_used[ti_opt]
+                            + 1
+                            - usize::from(ti_a == ti_opt)
+                            - usize::from(ti_b == ti_opt);
+                        if used_after > local_limit[ti_opt] {
+                            continue;
+                        }
+                        let opt_ty = p.template_tile_type[opt.template];
+                        let unused = p.template_len[opt.template] - merged_len;
+                        let rank = (tile_scarcity_rank(opt_ty), unused);
+                        if best.as_ref().is_none_or(|(br, _)| rank < *br) {
+                            best = Some((rank, oi));
+                        }
+                    }
+
+                    if let Some((_, best_oi)) = best {
+                        let best_grp = options_buf.swap_remove(best_oi);
+                        let ti_opt = p.template_tile_idx[best_grp.template];
+                        local_used[ti_a] -= 1;
+                        local_used[ti_b] -= 1;
+                        local_used[ti_opt] += 1;
+
+                        let last = groups.len() - 1;
+                        groups[b] = best_grp;
+                        groups.swap_remove(a);
+                        g_reserved.swap_remove(a);
+                        group_uid.swap_remove(a);
+                        let new_b = if b == last { a } else { b };
+                        group_uid[new_b] = *next_uid;
+                        *next_uid += 1;
+                        for &u in &groups[new_b].nodes {
+                            node_to_local.insert(u, new_b);
+                        }
+                        if a < groups.len() && a != new_b {
+                            for &u in &groups[a].nodes {
+                                node_to_local.insert(u, a);
+                            }
+                        }
+                        return true;
+                    }
+                    false
+                }
+
+                // Pass 1: Connected-neighbor coalescing (up to 4 sweeps).
+                for _sweep in 0..4 {
+                    let mut progress = 0usize;
+                    for &u in &local_nodes {
+                        let a = node_to_local[&u];
+                        if g_reserved[a] {
+                            continue;
+                        }
+                        for &v in &p.neighbors[u] {
+                            let Some(&b_now) = node_to_local.get(&v) else {
+                                continue;
+                            };
+                            let a_now = node_to_local[&u];
+                            if a_now == b_now {
+                                continue;
+                            }
+                            if try_merge_local(
+                                p,
+                                a_now,
+                                b_now,
+                                &mut groups,
+                                &mut g_reserved,
+                                &mut local_used,
+                                &local_limit,
+                                &mut node_to_local,
+                                &mut group_uid,
+                                &mut next_uid,
+                                &mut failed_layouts,
+                                scratch,
+                                key_buf,
+                                token_buf,
+                                merged_buf,
+                                options_buf,
+                            ) {
+                                progress += 1;
+                                break;
+                            }
+                        }
+                    }
+                    if progress == 0 {
+                        break;
+                    }
+                }
+
+                // Pass 2: Same-context bin-packing of remaining unreserved CU/PMU groups.
+                let mut ctx_buckets: BTreeMap<Option<usize>, Vec<usize>> = BTreeMap::new();
+                for &u in &local_nodes {
+                    let g = node_to_local[&u];
+                    if g_reserved[g] || groups[g].nodes[0] != u {
+                        continue;
+                    }
+                    let ty = p.template_tile_type[groups[g].template];
+                    if matches!(ty, TileType::CU | TileType::PMU) {
+                        ctx_buckets.entry(p.node_context[u]).or_default().push(u);
+                    }
+                }
+                for (_ctx, reps) in ctx_buckets {
+                    let mut open_bins: Vec<usize> = Vec::new();
+                    for u in reps {
+                        let a = node_to_local[&u];
+                        if g_reserved[a] {
+                            continue;
+                        }
+                        let mut merged = false;
+                        let start = open_bins.len().saturating_sub(8);
+                        for idx in (start..open_bins.len()).rev() {
+                            let b = node_to_local[&open_bins[idx]];
+                            if a == b || g_reserved[b] {
+                                continue;
+                            }
+                            if try_merge_local(
+                                p,
+                                a,
+                                b,
+                                &mut groups,
+                                &mut g_reserved,
+                                &mut local_used,
+                                &local_limit,
+                                &mut node_to_local,
+                                &mut group_uid,
+                                &mut next_uid,
+                                &mut failed_layouts,
+                                scratch,
+                                key_buf,
+                                token_buf,
+                                merged_buf,
+                                options_buf,
+                            ) {
+                                merged = true;
+                                break;
+                            }
+                        }
+                        if !merged {
+                            open_bins.push(u);
+                        }
+                    }
+                }
+
+                groups
+            },
+        )
+        .collect();
+
+    let mut all_groups: Vec<Group> = Vec::with_capacity(initial_groups);
+    for mut gvec in results {
+        all_groups.append(&mut gvec);
+    }
+    let new_state = SearchState::new(p, all_groups, reserved);
+    if new_state.score.overflow <= state.score.overflow {
+        *state = new_state;
+        if state.groups.len() < initial_groups {
+            eprintln!(
+                "[greedy-prepack] {} -> {} groups (overflow={})",
+                initial_groups, state.groups.len(), state.score.overflow
+            );
+        }
+        true
+    } else {
+        false
+    }
+}
+
 pub fn pack(
     nodes: &NodeVec,
     fabric: &CgraFabric,
@@ -1689,29 +2495,18 @@ pub fn pack(
     let replay=std::env::var("HWSIM_PACK_REPLAY_SNAPSHOT").ok();
     let assigned: HashSet<_> = groups.iter().flat_map(|g|g.nodes.iter().copied()).collect();
     let mut seed_usage=SeedUsage::new(&p,&groups);
-    if replay.is_none() {
-        let use_prepack = std::env::var("HWSIM_NO_PREPACK").as_deref() != Ok("1");
-        if use_prepack {
-            prepacker::prepack_initial_groups(&mut p, &mut groups, &assigned, &mut seed_usage)?;
-            println!(
-                "Prepacking: {} nodes -> {} groups (from {} reserved)",
-                nodes.len(),
-                groups.len(),
-                reserved.len()
-            );
-        } else {
-            for n in 0..nodes.len() {
-                if assigned.contains(&n) { continue; }
-                let candidates = p.layouts(vec![n]);
-                let Some(g) = candidates.into_iter().min_by_key(|g| seed_usage.key(&p, g)) else {
-                    return Err(format!(
-                        "operator {n} cannot fit any hardware template's slots and ports"
-                    ));
-                };
-                seed_usage.append(&p, &g);
-                groups.push(g);
-            }
-        }
+    let mut seed_cands: Vec<Group> = Vec::with_capacity(p.templates.len());
+    for n in 0..if replay.is_some() { 0 } else { nodes.len() } {
+        if assigned.contains(&n) { continue; }
+        p.compute_layouts_into(&[n], &mut seed_cands);
+        let Some(best_idx) = (0..seed_cands.len()).min_by_key(|&i| seed_usage.key(&p, &seed_cands[i])) else {
+            return Err(format!(
+                "operator {n} cannot fit any hardware template's slots and ports"
+            ));
+        };
+        let g = seed_cands.swap_remove(best_idx);
+        seed_usage.append(&p, &g);
+        groups.push(g);
     }
     if let Some(path)=&replay {
         let value:serde_json::Value=serde_json::from_slice(&std::fs::read(path).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;
@@ -1732,6 +2527,11 @@ pub fn pack(
     }
     p.sync_templates();
     let mut state = SearchState::new(&p, groups, &reserved);
+    if replay.is_none() && std::env::var("HWSIM_PACK_NO_GREEDY").as_deref() != Ok("1") {
+        if !greedy_prepack_parallel(&p, &mut state, &reserved) {
+            greedy_prepack(&mut p, &mut state);
+        }
+    }
     let mut best_score = state.score;
     let mut best = state.groups.clone();
     // One fewer overflow dominates all possible group/edge savings. One fewer

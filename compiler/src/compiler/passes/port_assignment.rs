@@ -430,10 +430,6 @@ impl<'a> CandidatePortChecker<'a> {
     }
 
     pub(crate) fn scan_layout_fast(&self, ids: &[usize], cuts: &[ChannelID]) -> Option<CommLayout> {
-        self.scan_layout_fast_budget(ids, cuts, 20_000)
-    }
-
-    pub(crate) fn scan_layout_fast_budget(&self, ids: &[usize], cuts: &[ChannelID], mut budget: usize) -> Option<CommLayout> {
         let types = super::rewrites::scan_pmu::pipeline_types();
         if ids.len() > types.len() { return None; }
         let mut sorted = ids.to_vec();
@@ -573,7 +569,7 @@ impl<'a> CandidatePortChecker<'a> {
             slots.pop();
             None
         }
-        place(&sorted, &sorted_types, &pred_mask, &types, &sources, &sinks, cuts, &mut Vec::with_capacity(types.len()), 0, &mut budget)
+        place(&sorted, &sorted_types, &pred_mask, &types, &sources, &sinks, cuts, &mut Vec::with_capacity(types.len()), 0, &mut 20000)
     }
 
     /// Populate `out` with the exact same channel set as `internal_pmu_token_channels(nodes, node_ids)`.
@@ -630,18 +626,41 @@ impl<'a> CandidatePortChecker<'a> {
         self.fits_ordered_with_cuts(order, usable_ports, &[])
     }
 
+    /// Read-only (`&self`) variant using a caller-supplied scratch buffer so
+    /// multiple rayon worker threads can check port legality concurrently.
+    pub(crate) fn fits_ordered_with_buf(
+        &self,
+        order: &[usize],
+        usable_ports: u32,
+        token_buf: &mut Vec<ChannelID>,
+    ) -> bool {
+        self.fits_ordered_with_cuts_buf(order, usable_ports, &[], token_buf)
+    }
+
     fn fits_ordered_with_cuts(
         &mut self,
         order: &[usize],
         usable_ports: u32,
         cuts: &[ChannelID],
     ) -> bool {
+        let mut tokens = std::mem::take(&mut self.token_buf);
+        let ok = self.fits_ordered_with_cuts_buf(order, usable_ports, cuts, &mut tokens);
+        self.token_buf = tokens;
+        ok
+    }
+
+    fn fits_ordered_with_cuts_buf(
+        &self,
+        order: &[usize],
+        usable_ports: u32,
+        cuts: &[ChannelID],
+        tokens: &mut Vec<ChannelID>,
+    ) -> bool {
         let n = order.len();
         if n == 0 {
             return true;
         }
-        let mut tokens = std::mem::take(&mut self.token_buf);
-        self.internal_tokens_into(order, &mut tokens);
+        self.internal_tokens_into(order, tokens);
         let entry = 0usize;
         let exit = n + 1;
         let mut stack_diff = [0i32; 32];
@@ -686,7 +705,6 @@ impl<'a> CandidatePortChecker<'a> {
                 diff[ppos] -= 1;
             }
         }
-        self.token_buf = tokens;
 
         let limit = usable_ports as i32;
         let mut active = 0i32;
