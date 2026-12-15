@@ -1375,6 +1375,18 @@ impl SearchState {
 // Group count, communication and all previous groups are therefore constant.
 // Only capacity, shared-placement type transitions and unused slots can differ.
 // Track those exactly instead of rebuilding whole-graph scores O(N^2) times.
+#[inline]
+fn tile_scarcity_rank(ty: TileType) -> usize {
+    match ty {
+        TileType::CU => 0,
+        TileType::PMU => 1,
+        TileType::Collective => 2,
+        TileType::MMU => 3,
+        TileType::IO => 4,
+        _ => 5,
+    }
+}
+
 #[derive(Default)]
 struct SeedUsage {
     usage: HashMap<(usize, TileType), usize>,
@@ -1401,7 +1413,7 @@ impl SeedUsage {
             }
         }
     }
-    fn key(&self,p:&Problem,group:&Group)->(usize,usize,usize) {
+    fn key(&self,p:&Problem,group:&Group)->(usize,usize,usize,usize) {
         assert_eq!(group.nodes.len(),1);
         let n=group.nodes[0]; let meta=p.ctx.graph[n].get_meta();
         let ty=node_type_to_tile_type(&p.templates[group.template].types);
@@ -1415,7 +1427,7 @@ impl SeedUsage {
         if let Some(pg)=meta.placement_group.filter(|pg|p.shared_placement_groups.contains(pg)) {
             overflow+=usize::from(self.coloc.get(&pg).is_some_and(|previous|*previous!=ty));
         }
-        (overflow,p.templates[group.template].types.len(),group.template)
+        (overflow,tile_scarcity_rank(ty),p.templates[group.template].types.len(),group.template)
     }
 }
 
@@ -1593,6 +1605,173 @@ fn save_snapshot(p: &Problem, atomic: &[Group], groups: &[Group], path: &str, co
 /// Empty `phases` scores resources per context (automatic phase planning
 /// follows). Explicit phases score the combined demand of their contexts.
 /// Capacity is a search objective; stage/port/ownership legality is mandatory.
+/// Deterministic O(V + E) greedy pre-packer run before SA (opt out with
+/// `HWSIM_PACK_NO_GREEDY=1`).
+///
+/// 1. Connected-neighbor coalescing (up to 4 sweeps): folds connected
+///    same-phase, same-owner operators into `IO_3META_PMU` (up to 3 Metas),
+///    `MATMUL_2BUF_1BUF` (EW/PMU around Matmul), `COMPUTE_DIRECT` (2 EW + Meta),
+///    and `PMU_SCAN` (up to 6 EW + 8 Meta chains).
+/// 2. Same-(phase, context, owner) bin-packing of remaining unreserved CU/PMU
+///    groups (bounded lookback per bucket so runtime stays O(V)): packs
+///    independent singletons/pairs into `COMPUTE_DIRECT` and idle `PMU_SCAN`.
+///
+/// Every merge uses `p.layouts_ref` (exact template/stage/4-port/convexity
+/// legality) and `state.eval_move` (exact capacity/overflow/co-location score),
+/// strictly refusing any move that increases `overflow` or fails to improve
+/// `Score`.
+fn greedy_prepack(p: &mut Problem, state: &mut SearchState) {
+    let mut merged_buf: Vec<usize> = Vec::with_capacity(p.max_template_len + 1);
+    let initial_groups = state.groups.len();
+
+    let try_merge = |p: &mut Problem,
+                     state: &mut SearchState,
+                     a: usize,
+                     b: usize,
+                     merged_buf: &mut Vec<usize>|
+     -> bool {
+        if a == b || state.group_reserved[a] || state.group_reserved[b] {
+            return false;
+        }
+        let na = state.groups[a].nodes.len();
+        let nb = state.groups[b].nodes.len();
+        if na + nb > p.max_template_len {
+            return false;
+        }
+        let u0 = state.groups[a].nodes[0];
+        let v0 = state.groups[b].nodes[0];
+        if p.phase[u0] != p.phase[v0]
+            || p.node_context[u0] != p.node_context[v0]
+            || p.node_owner_id[u0] != p.node_owner_id[v0]
+        {
+            return false;
+        }
+        merged_buf.clear();
+        merged_buf.extend_from_slice(&state.groups[b].nodes);
+        merged_buf.extend_from_slice(&state.groups[a].nodes);
+        let options = p.layouts_ref(merged_buf).to_vec();
+        if options.is_empty() {
+            return false;
+        }
+        let cur_score = state.score;
+        let mut best_opt: Option<((usize, usize, usize, usize, usize), Score, Group)> = None;
+        for opt in options {
+            let opt_ty = p.template_tile_type[opt.template];
+            let mv = ProposedMove::MergeRemove {
+                a,
+                b,
+                new_b: opt.clone(),
+            };
+            let sc = state.eval_move(p, &mv);
+            state.abort_move(p, &mv);
+            if sc.overflow <= cur_score.overflow && sc < cur_score {
+                let rank = (
+                    sc.overflow,
+                    sc.groups,
+                    sc.external_connections,
+                    tile_scarcity_rank(opt_ty),
+                    sc.unused_slots,
+                );
+                if best_opt.as_ref().is_none_or(|(br, _, _)| rank < *br) {
+                    best_opt = Some((rank, sc, opt));
+                }
+            }
+        }
+        if let Some((_, best_sc, best_grp)) = best_opt {
+            let mv = ProposedMove::MergeRemove {
+                a,
+                b,
+                new_b: best_grp,
+            };
+            let sc = state.eval_move(p, &mv);
+            debug_assert_eq!(sc, best_sc);
+            state.commit_move(mv, sc);
+            return true;
+        }
+        false
+    };
+
+    // Pass 1: Connected-neighbor coalescing (IO -> Meta, Matmul -> EW, EW/Meta chains).
+    for _sweep in 0..4 {
+        let mut progress = 0usize;
+        let n_nodes = p.ctx.graph.len();
+        for u in 0..n_nodes {
+            let a = state.node_group[u];
+            if state.group_reserved[a] {
+                continue;
+            }
+            let n_neighbors = p.neighbors[u].len();
+            for ni in 0..n_neighbors {
+                let v = p.neighbors[u][ni];
+                let a_now = state.node_group[u];
+                let b_now = state.node_group[v];
+                if a_now == b_now {
+                    continue;
+                }
+                if try_merge(p, state, a_now, b_now, &mut merged_buf) {
+                    progress += 1;
+                    break;
+                }
+            }
+        }
+        if progress == 0 {
+            break;
+        }
+    }
+
+    // Pass 2: Same-(phase, context, owner) bin-packing of remaining unreserved
+    // CU/PMU groups into COMPUTE_DIRECT and idle PMU_SCAN tiles (bounded
+    // lookback = 8 bins per bucket for strict O(V) runtime).
+    let mut buckets: HashMap<(usize, Option<usize>, Option<usize>), Vec<usize>> = HashMap::new();
+    for u in 0..p.ctx.graph.len() {
+        let g = state.node_group[u];
+        if state.group_reserved[g] || state.groups[g].nodes[0] != u {
+            continue;
+        }
+        let ty = p.template_tile_type[state.groups[g].template];
+        if matches!(ty, TileType::CU | TileType::PMU) {
+            buckets
+                .entry((p.phase[u], p.node_context[u], p.node_owner_id[u]))
+                .or_default()
+                .push(u);
+        }
+    }
+    let mut keys: Vec<_> = buckets.keys().copied().collect();
+    keys.sort_unstable();
+    for key in keys {
+        let reps = &buckets[&key];
+        let mut open_bins: Vec<usize> = Vec::new();
+        for &u in reps {
+            let a = state.node_group[u];
+            if state.group_reserved[a] {
+                continue;
+            }
+            let mut merged = false;
+            let start = open_bins.len().saturating_sub(8);
+            for idx in (start..open_bins.len()).rev() {
+                let b = state.node_group[open_bins[idx]];
+                if a == b || state.group_reserved[b] {
+                    continue;
+                }
+                if try_merge(p, state, a, b, &mut merged_buf) {
+                    merged = true;
+                    break;
+                }
+            }
+            if !merged {
+                open_bins.push(u);
+            }
+        }
+    }
+
+    if state.groups.len() < initial_groups {
+        eprintln!(
+            "[greedy-prepack] {} -> {} groups (overflow={})",
+            initial_groups, state.groups.len(), state.score.overflow
+        );
+    }
+}
+
 pub fn pack(
     nodes: &NodeVec,
     fabric: &CgraFabric,
@@ -1714,6 +1893,9 @@ pub fn pack(
     }
     p.sync_templates();
     let mut state = SearchState::new(&p, groups, &reserved);
+    if replay.is_none() && std::env::var("HWSIM_PACK_NO_GREEDY").as_deref() != Ok("1") {
+        greedy_prepack(&mut p, &mut state);
+    }
     let mut best_score = state.score;
     let mut best = state.groups.clone();
     // One fewer overflow dominates all possible group/edge savings. One fewer
