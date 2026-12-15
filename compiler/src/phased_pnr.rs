@@ -1927,13 +1927,27 @@ pub struct ReservedGroup {
 }
 
 fn merged_phase_spec(s: usize, end: usize, bundles: &[PhaseSpec]) -> PhaseSpec {
+    if s + 1 == end {
+        return bundles[s].clone();
+    }
     let mut group_ids = Vec::new();
     let mut names = Vec::new();
     for b in &bundles[s..end] {
         names.push(b.name.clone());
         group_ids.extend(b.group_ids.iter().copied());
     }
-    PhaseSpec { name: names.join("_"), group_ids }
+    let joined = names.join("_");
+    let name = if joined.len() <= 80 {
+        joined
+    } else {
+        let short = format!("{}_to_{}_{}ph", bundles[s].name, bundles[end - 1].name, end - s);
+        if short.len() <= 80 {
+            short
+        } else {
+            format!("merged_{}_to_{}_{}ph", s, end - 1, end - s)
+        }
+    };
+    PhaseSpec { name, group_ids }
 }
 
 struct LiveEntry {
@@ -2376,11 +2390,10 @@ pub fn phase_concat(
     phase_concat_with_policy(packed, bundles, fabric_capacity, false)
 }
 
-/// Honor declared phase membership and order, including boundary reservations.
-pub fn phase_declared(
-    packed: &mut PackedPhaseGraph, phases: &[PhaseSpec],
-    fabric_capacity: &HashMap<TileType, usize>,
-) -> (Vec<PhaseSpec>, Vec<ReservedGroup>) {
+/// Validate that user-declared phases are non-empty, disjoint, and cover every
+/// context present in `packed.group_ctxs`.
+pub fn validate_declared_phases(packed: &PackedPhaseGraph, phases: &[PhaseSpec]) {
+    assert!(!phases.is_empty(), "declared phases list is empty");
     let mut seen = HashSet::new();
     for phase in phases {
         assert!(!phase.group_ids.is_empty(), "declared phase {} is empty", phase.name);
@@ -2391,6 +2404,14 @@ pub fn phase_declared(
     for &ctx in &packed.group_ctxs {
         assert!(seen.contains(&ctx), "context {ctx} missing from declared phases");
     }
+}
+
+/// Honor declared phase membership and order, including boundary reservations.
+pub fn phase_declared(
+    packed: &mut PackedPhaseGraph, phases: &[PhaseSpec],
+    fabric_capacity: &HashMap<TileType, usize>,
+) -> (Vec<PhaseSpec>, Vec<ReservedGroup>) {
+    validate_declared_phases(packed, phases);
     phase_concat_with_policy(packed, phases, fabric_capacity, true)
 }
 
@@ -2455,7 +2476,8 @@ fn phase_concat_with_policy(
                 .or(packed.all_nodes[c_idx].get_meta().chiplet_placement)
         })
         .collect();
-    let per_chiplet_capacity: Option<HashMap<TileType, usize>> = None;
+    let per_chiplet_capacity: Option<HashMap<TileType, usize>> =
+        placer::default_fabric().per_chiplet_type_counts();
 
     // Native demand is always uniform -- every group counts at its own
     // bundle, full stop. A BackwardBuffered consumer's tile is never

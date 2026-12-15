@@ -93,6 +93,8 @@ pub enum Operation {
     ToConstInt(BaseOp),
     MultihotToU64(BaseOp),
     U64ToMultihot(BaseOp),
+    MergeTopK(BaseOp, BaseOp, usize),
+    TopKIdsToU64(BaseOp, usize),
     /// Logical score row / stream -> TopK selection.
     /// When `serial_stream == false`: emits one 256-bit MultiHot mask per tile (`lanes=0` before physical lowering).
     /// When `serial_stream == true`: streaming reduction over `rank` inner stream dims emitting `k` scalar `Uint64` index tiles.

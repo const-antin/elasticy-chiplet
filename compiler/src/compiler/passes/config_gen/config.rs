@@ -960,6 +960,8 @@ pub fn opcode_tok(op: &crate::compiler::graph::function::Operation) -> &'static 
         TopKMultihot { .. } => "TOPK_MULTIHOT",
         MultihotToU64(..) => "MULTIHOT_TO_U64",
         U64ToMultihot(..) => "U64_TO_MULTIHOT",
+        MergeTopK(..) => "MAX_BF16",
+        TopKIdsToU64(..) => "TOPK_IDS_TO_U64",
         Exp(..) => "EXP_BF16",
         Log(..) => "LOG_BF16",
         Silu(..) => "SILU_BF16",

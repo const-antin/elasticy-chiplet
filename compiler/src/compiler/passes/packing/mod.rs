@@ -141,9 +141,13 @@ pub(crate) fn pick_min_len_template_starting(
     templates: &[GroupTemplate],
     want0: NodeType,
 ) -> Option<GroupTemplate> {
+    let want_tile = crate::compiler::fabric::node_type_to_tile_type(&[want0]);
     templates
         .iter()
-        .filter(|t| t.types.first().copied() == Some(want0))
+        .filter(|t| {
+            t.types.first().copied() == Some(want0)
+                && crate::compiler::fabric::node_type_to_tile_type(&t.types) == want_tile
+        })
         .min_by_key(|t| t.types.len())
         .cloned()
 }

@@ -34,7 +34,7 @@ use compiler::compiler::passes::{
 use compiler::phased_pnr::{
     PackedPhaseGraph, PhaseSpec, apply_protobuf_colors, compute_group_ctxs,
     derive_phases_from_color_dag, phase_concat, phase_declared, place_packed_phases,
-    propagate_contexts, push_straddling_broadcast_to_consumer,
+    propagate_contexts, push_straddling_broadcast_to_consumer, validate_declared_phases,
 };
 use compiler::step_perf_parser::{
     load_graph_before_downtile_with_groups_phases_and_options, GraphLoadOptions,
@@ -246,12 +246,18 @@ fn run_pipeline(
     let (mut packed, bundles) = if declared_phases.is_empty() {
         let (bundles, packed) = derive_phases_from_color_dag(packed);
         (packed, bundles)
-    } else { (packed, declared_phases) };
-    let (merged_phases, reservations) = if phase_contexts.is_empty() {
-        phase_concat(&mut packed, &bundles, &fabric_capacity)
     } else {
-        phase_declared(&mut packed, &bundles, &fabric_capacity)
+        validate_declared_phases(&packed, &declared_phases);
+        (packed, declared_phases)
     };
+    let (merged_phases, reservations) =
+        if !phase_contexts.is_empty()
+            && std::env::var("HWSIM_EXACT_DECLARED_PHASES").as_deref() == Ok("1")
+        {
+            phase_declared(&mut packed, &bundles, &fabric_capacity)
+        } else {
+            phase_concat(&mut packed, &bundles, &fabric_capacity)
+        };
     println!("[pnr] {} execution phase(s)", merged_phases.len());
     // Include synthesized buffers and their actual shared hosts in artifacts.
     // Keep the pre-boundary dump for diagnosing native packing demand.

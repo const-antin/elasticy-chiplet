@@ -796,6 +796,30 @@ fn parse_to_nodes_graph_inner(
                             };
                         func_typed
                     }
+                    (Type::F32(_), Type::U64(_)) => {
+                        match unary.func.as_ref().and_then(|f| f.elem_elem_fn.as_ref()) {
+                            Some(step_perf_ir_proto::elemto_elem_func::ElemElemFn::TopkIdsToU64(p)) => {
+                                TypelessFunction {
+                                    operations: vec![(
+                                        crate::compiler::graph::function::Operation::TopKIdsToU64(
+                                            BaseOp::Variable(0, ValueType::Float),
+                                            p.padded_width as usize,
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 1,
+                                    n_outputs: 1,
+                                }
+                            }
+                            other => {
+                                println!(
+                                    "Skipping unsupported unary op ({:?}) dtypes {:?}->{:?}, wiring input->output",
+                                    other, unary.dtype_a, unary.dtype_b
+                                );
+                                skip_with_passthrough!();
+                            }
+                        }
+                    }
                     (Type::U64(_), Type::F32(_)) => {
                         let func_typed =
                             match unary.func.as_ref().unwrap().elem_elem_fn.as_ref().unwrap() {
@@ -992,6 +1016,20 @@ fn parse_to_nodes_graph_inner(
                                         crate::compiler::graph::function::Operation::Leq(
                                             BaseOp::Variable(0, ValueType::Float),
                                             BaseOp::Variable(1, ValueType::Float),
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                }
+                            }
+                            step_perf_ir_proto::elemto_elem_func::ElemElemFn::MergeTopk(merge_topk) => {
+                                TypelessFunction {
+                                    operations: vec![(
+                                        crate::compiler::graph::function::Operation::MergeTopK(
+                                            BaseOp::Variable(0, ValueType::Float),
+                                            BaseOp::Variable(1, ValueType::Float),
+                                            merge_topk.k as usize,
                                         ),
                                         vec![0],
                                     )],
@@ -2755,6 +2793,11 @@ fn parse_to_nodes_graph_inner(
                         ElemElemFn::Max(_) => crate::compiler::graph::function::Operation::Max(
                             BaseOp::Variable(0, ValueType::Float),
                             BaseOp::Variable(1, ValueType::Float),
+                        ),
+                        ElemElemFn::MergeTopk(merge_topk) => crate::compiler::graph::function::Operation::MergeTopK(
+                            BaseOp::Variable(0, ValueType::Float),
+                            BaseOp::Variable(1, ValueType::Float),
+                            merge_topk.k as usize,
                         ),
                         other => panic!(
                             "Scan: unsupported fold func {:?} (only Add/Mul/Max supported so far)",

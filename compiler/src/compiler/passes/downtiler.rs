@@ -2830,6 +2830,8 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             | Operation::ToConstInt(_)
             | Operation::MultihotToU64(_)
             | Operation::U64ToMultihot(_)
+            | Operation::MergeTopK(_, _, _)
+            | Operation::TopKIdsToU64(_, _)
             | Operation::Identity(_)
             | Operation::MaskRow(_)
             | Operation::MaskCol(_)
@@ -2851,15 +2853,21 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                                 == Some([SymTileDim::Static(1), SymTileDim::Static(1)])
                         });
 
+                    let is_merge_topk = matches!(
+                        node.func.operations.first().map(|(op, _)| op),
+                        Some(Operation::MergeTopK(_, _, _))
+                    );
                     let first_tiled = tiled_inputs.first().cloned();
-                    if let Some(first) = first_tiled {
-                        let first_shape = self.get_original_shape_of_input(first);
-                        if !(tiled_inputs
-                            .iter()
-                            .all(|x| self.get_original_shape_of_input(*x) == first_shape))
-                        {
-                            result.extend(self.handle_implicit_broadcast_map_elementwise(&par_node));
-                            continue;
+                    if !is_merge_topk {
+                        if let Some(first) = first_tiled {
+                            let first_shape = self.get_original_shape_of_input(first);
+                            if !(tiled_inputs
+                                .iter()
+                                .all(|x| self.get_original_shape_of_input(*x) == first_shape))
+                            {
+                                result.extend(self.handle_implicit_broadcast_map_elementwise(&par_node));
+                                continue;
+                            }
                         }
                     }
 
@@ -3960,8 +3968,15 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         // physical tile fold first (see `adapt_scan_fold_operand`); the state
         // side (`map_input` / `map1_out`) IS the reference multiplicity
         // and never needs adapting.
-        let fold_input1 =
-            self.adapt_scan_fold_operand(adapted_input1, &tile_size, &mut result);
+        let is_merge_topk_1 = matches!(
+            node.scan_fn.operations.first().map(|(op, _)| op),
+            Some(Operation::MergeTopK(_, _, _))
+        );
+        let fold_input1 = if is_merge_topk_1 {
+            adapted_input1
+        } else {
+            self.adapt_scan_fold_operand(adapted_input1, &tile_size, &mut result)
+        };
         let map1_out = ChannelID::new();
         result.push(Box::new(nodes::Map::new_with_st_from_input(
             vec![map_input, fold_input1],
@@ -3982,8 +3997,15 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let loop_value = if let (Some(input2), Some(scan_fn2)) =
             (adapted_input2, node.scan_fn2.clone())
         {
-            let fold_input2 =
-                self.adapt_scan_fold_operand(input2, &tile_size, &mut result);
+            let is_merge_topk_2 = matches!(
+                scan_fn2.operations.first().map(|(op, _)| op),
+                Some(Operation::MergeTopK(_, _, _))
+            );
+            let fold_input2 = if is_merge_topk_2 {
+                input2
+            } else {
+                self.adapt_scan_fold_operand(input2, &tile_size, &mut result)
+            };
             let map2_out = ChannelID::new();
             result.push(Box::new(nodes::Map::new_with_st_from_input(
                 vec![map1_out, fold_input2],
