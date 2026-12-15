@@ -7098,10 +7098,12 @@ module mkBSV_PMU#(
     Bit#(SharedPageBits) ready_pages_first = ready_pages_buf[pack(ready_pages_head[0])[3:0]];
     FIFOF#(Bit#(SharedPageBits)) fifo_pending_page_free <- mkSizedFIFOF(4);
     Reg#(UInt#(5)) ready_pages_count <- mkReg(0);
+    Reg#(UInt#(32)) shared_pages_allocated <- mkReg(0);
     PulseWire ready_page_enq <- mkPulseWire;
     PulseWire ready_page_deq <- mkPulseWire;
     rule count_ready_pages;
         ready_pages_count <= ready_pages_count + (ready_page_enq ? 1 : 0) - (ready_page_deq ? 1 : 0);
+        if (ready_page_enq) shared_pages_allocated <= shared_pages_allocated + 1;
     endrule
 
     Vector#(MAX_FIFO_CONTEXTS, Array#(Reg#(Bool))) ctx_valid <- replicateM(mkCReg(2, False));
@@ -7164,6 +7166,10 @@ module mkBSV_PMU#(
         rg_fifo_active_exec_input <= fifo_active_exec_input;
         rg_fifo_output_active <= isValid(fifo_output_owner);
     endrule
+    // True when a regular (non-FIFO-output) PMU execution is active. Uses
+    // rg_fifo_output_active (ConfigReg) to avoid adding fifo_output_owner
+    // scheduling edges across mkSynthBSV_PMU (G0100).
+    Bool regular_pmu_active = configured == CONFIGURED && !rg_fifo_output_active;
     Bool fifo_local_alloc_blocked = freelist.is_empty
         || (!rg_fifo_active_exec_input && freelist.num_free() <= fromInteger(valueOf(SETS) / 4));
     rule reserve_shared_page ((!shared_closed || fifo_reservation_demand) && !rg_small_setup
@@ -8424,7 +8430,7 @@ module mkBSV_PMU#(
     // Yield an unused local append page while there is no linked input.
     // Existing local/neighbor/backing allocation handles later linked demand.
     // Hosted pages and pages with stored frames remain leased.
-    rule yield_unused_local_spare (!shared_closed && !isValid(w_data_in_msg)
+    rule yield_unused_local_spare (!shared_closed && !regular_pmu_active && !isValid(w_data_in_msg)
             && !rg_small_requested && !w_restoring && !rg_space_req_in_flight
             && !w_reconfiguring && !rg_evicting && freelist.is_empty
             && shared_mapped[0][shared_alloc_ptr] == 0
@@ -8447,7 +8453,9 @@ module mkBSV_PMU#(
         &&& spare.idx==0 && !vpLocIsLocal(spare,px,py))
         unused_remote_spare=tagged Valid spare;
     (* preempts="yield_unused_remote_spare, accum_promote_prefetch" *)
-    rule yield_unused_remote_spare (!shared_closed && !isValid(w_data_in_msg)
+    rule yield_unused_remote_spare (!shared_closed && !regular_pmu_active
+        && (rg_fifo_active_exec_input || !fifo_reservations)
+        && !isValid(w_data_in_msg)
         && !rg_small_requested && !w_restoring && !rg_space_req_in_flight
         && !w_reconfiguring && !rg_evicting && fifo_local_alloc_blocked
         && shared_mapped[0][shared_alloc_ptr]==0 && ready_pages_notFull_remote
@@ -8471,7 +8479,7 @@ module mkBSV_PMU#(
     // An empty speculative page has no live payload owner. Return it under
     // FIFO pressure; normal demand allocation remains available for old work.
     // Never reclaim a hosted, partially written, or in-flight page.
-    rule yield_unused_prefetch_to_fifo (!shared_closed && !w_reconfiguring
+    rule yield_unused_prefetch_to_fifo (!shared_closed && !regular_pmu_active && !w_reconfiguring
             && !w_restoring && !rg_evicting && !rg_space_req_in_flight
             && freelist.is_empty && shared_mapped[0][shared_alloc_ptr] == 0
             &&& rg_prefetch_free matches tagged Valid .spare
@@ -11685,6 +11693,8 @@ module mkBSV_PMU#(
         shared_linked_demand<=isValid(w_data_in_msg);
     endrule
     rule request_shared_remote ((!shared_closed || fifo_reservation_demand)
+        && !regular_pmu_active
+        && (rg_fifo_active_exec_input || (!fifo_reservations && !shared_closed))
         && !rg_small_setup && fifo_local_alloc_blocked && !rg_space_req_in_flight
         && valueOf(BFS_DEPTH)>0
         && !(isValid(unused_remote_spare) && shared_mapped[0][shared_alloc_ptr]==0)
@@ -11907,7 +11917,7 @@ module mkBSV_PMU#(
     (* preempts = "phase6_alloc, phase6c_space_req" *)
     // An unsuccessful attempt must not starve the VP-free rule it preempts.
     // Remote allocation can still proceed without a free local VP.
-    rule phase6_alloc ((shared_closed || linkedAppendDemand()) &&& (!rg_small_requested || (rg_small_ready
+    rule phase6_alloc ((shared_closed || linkedAppendDemand() || regular_pmu_active) &&& (!rg_small_requested || (rg_small_ready
                             && regular_pmu_can_alloc_local && !vp_freelist.is_empty())) &&& (!rg_shuffle || (rg_shuffle_mask != 0 && !rg_shuffle_draining))
                       &&& !isValid(rg_next_free) &&& !rg_space_req_in_flight
                       &&& !w_restoring &&& !rg_evicting &&& allocationCanProgress());
@@ -11988,7 +11998,7 @@ module mkBSV_PMU#(
     // covered all 128 on-chip sets).
     // Speculative allocation belongs to the current configuration. Suppress it
     // during reconfiguration, just like demand allocation and store admission.
-    rule prefetch_next_set (shared_closed &&& !w_reconfiguring &&& !rg_small_requested &&& (!rg_shuffle || (rg_shuffle_mask != 0 && !rg_shuffle_draining))
+    rule prefetch_next_set ((shared_closed || regular_pmu_active) &&& !w_reconfiguring &&& !rg_small_requested &&& (!rg_shuffle || (rg_shuffle_mask != 0 && !rg_shuffle_draining))
                             &&& !isValid(rg_prefetch_free)
                             &&& isValid(rg_next_free)
                             &&& !rg_space_req_in_flight
@@ -13199,6 +13209,8 @@ module mkBSV_PMU#(
             fifo_ooo_dropped.deq;
             return x;
         endmethod
+        method UInt#(32) pages_allocated() = shared_pages_allocated;
+        method Bool ooo_drop_pending() = fifo_ooo_dropped.notEmpty;
     endinterface
 
 

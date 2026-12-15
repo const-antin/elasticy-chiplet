@@ -1766,6 +1766,8 @@ module mkCachePMU#(
             method Action set_can_rewind(Bool ok); noAction; endmethod
             method Action ooo_victim(Maybe#(StreamID) victim_sid); noAction; endmethod
             method ActionValue#(Tuple2#(StreamID, UInt#(16))) drop_ooo_tail_page() if (False); return ?; endmethod
+            method UInt#(32) pages_allocated() = 0;
+            method Bool ooo_drop_pending() = False;
         endinterface
         interface RecvCommit data_in;
             method Action datain(ChannelMessageBits bits) if (configured == CONFIGURED);

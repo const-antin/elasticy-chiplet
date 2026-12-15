@@ -30,6 +30,8 @@ interface PMUFifoContextIfc;
     method Action set_can_rewind(Bool ok);
     method Action ooo_victim(Maybe#(StreamID) victim_sid);
     method ActionValue#(Tuple2#(StreamID, UInt#(16))) drop_ooo_tail_page();
+    method UInt#(32) pages_allocated();
+    method Bool ooo_drop_pending();
 endinterface
 
 interface MemoryBackendIfc;

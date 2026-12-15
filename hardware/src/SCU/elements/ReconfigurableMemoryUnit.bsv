@@ -1804,6 +1804,8 @@ module mkMemoryUnitWithPoolPolicy#(
         method Action set_can_rewind(Bool ok); pmu.fifo_context.set_can_rewind(ok); endmethod
         method Action ooo_victim(Maybe#(StreamID) victim_sid); pmu.fifo_context.ooo_victim(victim_sid); endmethod
         method ActionValue#(Tuple2#(StreamID, UInt#(16))) drop_ooo_tail_page() = pmu.fifo_context.drop_ooo_tail_page();
+        method UInt#(32) pages_allocated() = pmu.fifo_context.pages_allocated();
+        method Bool ooo_drop_pending() = pmu.fifo_context.ooo_drop_pending();
     endinterface
     interface pmu_out_req_space = pmu.out_req_space;
     interface pmu_out_rsp_space = pmu.out_rsp_space;

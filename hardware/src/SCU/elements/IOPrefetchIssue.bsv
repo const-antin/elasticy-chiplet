@@ -292,7 +292,7 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
 
     // Empty ragged subtrees have no external read. Preserve stream End in
     // the same ordered response-metadata FIFO, so it cannot bypass old data.
-    rule skip_empty (running && hasReady && empty && slots<fromInteger(readWindow));
+    rule skip_empty (running && hasReady && empty && available != 0 && rewindRem == 0 && slots<fromInteger(readWindow));
         Vector#(8,UInt#(32)) next=index;
         Int#(5) emptyDim=8;
         for(Integer d=7;d>=0;d=d-1)
