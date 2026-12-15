@@ -43,10 +43,11 @@ jobs:
 
       - name: Run Private-Link Interconnect Benchmark
         run: |
-          mkdir -p "$TMPDIR" ci-out/interconnect-perf /local/ssd/scratch/hossfeld/ci-cache/interconnect-perf-build
+          BUILD_DIR="/local/ssd/scratch/hossfeld/ci-cache/interconnect-perf-build-${RUNNER_NAME:-default}"
+          mkdir -p "$TMPDIR" ci-out/interconnect-perf "$BUILD_DIR"
           python3 scripts/ci_interconnect_perf.py \
             --out-dir "$PWD/ci-out/interconnect-perf" \
-            --build-dir /local/ssd/scratch/hossfeld/ci-cache/interconnect-perf-build \
+            --build-dir "$BUILD_DIR" \
             --tiles "${{ inputs.tiles || '2000' }}" \
             --min-steady-throughput "${{ inputs.min_steady_throughput || '0.95' }}"
 
@@ -59,4 +60,6 @@ jobs:
             ci-out/interconnect-perf/private_link_perf.json
             ci-out/interconnect-perf/private_link_perf_summary.md
             ci-out/interconnect-perf/sim.log
+            ci-out/interconnect-perf/bsc_compile.log
+            ci-out/interconnect-perf/bsc_link.log
           if-no-files-found: ignore
