@@ -7085,9 +7085,19 @@ module mkBSV_PMU#(
     FIFOF#(Tuple2#(StreamID, UInt#(16))) fifo_ooo_dropped <- mkFIFOF1;
     Reg#(Bit#(FIFO_PAGE_SLOTS)) shared_mapped[2] <- mkCReg(2, 0);
     Reg#(Bit#(SharedPageBits)) shared_alloc_ptr <- mkReg(0);
-    FIFOF#(Bit#(SharedPageBits)) ready_pages <- mkSizedFIFOF(4);
+    // 16-entry pipeline-ordered ready_pages ring (store_fifo_data < reserve_shared_page):
+    // Depth 16 (= 128 tiles) keeps fifo_backed_slots above DRAM/HBM latency (>= 40-100 cycles)
+    // while store_fifo_data dequeues via head[0] and reserve_shared_page checks notFull via head[1]
+    // for simultaneous II=1.00 store + page refill with 0 bubble cycles.
+    Vector#(16, Reg#(Bit#(SharedPageBits))) ready_pages_buf <- replicateM(mkReg(0));
+    Reg#(UInt#(5)) ready_pages_head[2] <- mkCReg(2, 0);
+    Reg#(UInt#(5)) ready_pages_tail <- mkReg(0);
+    Bool ready_pages_notEmpty = (ready_pages_head[0] != ready_pages_tail);
+    Bool ready_pages_notFull = ((ready_pages_tail - ready_pages_head[1]) < 16);
+    Bool ready_pages_notFull_remote = ((ready_pages_tail - ready_pages_head[0]) < 16);
+    Bit#(SharedPageBits) ready_pages_first = ready_pages_buf[pack(ready_pages_head[0])[3:0]];
     FIFOF#(Bit#(SharedPageBits)) fifo_pending_page_free <- mkSizedFIFOF(4);
-    Reg#(UInt#(4)) ready_pages_count <- mkReg(0);
+    Reg#(UInt#(5)) ready_pages_count <- mkReg(0);
     PulseWire ready_page_enq <- mkPulseWire;
     PulseWire ready_page_deq <- mkPulseWire;
     rule count_ready_pages;
@@ -7158,7 +7168,7 @@ module mkBSV_PMU#(
         || (!rg_fifo_active_exec_input && freelist.num_free() <= fromInteger(valueOf(SETS) / 4));
     rule reserve_shared_page ((!shared_closed || fifo_reservation_demand) && !rg_small_setup
                               && !shared_alloc_remote && shared_mapped[0][shared_alloc_ptr] == 0
-                              && ready_pages.notFull && !freelist.is_empty
+                              && ready_pages_notFull && !freelist.is_empty
                               && (fifo_active_exec_input || freelist.num_free() > fromInteger(valueOf(SETS) / 4)));
         let phys <- freelist.alloc;
         if (phys matches tagged Valid .set_id) begin
@@ -7166,7 +7176,8 @@ module mkBSV_PMU#(
             Bit#(FIFO_PAGE_SLOTS) mapping = shared_mapped[0];
             mapping[shared_alloc_ptr] = 1;
             shared_mapped[0] <= mapping;
-            ready_pages.enq(shared_alloc_ptr);
+            ready_pages_buf[pack(ready_pages_tail)[3:0]] <= shared_alloc_ptr;
+            ready_pages_tail <= ready_pages_tail + 1;
             ready_page_enq.send();
             shared_alloc_ptr <= shared_alloc_ptr + 1;
         end
@@ -7820,14 +7831,16 @@ module mkBSV_PMU#(
                          &&& cm.id.sid==fromMaybe(?,fifo_input_owner).sid
                          &&& cm.body matches tagged Tag_Data {.data,.st,.lt}
                          &&& data matches tagged Tag_Tile .tile
-                         &&& (!need_new_page || ready_pages.notEmpty)
+                         &&& (!need_new_page || ready_pages_notEmpty)
                          &&& shared_write-shared_release[1]<fromInteger(valueOf(FIFO_MAX_ENTRIES))
                          &&& (!fifo_reservations || shared_write!=shared_reserved));
         PMUTaggedTile payload=PMUTaggedTile{t:tile,st:st,t_st:lt,et:0};
         Bit#(SharedPageBits) wpage = ctx_tail_page[active_write_ctx];
         FRAME_INDEX woff = ctx_tail_off[active_write_ctx];
         if (need_new_page) begin
-            wpage = ready_pages.first; ready_pages.deq; ready_page_deq.send();
+            wpage = ready_pages_first;
+            ready_pages_head[0] <= ready_pages_head[0] + 1;
+            ready_page_deq.send();
             woff = 0;
             if (!ctx_has_page[active_write_ctx]) begin
                 ctx_head_page[active_write_ctx] <= wpage;
@@ -8437,14 +8450,15 @@ module mkBSV_PMU#(
     rule yield_unused_remote_spare (!shared_closed && !isValid(w_data_in_msg)
         && !rg_small_requested && !w_restoring && !rg_space_req_in_flight
         && !w_reconfiguring && !rg_evicting && fifo_local_alloc_blocked
-        && shared_mapped[0][shared_alloc_ptr]==0 && ready_pages.notFull
+        && shared_mapped[0][shared_alloc_ptr]==0 && ready_pages_notFull_remote
         &&& unused_remote_spare matches tagged Valid .spare);
         shared_remote_pages.upd(shared_alloc_ptr,vpLocToRef(spare));
         Bit#(FIFO_PAGE_SLOTS) mapping=shared_mapped[0];
         Bit#(FIFO_PAGE_SLOTS) remote_map=shared_remote[0];
         mapping[shared_alloc_ptr]=1;remote_map[shared_alloc_ptr]=1;
         shared_mapped[0]<=mapping;shared_remote[0]<=remote_map;
-        ready_pages.enq(shared_alloc_ptr);
+        ready_pages_buf[pack(ready_pages_tail)[3:0]] <= shared_alloc_ptr;
+        ready_pages_tail <= ready_pages_tail + 1;
         ready_page_enq.send();
         shared_alloc_ptr <= shared_alloc_ptr + 1;
         if(spare_from_append) begin
@@ -11674,7 +11688,7 @@ module mkBSV_PMU#(
         && !rg_small_setup && fifo_local_alloc_blocked && !rg_space_req_in_flight
         && valueOf(BFS_DEPTH)>0
         && !(isValid(unused_remote_spare) && shared_mapped[0][shared_alloc_ptr]==0)
-        && !shared_linked_demand && shared_mapped[0][shared_alloc_ptr]==0 && ready_pages.notFull);
+        && !shared_linked_demand && shared_mapped[0][shared_alloc_ptr]==0 && ready_pages_notFull_remote);
         let d=shared_alloc_dir;
         if(neighbors[d] && fifo_out_req_space[d].notFull) begin
             fifo_out_req_space[d].enq(pack(msgReqSpace(px,py)));
@@ -11806,7 +11820,8 @@ module mkBSV_PMU#(
                             Bit#(FIFO_PAGE_SLOTS) remote_map=shared_remote[0];
                             mapping[shared_alloc_page]=1;remote_map[shared_alloc_page]=1;
                             shared_mapped[0]<=mapping;shared_remote[0]<=remote_map;
-                            ready_pages.enq(shared_alloc_page);
+                            ready_pages_buf[pack(ready_pages_tail)[3:0]] <= shared_alloc_page;
+                            ready_pages_tail <= ready_pages_tail + 1;
                             ready_page_enq.send();
                         end else begin
                             rg_next_free <= tagged Valid vpRefToLoc(space.loc, 0);
