@@ -141,6 +141,9 @@ pub fn internal_pmu_token_channels(
     for &idx in node_ids {
         let Some(b) = nodes[idx].as_any().downcast_ref::<nodes::Bufferize>() else { continue; };
         if b.passthrough {
+            if b.token_outputs.is_empty() && b.token_requests.is_empty() {
+                continue;
+            }
             // Passthrough is a data-only, self-draining FIFO in BSV: it emits
             // neither references nor a reference End. A physical target would
             // eagerly open a hybrid connection that can never close.
@@ -1175,18 +1178,18 @@ pub fn collect_pmu_cfg_for_group(
             m.insert(id, PMUCfg::Shuffle { data_input_idx: input(s.input), index_input_idx: input(s.index), data_output_idx: output(s.output), index_output_idx: output(s.index_output), rank: s.rank as u32, logical_rank: s.logical_rank as u32, num_buckets: s.num_buckets as u32 });
         }
         if let Some(b) = n.as_any().downcast_ref::<nodes::Bufferize>() {
-            let di = in_lane.get(&b.get_inputs()[0]).copied().unwrap_or(reserved_neighbor_port as u32) as i32;
-            let do_ = ch_k.get(&b.get_outputs()[1]).copied().unwrap_or(reserved_neighbor_port as u32) as i32;
+            let di = in_lane.get(&b.data_inputs[0]).copied().unwrap_or(reserved_neighbor_port as u32) as i32;
+            let do_ = ch_k.get(&b.data_outputs[0]).copied().unwrap_or(reserved_neighbor_port as u32) as i32;
 
-            let ti = if internal_tokens.contains(&b.token_requests[0]) {
-                DISABLED_PMU_TOKEN_PORT
-            } else {
-                in_lane.get(&b.token_requests[0]).copied().unwrap_or(reserved_neighbor_port as u32) as i32
+            let ti = match b.token_requests.first() {
+                None => DISABLED_PMU_TOKEN_PORT,
+                Some(ch) if internal_tokens.contains(ch) => DISABLED_PMU_TOKEN_PORT,
+                Some(ch) => in_lane.get(ch).copied().unwrap_or(reserved_neighbor_port as u32) as i32,
             };
-            let to = if internal_tokens.contains(&b.token_outputs[0]) {
-                DISABLED_PMU_TOKEN_PORT
-            } else {
-                ch_k.get(&b.token_outputs[0]).copied().unwrap_or(reserved_neighbor_port as u32) as i32
+            let to = match b.token_outputs.first() {
+                None => DISABLED_PMU_TOKEN_PORT,
+                Some(ch) if internal_tokens.contains(ch) => DISABLED_PMU_TOKEN_PORT,
+                Some(ch) => ch_k.get(ch).copied().unwrap_or(reserved_neighbor_port as u32) as i32,
             };
             let rk = b.rank as u32;
             let ep = b.evict_priority.unwrap_or(b.rank as u8);
@@ -1234,6 +1237,7 @@ pub fn collect_pmu_cfg_for_group(
             // to spill instead of ever backpressuring its producer.
             if b.passthrough {
                 let explicit_fifo_limit = b.storage_limit.filter(|limit| limit & 0x8000_0000 != 0);
+                let explicit_prefetch_slot = b.storage_limit == Some(0);
                 if let Some(encoded) = explicit_fifo_limit {
                     assert!((1..=crate::compiler::elasticy::params::MAX_ENTRIES as u32).contains(&(encoded & 0x7fff_ffff)), "bounded passthrough tile limit exceeds physical PMU capacity");
                     storage_limit = encoded;
@@ -1243,12 +1247,20 @@ pub fn collect_pmu_cfg_for_group(
                 // Opt-in bounded cut-through FIFO: retain legacy instructions'
                 // semantics, but limit attention's stored tiles independently
                 // of stream length. The RMU refunds on data drain, not tokens.
-                if let (None, Ok(value)) = (explicit_fifo_limit, std::env::var("HWSIM_PASSTHROUGH_PHASE_TILES")) {
-                    let limits: std::collections::HashMap<usize, u32> = serde_json::from_str(&value)
-                        .expect("HWSIM_PASSTHROUGH_PHASE_TILES must map phase indices to tile limits");
-                    if let Some(limit) = b.meta.context.and_then(|c| limits.get(&c)).copied() {
-                        assert!((1..=crate::compiler::elasticy::params::MAX_ENTRIES as u32).contains(&limit), "bounded passthrough tile limit exceeds physical PMU capacity");
-                        storage_limit = 0x8000_0000 | limit;
+                // Never hijack explicit prefetch-slot reservations
+                // (`b.storage_limit == Some(0)`), whose quotas are governed by
+                // `AddressStreamCfg`.
+                if !explicit_prefetch_slot {
+                    if let (None, Ok(value)) = (explicit_fifo_limit, std::env::var("HWSIM_PASSTHROUGH_PHASE_TILES")) {
+                        let trimmed = value.trim();
+                        if !trimmed.is_empty() {
+                            let limits: std::collections::HashMap<usize, u32> = serde_json::from_str(trimmed)
+                                .expect("HWSIM_PASSTHROUGH_PHASE_TILES must map phase indices to tile limits");
+                            if let Some(limit) = b.meta.context.and_then(|c| limits.get(&c)).copied() {
+                                assert!((1..=crate::compiler::elasticy::params::MAX_ENTRIES as u32).contains(&limit), "bounded passthrough tile limit exceeds physical PMU capacity");
+                                storage_limit = 0x8000_0000 | limit;
+                            }
+                        }
                     }
                 }
             }
@@ -1364,7 +1376,7 @@ pub fn collect_pmu_cfg_for_group(
 
 
             eprintln!("Group {} Bufferize node {}: data_in={:?}->port {}, data_out={:?}->port {}, token_in={:?}->port {}, token_out={:?}->port {}, evict_priority={}, storage_limit={}, accum_rank={:?}, repeat_count={} (token_repeat_static={}), accum_reduces_t_st={}, token_promotes_t_st={}, parallel={:?}",
-                sid, id, b.get_inputs()[0], di, b.get_outputs()[1], do_, b.get_inputs()[1], ti, b.get_outputs()[0], to, ep, storage_limit, accum_rank, repeat_count, token_repeat, b.accum_reduces_t_st_level, b.token_promotes_t_st_level, parallel);
+                sid, id, b.data_inputs.first(), di, b.data_outputs.first(), do_, b.token_requests.first(), ti, b.token_outputs.first(), to, ep, storage_limit, accum_rank, repeat_count, token_repeat, b.accum_reduces_t_st_level, b.token_promotes_t_st_level, parallel);
 
             m.insert(id, PMUCfg::Bufferize{
                 data_input_idx: di,

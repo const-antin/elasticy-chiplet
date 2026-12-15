@@ -137,6 +137,36 @@ def topology(design, node=None, chiplet=None):
                 io.append((3*((u.local_x-1)//2)+2, height-1))
             else:
                 raise DesignError('chiplet IO PMUs require perimeter IO placement')
+    elif design.mode == 'non-chiplet':
+        # Attach IO_3META_PMU units to unoccupied holes in their own node's
+        # neighbor-grid slice so IO-hosted PMUs (e.g. Tag_Shuffle) can spill
+        # into adjacent PMUs. Keep per-node placement identical between
+        # topology(design, node=n) and topology(design): each node binds
+        # io_units[0..min(len(n_ios), len(holes))-1] in sorted (abs_y, abs_x)
+        # order to its own slice's holes; any excess IO on a tight corner slice
+        # (e.g. 3x2 grid_n=1 node (0,0) with 2 IOs and 1 hole) stays unattached
+        # (flags=0 in ModernHeteroSystem.bsv) rather than dropping all IOs on
+        # the node or stealing another node's hole / scrambling IO order.
+        occ = set(standalone) | set(embedded)
+        for n in nodes:
+            n_pmus = sorted(n.units('PMU'), key=lambda u: (u.abs_y, u.abs_x))
+            if not n_pmus:
+                continue
+            n_coords = [design.pmu_grid_coord(u.abs_x, u.abs_y) for u in n_pmus]
+            nx0, ny0 = min(x for x, y in n_coords), min(y for x, y in n_coords)
+            nw = 3 * (max(x for x, y in n_coords) - nx0 + 1)
+            nh = max(y for x, y in n_coords) - ny0 + 1
+            ox, oy = 3 * (nx0 - x0), ny0 - y0
+            holes = [
+                (ox + lx, oy + ly)
+                for ly in range(nh)
+                for lx in range(nw)
+                if (ox + lx, oy + ly) not in occ
+            ]
+            n_ios = sorted(n.units('IO'), key=lambda u: (u.abs_y, u.abs_x))
+            for u, h in zip(n_ios, holes):
+                io.append(h)
+                occ.add(h)
     endpoints = standalone+tuple(embedded)+tuple(io)
     if len(set(endpoints)) != len(endpoints):
         raise DesignError(f'{design.name}: duplicate neighbor endpoint coordinates')
@@ -190,12 +220,22 @@ def cross_flags(design, node):
     if not design.uses_external_offchip_pool(node):
         return (0,)*len(grid.endpoints)
     votes = {}
+    io_start = len(grid.standalone) + len(grid.embedded)
+    pmu_pts = grid.standalone + grid.embedded
+    base_w = max((x for x, _ in pmu_pts), default=0) + 1 if pmu_pts else grid.width
+    base_h = max((y for _, y in pmu_pts), default=0) + 1 if pmu_pts else grid.height
     for other in design.node_classes()[node.class_key()]:
-        chip = set(topology(design, chiplet=design.chiplet_of(other)).endpoints)
+        chip_topo = topology(design, chiplet=design.chiplet_of(other))
+        # IO PMU endpoints attach as intra-node leaves to their local neighbor PMUs
+        # (matching PMUTypes.bsv routingDirection); they do not cross node seams so
+        # interior node classes remain position-independent.
+        chip = set(chip_topo.standalone) | set(chip_topo.embedded)
         ox, oy = origin(design, other)
         for e, (x,y) in enumerate(grid.endpoints):
+            if e >= io_start:
+                continue
             for bit, (dx,dy) in enumerate(DIRECTIONS):
-                if 0 <= x+dx < grid.width and 0 <= y+dy < grid.height:
+                if 0 <= x+dx < base_w and 0 <= y+dy < base_h:
                     continue
                 adj = adjacent(design, other, bit)
                 if adj is not None and design.same_chiplet(other, adj):

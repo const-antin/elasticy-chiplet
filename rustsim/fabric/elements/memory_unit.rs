@@ -157,15 +157,23 @@ impl Module for MemoryUnit {
             }
         };
 
-        // Passthrough bufferize (credit-less cross-chip ingress): absorb the
-        // incoming stream from `data_input_idx` into an unbounded spill buffer
-        // *unconditionally* (never backpressuring the mesh — see
-        // `passthrough_buf` doc), then drain it to `data_output_idx` as fast as
-        // that port accepts. Ready immediately; tears down once the stream's
-        // end token has been *emitted* downstream. The PMU store is bypassed.
+        // Passthrough bufferize (credit-less cut-through FIFO): absorb the
+        // incoming stream from `data_input_idx` into `passthrough_buf` (bounded
+        // to `storage_limit & 0x7fff_ffff` tiles when bit 31 is set, otherwise
+        // unbounded), then drain it to `data_output_idx` as fast as that port
+        // accepts. Ready immediately; tears down once the stream's end token
+        // has been *emitted* downstream. The PMU store is bypassed.
         if cfg.passthrough {
+            let bounded_limit = if cfg.storage_limit & 0x8000_0000 != 0 {
+                let limit = (cfg.storage_limit & 0x7fff_ffff) as usize;
+                (limit > 0).then_some(limit)
+            } else {
+                None
+            };
             if let Some(src) = self.port(&self.inputs, cfg.data_input_idx) {
-                if src.not_empty() {
+                let can_accept = bounded_limit
+                    .is_none_or(|limit| self.passthrough_buf.borrow().len() < limit);
+                if src.not_empty() && can_accept {
                     self.passthrough_buf.borrow_mut().push_back(src.first());
                     src.deq();
                     *self.started.borrow_mut() = true;
@@ -183,6 +191,24 @@ impl Module for MemoryUnit {
                         }
                     }
                 }
+            }
+            // Forward unclaimed physical ports unchanged so downstream stages
+            // (e.g. Meta1..Meta3 after PMU in IO_3META_PMU) receive their
+            // streams on other lanes.
+            for i in 0..NUM_PORTS {
+                if i == cfg.data_input_idx || i == cfg.data_output_idx {
+                    continue;
+                }
+                if i >= self.inputs.len() || i >= self.outputs.len() {
+                    continue;
+                }
+                let src = &self.inputs[i];
+                let dst = &self.outputs[i];
+                if !src.not_empty() || !dst.not_full() {
+                    continue;
+                }
+                dst.enq(src.first());
+                src.deq();
             }
             return;
         }

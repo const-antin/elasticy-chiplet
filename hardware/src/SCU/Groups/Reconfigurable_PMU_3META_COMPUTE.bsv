@@ -130,6 +130,33 @@ function Put#(t) inertPut();
 endfunction
 `endif
 
+// Depth-8 pipelined FIFOF with the exact same (first, notEmpty, deq) < (notFull, enq)
+// schedule as mkPipelineFIFOF, avoiding mkSizedFIFOF's enq/deq scheduling conflict.
+module mkDepth8PipelineFIFOF(FIFOF#(t)) provisos (Bits#(t, sz));
+    Vector#(8, Reg#(t)) data <- replicateM(mkRegU);
+    Reg#(UInt#(3)) head[2] <- mkCReg(2, 0);
+    Reg#(UInt#(3)) tail[2] <- mkCReg(2, 0);
+    Reg#(UInt#(4)) count[2] <- mkCReg(2, 0);
+
+    method Bool notEmpty = (count[0] != 0);
+    method t first if (count[0] != 0) = data[head[0]];
+    method Action deq if (count[0] != 0);
+        head[0] <= head[0] + 1;
+        count[0] <= count[0] - 1;
+    endmethod
+    method Bool notFull = (count[1] < 8);
+    method Action enq(t x) if (count[1] < 8);
+        data[tail[1]] <= x;
+        tail[1] <= tail[1] + 1;
+        count[1] <= count[1] + 1;
+    endmethod
+    method Action clear;
+        head[1] <= 0;
+        tail[1] <= 0;
+        count[1] <= 0;
+    endmethod
+endmodule
+
 (* synthesize *)
 module mkReconfigurablePMU_3META_COMPUTE#(
         Location location,
@@ -146,7 +173,16 @@ module mkReconfigurablePMU_3META_COMPUTE#(
     Vector#(NUM_DIRS, Bool) neighbor_flags = unpack(neighbor_flags_bits);
 
     /****** Internal Pipeline ******/
-    Vector#(TAdd#(NUM_STAGES, 1), Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits))) internal_fifos <- replicateM(replicateM(mkPipelineFIFOF));
+    // Depth-8 FIFOs ahead of mu3/mu5/mu6/mu7 allow reconvergent lane-swap patterns
+    // (e.g. RoPE StepParallelize -> Neg -> StepDeparallelize) to buffer a full
+    // half-head chunk without deadlocking on 1-entry pipeline FIFOs.
+    Vector#(TAdd#(NUM_STAGES, 1), Vector#(NUM_PORTS, FIFOF#(ChannelMessageBits))) internal_fifos = newVector;
+    for (Integer s = 0; s < valueOf(TAdd#(NUM_STAGES, 1)); s = s + 1) begin
+        if (s == 4 || s == 8 || s == 10 || s == 13)
+            internal_fifos[s] <- replicateM(mkDepth8PipelineFIFOF);
+        else
+            internal_fifos[s] <- replicateM(mkPipelineFIFOF);
+    end
 
     /****** IO Interfaces ******/
     Vector#(NUM_PORTS, RecvCommitToFIFOF#(ChannelMessageBits)) frominterconnect_fifof <- replicateM(mkFIFOFToRecvCommitChannelMessageBits);

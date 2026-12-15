@@ -151,6 +151,12 @@ function Maybe#(PMUDir) routingDirection(PMUCoord fx, PMUCoord fy,
     function Bool occupied(UInt#(32) x, UInt#(32) y) =
         (y % 2 == 0 && y < rows) || (y % 2 == 1 && x % 3 != 2) || (y == rows && x % 3 == 1);
 `ifdef CHIPLET_IO_PMU
+`define PMU_IO_HOLE_ROUTING
+`endif
+`ifdef NODE_LAYOUT
+`define PMU_IO_HOLE_ROUTING
+`endif
+`ifdef PMU_IO_HOLE_ROUTING
     Bool source_io = !occupied(source_x, source_y);
     Bool target_io = !occupied(target_x, target_y);
     UInt#(32) io_target_x = target_x;
@@ -181,7 +187,7 @@ function Maybe#(PMUDir) routingDirection(PMUCoord fx, PMUCoord fy,
         else if (source_y != target_y && !(column == 1 || (column == 0 && target_y < rows)))
             result = tagged Valid (column == 0 ? DIR_E : DIR_W);
     end
-`ifdef CHIPLET_IO_PMU
+`ifdef PMU_IO_HOLE_ROUTING
         if (target_io && source_x == target_x && source_y == target_y)
             result = tagged Valid (io_target_x > source_x ? DIR_E : DIR_W);
     end

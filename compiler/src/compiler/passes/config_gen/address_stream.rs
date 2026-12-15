@@ -21,6 +21,48 @@ pub struct AddressStream {
     /// Control sources preserve shape-derived stops but carry no tile boundary.
     pub scalar_metadata: bool,
     pub write_advance_rank: Option<usize>,
+    /// In-order prefetch tile quota (`0` = uncapped).
+    pub prefetch_quota: u16,
+    /// Out-of-order prefetch tile quota (`None` = disabled, `Some(0)` =
+    /// inherit / no-offchip-spill policy, `Some(n)` = cap at `n` tiles).
+    pub ooo_prefetch_quota: Option<u16>,
+}
+
+fn env_prefetch_quota() -> u16 {
+    match std::env::var("HWSIM_PREFETCH_QUOTA") {
+        Ok(val) if !val.trim().is_empty() => val
+            .trim()
+            .parse::<u16>()
+            .expect("HWSIM_PREFETCH_QUOTA must be a u16 tile count"),
+        _ => 0,
+    }
+}
+
+/// Parse `HWSIM_OOO_PREFETCH_QUOTA`:
+/// - `"off" | "none" | "disabled"` -> `None` (disables OOO prefetch)
+/// - `"inherit" | "0"` (or unset/empty) -> `Some(0)` (inherit / no-offchip-spill policy)
+/// - `<u16>` (`> 0`) -> `Some(n)` (cap OOO prefetch at `n` tiles)
+fn env_ooo_prefetch_quota() -> Option<u16> {
+    match std::env::var("HWSIM_OOO_PREFETCH_QUOTA") {
+        Ok(val) if !val.trim().is_empty() => {
+            let trimmed = val.trim();
+            if trimmed.eq_ignore_ascii_case("off")
+                || trimmed.eq_ignore_ascii_case("none")
+                || trimmed.eq_ignore_ascii_case("disabled")
+            {
+                None
+            } else if trimmed.eq_ignore_ascii_case("inherit") {
+                Some(0)
+            } else {
+                Some(
+                    trimmed.parse::<u16>().expect(
+                        "HWSIM_OOO_PREFETCH_QUOTA must be \"off\"|\"none\"|\"disabled\" (disable OOO), \"inherit\"|\"0\" (inherit/no-offchip-spill), or a u16 tile count",
+                    ),
+                )
+            }
+        }
+        _ => Some(0),
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -145,6 +187,8 @@ pub fn collect(
             tensor_reader: matches!(kind, IoNode::Linear(_) | IoNode::Dynamic(_) | IoNode::Random(_) | IoNode::IndexedRangeRead(_)),
             scalar_metadata: matches!(kind, IoNode::Select(_)),
             write_advance_rank: None,
+            prefetch_quota: env_prefetch_quota(),
+            ooo_prefetch_quota: env_ooo_prefetch_quota(),
         };
         let read = |p| format!("tagged Read {{output_idx: {p}}}");
         let write = |p| format!("tagged Write {{input_idx: {p}}}");

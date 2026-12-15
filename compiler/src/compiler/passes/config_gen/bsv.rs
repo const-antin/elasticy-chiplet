@@ -347,9 +347,12 @@ pub(crate) fn emit_io_union(c: &super::address_stream::BsvIo) -> (String, bool) 
             };
             let rank = c.write_advance_rank.map(|r| format!("tagged Valid {r}"))
                 .unwrap_or_else(|| "tagged Invalid".into());
-            (format!("tagged Valid (tagged Tag_AddressStream AddressStreamCfg{{ direction: {}, start: {}, shape: {}, stride: {}, base: {}, bits_per_beat: {}, transposed: {}, file_path_id: {}, scalar_metadata: {}, write_advance_rank: {} }})",
+            let ooo_quota = c.ooo_prefetch_quota.map(|q| format!("tagged Valid {q}"))
+                .unwrap_or_else(|| "tagged Invalid".into());
+            (format!("tagged Valid (tagged Tag_AddressStream AddressStreamCfg{{ direction: {}, start: {}, shape: {}, stride: {}, base: {}, bits_per_beat: {}, transposed: {}, file_path_id: {}, scalar_metadata: {}, write_advance_rank: {}, prefetch_quota: {}, ooo_prefetch_quota: {} }})",
                 c.direction, c.start, pad(c.shape.iter().map(|d| d.to_string()).collect(), "0"),
-                pad(c.stride.clone(), "0"), c.base, c.bits, bsv_bool(c.transposed), c.file, bsv_bool(c.scalar_metadata), rank),
+                pad(c.stride.clone(), "0"), c.base, c.bits, bsv_bool(c.transposed), c.file, bsv_bool(c.scalar_metadata), rank,
+                c.prefetch_quota, ooo_quota),
              c.start == "tagged Self" && c.direction.starts_with("tagged Read"))
         }
     }

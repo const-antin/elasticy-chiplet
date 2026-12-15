@@ -417,6 +417,36 @@ impl<'a> Problem<'a> {
                     && !ids.iter().any(|&i| self.ctx.node_types[i] == NodeType::Collective) {
                     continue;
                 }
+                // Reserve the PMU slot of a prefetched IO_3META_PMU group for
+                // io1's own prefetch buffer (or a PMU directly fed by io1):
+                // never pack unrelated network-fed PMUs into it.
+                if tpl.types.contains(&NodeType::IO) && tpl.types.contains(&NodeType::PMU) {
+                    let prefetched_readers: Vec<usize> = ids
+                        .iter()
+                        .copied()
+                        .filter(|&i| {
+                            crate::compiler::passes::rewrites::io_prefetch::is_prefetched_io_reader(
+                                &self.ctx.graph[i],
+                            )
+                        })
+                        .collect();
+                    if !prefetched_readers.is_empty() {
+                        let has_unrelated_pmu = ids.iter().any(|&i| {
+                            self.ctx.node_types[i] == NodeType::PMU
+                                && !prefetched_readers.iter().any(|&r| {
+                                    self.ctx.graph[r].get_outputs().iter().any(|&ch| {
+                                        crate::compiler::passes::rewrites::io_prefetch::pmu_consumes_data_channel(
+                                            &self.ctx.graph[i],
+                                            ch,
+                                        )
+                                    })
+                                })
+                        });
+                        if has_unrelated_pmu {
+                            continue;
+                        }
+                    }
+                }
                 if anchors==1 && tpl.name!="MATMUL_2BUF_1BUF" {continue;}
                 if self
                     .capacity

@@ -205,23 +205,70 @@ fn run_pipeline(
     let phase_contexts: Vec<Vec<usize>> = declared_phases.iter()
         .map(|p| p.group_ids.iter().map(|&c| c as usize).collect()).collect();
     let (mut all_nodes, mut safe_packed) = run_packing_for_phases(graph, &phase_contexts);
+    let mut io_prefetch_report = Vec::new();
+    if let Ok(req_path) = std::env::var("HWSIM_IO_PREFETCH_REQUIRED_READERS") {
+        let req_path = req_path.trim();
+        if !req_path.is_empty() {
+            let required: std::collections::HashSet<usize> = serde_json::from_str(
+                &std::fs::read_to_string(req_path).expect("required reader manifest"),
+            )
+            .expect("required readers must be an array of file IDs");
+            let required_budget = std::env::var("HWSIM_IO_PREFETCH_REQUIRED_TILES")
+                .ok()
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.parse().expect("required FIFO capacity must be an integer"))
+                .unwrap_or(512);
+            io_prefetch_report.extend(
+                compiler::compiler::passes::rewrites::io_prefetch::insert_required_fifos(
+                    &mut all_nodes,
+                    &mut safe_packed,
+                    &required,
+                    required_budget,
+                ),
+            );
+        }
+    }
     if let Ok(value) = std::env::var("HWSIM_IO_PREFETCH_TILES") {
-        let budget = value.parse().expect("HWSIM_IO_PREFETCH_TILES must be a positive physical tile count");
-        let context_budgets = std::collections::HashMap::new();
-        let fifo_contexts = std::collections::HashSet::new();
-        let all_fifo_contexts = std::collections::HashSet::new();
-        let required: std::collections::HashSet<usize> = std::env::var("HWSIM_IO_PREFETCH_REQUIRED_READERS")
-            .ok().map(|p| serde_json::from_str(&std::fs::read_to_string(p).expect("required reader manifest"))
-                .expect("required readers must be an array of file IDs")).unwrap_or_default();
-        let required_budget = std::env::var("HWSIM_IO_PREFETCH_REQUIRED_TILES").ok()
-            .map(|s| s.parse().expect("required FIFO capacity must be an integer"))
-            .unwrap_or(512);
-        let mut report = compiler::compiler::passes::rewrites::io_prefetch::insert_required_fifos(
-            &mut all_nodes, &mut safe_packed, &required, required_budget);
-        report.extend(compiler::compiler::passes::rewrites::io_prefetch::insert_with_fifo_modes(
-            &mut all_nodes, &mut safe_packed, budget, &context_budgets, &fifo_contexts, &all_fifo_contexts));
-        println!("[io-prefetch] enabled bounded IO PMUs in {} reader groups", report.len());
-        std::fs::write(format!("{out_dir}/io-prefetch.json"), serde_json::to_string_pretty(&report).unwrap()).unwrap();
+        let trimmed = value.trim();
+        if !trimmed.is_empty() {
+            let budget: usize = trimmed
+                .parse()
+                .expect("HWSIM_IO_PREFETCH_TILES must be a positive physical tile count");
+            io_prefetch_report.extend(
+                compiler::compiler::passes::rewrites::io_prefetch::insert_bounded_fifos(
+                    &mut all_nodes,
+                    &mut safe_packed,
+                    budget,
+                ),
+            );
+        }
+    }
+    if !io_prefetch_report.is_empty() {
+        let prefetch_quota: u16 = std::env::var("HWSIM_PREFETCH_QUOTA")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .and_then(|s| s.parse::<u16>().ok())
+            .unwrap_or(0);
+        if prefetch_quota > 0 {
+            eprintln!(
+                "[io-prefetch] WARNING: HWSIM_PREFETCH_QUOTA={prefetch_quota} overrides HWSIM_IO_PREFETCH_TILES / HWSIM_IO_PREFETCH_REQUIRED_TILES in hardware (AddressStreamCfg.prefetch_quota takes precedence over legacy 0x8000_NNNN storage_limit)."
+            );
+        }
+        println!(
+            "[io-prefetch] enabled bounded IO PMUs in {} reader groups",
+            io_prefetch_report.len()
+        );
+        std::fs::write(
+            format!("{out_dir}/io-prefetch.json"),
+            serde_json::to_string_pretty(&io_prefetch_report).unwrap(),
+        )
+        .unwrap();
+    }
+    let reserved = compiler::compiler::passes::rewrites::io_prefetch::reserve_prefetch_pmu_slots(&mut all_nodes, &mut safe_packed);
+    if !reserved.is_empty() {
+        println!("[io-prefetch] explicitly reserved passthrough pmu1 slot in {} prefetched IO reader group(s)", reserved.len());
     }
     let group_ctxs = compute_group_ctxs(&all_nodes, &safe_packed);
     let output_name = format!("{out_dir}/graph");

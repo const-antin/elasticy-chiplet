@@ -13,9 +13,10 @@ class NeighborTopologyTests(unittest.TestCase):
         grid = topology(design)
         self.assertEqual((grid.width, grid.height), (12,9))
         self.assertEqual((len(grid.standalone),len(grid.embedded)), (36,48))
-        self.assertEqual(len(set(grid.endpoints)),84)
-        self.assertEqual(sum(i >= 0 for i in grid.slots),84)
-        self.assertEqual(sum(i < 0 for i in grid.slots),24)
+        self.assertEqual(len(grid.io), 11)
+        self.assertEqual(len(set(grid.endpoints)), 84 + len(grid.io))
+        self.assertEqual(sum(i >= 0 for i in grid.slots), 84 + len(grid.io))
+        self.assertEqual(sum(i < 0 for i in grid.slots), grid.width * grid.height - len(grid.endpoints))
         self.assertEqual(design.counts()['PMU'],36)
         # Occupied endpoints alone connect through the standalone backbones.
         occupied = set(grid.endpoints)
@@ -30,10 +31,14 @@ class NeighborTopologyTests(unittest.TestCase):
         self.assertEqual(seen,occupied)
 
     def test_local_tables_and_distance(self):
-        for design in (build('non-chiplet',1,4,4),build('chiplet',2,2,2)):
+        for design in (build('non-chiplet',1,4,4),build('non-chiplet',2,2,2),build('chiplet',2,2,2)):
             for node in design.nodes():
                 grid=topology(design,node)
-                self.assertEqual(len(grid.endpoints),len(node.units('PMU'))+3*len(node.units('MMU'))+(len(node.units('IO')) if design.mode == 'chiplet' else 0))
+                self.assertEqual(len(grid.endpoints),len(node.units('PMU'))+3*len(node.units('MMU'))+len(grid.io))
+                holes = grid.width * grid.height - len(grid.standalone) - len(grid.embedded)
+                self.assertEqual(len(grid.io), min(len(node.units('IO')), holes))
+                if design.mode == 'chiplet' or design.grid_x < 4:
+                    self.assertEqual(len(grid.io), len(node.units('IO')))
                 occupied=set(grid.endpoints)
                 for i,(x,y) in enumerate(grid.endpoints):
                     self.assertEqual(grid.slots[y*grid.width+x],i)
@@ -213,7 +218,7 @@ class NeighborTopologyTests(unittest.TestCase):
             # P0 meets the east node's A; C and P1 meet A and B below.
             self.assertEqual(flags[(2,0)] & E, E if right else 0)
             self.assertEqual(flags[(0,0)] & W, W if left else 0)
-            if grid.height == 2:
+            if (1,2) not in grid.standalone:
                 self.assertEqual(flags[(0,1)], N if bottom else 0)
                 self.assertEqual(flags[(1,1)], N if bottom else 0)
             else:
@@ -279,6 +284,30 @@ class NeighborTopologyTests(unittest.TestCase):
         grid=topology(design,design.nodes()[0])
         self.assertEqual(grid.slots,(-1,))
         self.assertEqual(grid.endpoints,())
+
+    def test_non_chiplet_io_hole_overflow_consistent_between_local_and_chip(self):
+        from neighbor_topology import origin
+        for args, expected_ios in (
+            (('non-chiplet', 1, 4, 4), 11),
+            (('non-chiplet', 1, 2, 2), 5),
+            (('non-chiplet', 2, 2, 2), 12),
+        ):
+            design = build(*args)
+            grid = topology(design)
+            self.assertEqual(len(grid.io), expected_ios)
+            # Seam links remain valid across all nodes (no grid-edge mismatch).
+            self.assertGreater(len(design.links()), 0)
+            shifted_local_io = []
+            for node in design.nodes():
+                local = topology(design, node)
+                holes = local.width * local.height - len(local.standalone) - len(local.embedded)
+                self.assertEqual(len(local.io), min(len(node.units('IO')), holes))
+                self.assertEqual(len(set(local.endpoints)), len(local.endpoints))
+                ox, oy = origin(design, node)
+                shifted_local_io.extend((ox + x, oy + y) for x, y in local.io)
+            # Per-node and full-chip IO placements match in coordinates and order
+            # (never drop all IOs on a tight corner node or steal another node's hole).
+            self.assertEqual(tuple(shifted_local_io), grid.io)
 
 
 if __name__ == '__main__':

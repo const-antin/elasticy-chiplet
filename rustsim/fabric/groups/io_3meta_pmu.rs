@@ -1,6 +1,6 @@
 //! `Reconfigurable_IO_3META_PMU` (`src/SCU/Groups/Reconfigurable_IO_3META_PMU.bsv`).
 //!
-//! 5-stage tile: IOUnit -> Meta -> Meta -> Meta -> PMU. Off-chip DMA reads/writes
+//! 5-stage tile: IOUnit -> PMU -> Meta -> Meta -> Meta. Off-chip DMA reads/writes
 //! ([`IoUnit`], all 7 BSV sub-units) feeding three [`MetaUnit`]s, over the
 //! same `Ingress`/`Egress` pattern as the other groups. Off-chip bandwidth
 //! gating is wired in via the optional [`super::super::elements::OffchipCredit`].
@@ -122,6 +122,10 @@ impl Io3MetaPmu {
             layers[0].clone(),
             layers[1].clone(),
         ));
+        let pmu1 = Rc::new(MemoryUnit::new(
+            dummy_id, sim.fifo(), sim.fifo(), sim.fifo(), sim.fifo(),
+            sim.reg(true), layers[1].clone(), layers[2].clone(),
+        ));
         let mut mk_meta = |inp: Layer, out: Layer| {
             let extra = MetaUnitExtra::new(sim);
             Rc::new(MetaUnit::new(
@@ -136,14 +140,9 @@ impl Io3MetaPmu {
                 dummy_id,
             ))
         };
-        let mu1 = mk_meta(layers[1].clone(), layers[2].clone());
-        let mu2 = mk_meta(layers[2].clone(), layers[3].clone());
-        let mu3 = mk_meta(layers[3].clone(), layers[4].clone());
-
-        let pmu1 = Rc::new(MemoryUnit::new(
-            dummy_id, sim.fifo(), sim.fifo(), sim.fifo(), sim.fifo(),
-            sim.reg(true), layers[4].clone(), layers[5].clone(),
-        ));
+        let mu1 = mk_meta(layers[2].clone(), layers[3].clone());
+        let mu2 = mk_meta(layers[3].clone(), layers[4].clone());
+        let mu3 = mk_meta(layers[4].clone(), layers[5].clone());
 
         Rc::new_cyclic(|weak: &Weak<Io3MetaPmu>| {
             let weak = weak.clone();
@@ -169,10 +168,10 @@ impl Io3MetaPmu {
 
             sim.add_module(ingress);
             sim.add_module(io1.clone());
+            sim.add_module(pmu1.clone());
             sim.add_module(mu1.clone());
             sim.add_module(mu2.clone());
             sim.add_module(mu3.clone());
-            sim.add_module(pmu1.clone());
             sim.add_module(egress);
 
             Io3MetaPmu {

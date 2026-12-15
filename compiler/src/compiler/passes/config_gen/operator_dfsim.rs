@@ -51,21 +51,26 @@ pub fn export(
         let (kind, ty, expression) = if let Some(b) =
             node.as_any().downcast_ref::<nodes::Bufferize>()
         {
-            if b.token_requests.len() != 1
-                || b.token_outputs.len() != 1
-                || ins.len() != 2
-                || outs.len() != 2
-            {
+            let tokenless_passthrough = b.passthrough
+                && b.token_requests.is_empty()
+                && b.token_outputs.is_empty()
+                && b.data_inputs.len() == 1
+                && b.data_outputs.len() == 1;
+            let standard_bufferize = b.token_requests.len() == 1
+                && b.token_outputs.len() == 1
+                && ins.len() == 2
+                && outs.len() == 2;
+            if !tokenless_passthrough && !standard_bufferize {
                 return Err(format!(
-                    "Bufferize node {id} requires one data and one token port in each direction"
+                    "Bufferize node {id} requires one data and one token port in each direction (or tokenless passthrough with one data port in each direction)"
                 ));
             }
             let configs = collect_pmu_cfg_for_group(&nodes, &ids, &output_map, &input_map, 0);
             let cfg = configs
                 .get(&id)
                 .ok_or_else(|| format!("No PMU config for node {id}"))?;
-            if let PMUCfg::Bufferize { repeat_count, .. } = cfg {
-                if *repeat_count > 0 {
+            if let PMUCfg::Bufferize { repeat_count, passthrough, .. } = cfg {
+                if !tokenless_passthrough && (*repeat_count > 0 || *passthrough) {
                     input_ports[1] = None;
                     output_ports[0] = None;
                     ins.retain(|c| *c != b.token_requests[0]);

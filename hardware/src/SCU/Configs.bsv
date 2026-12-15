@@ -866,6 +866,10 @@ typedef struct {
     Bool transposed;
     Int#(32) file_path_id;
     Maybe#(StopToken) write_advance_rank;
+    // 0 = no explicit quota (only avoid off-chip spill; neighbor spill ok); >0 = exact N tiles.
+    UInt#(16) prefetch_quota;
+    // Invalid = OOO prefetch off; Valid 0 = inherit prefetch_quota policy (uncapped if prefetch_quota == 0); Valid N (N > 0) = exact N-tile OOO cap.
+    Maybe#(UInt#(16)) ooo_prefetch_quota;
 } AddressStreamCfg deriving (Bits, FShow, Eq);
 
 function AddressStreamCfg defaultAddressStreamCfg();
@@ -873,7 +877,8 @@ function AddressStreamCfg defaultAddressStreamCfg();
         start: tagged Self, shape: replicate(0), stride: replicate(0),
         base: 0, bits_per_beat: fromInteger(valueOf(SizeOf#(Tile))),
         scalar_metadata: False, transposed: False, file_path_id: 0,
-        write_advance_rank: tagged Invalid};
+        write_advance_rank: tagged Invalid,
+        prefetch_quota: 0, ooo_prefetch_quota: tagged Valid 0};
 endfunction
 
 function Bool addressStreamReads(AddressStreamCfg cfg);
@@ -1095,7 +1100,7 @@ typedef struct {
     // target as fast as the output accepts, using the unbounded spill hierarchy only
     // as overflow so it never backpressures its producer (credit-less cross-chip use).
     // storage_limit is ignored except the opt-in encoding 0x8000_NNNN:
-    // NNNN (1..512) caps stored tiles, refunding on data drain. This bounded
+    // NNNN (1..FIFO_MAX_ENTRIES, i.e. 1..8192) caps stored tiles, refunding on data drain. This bounded
     // mode backpressures instead of overflowing into the spill hierarchy.
     // Original stop levels are preserved;
     // repeat/parallel/accum transforms are disabled in this mode.
