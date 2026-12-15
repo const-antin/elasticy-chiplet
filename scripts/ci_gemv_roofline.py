@@ -24,6 +24,7 @@ import html
 import json
 import os
 import re
+import select
 import shutil
 import subprocess
 import sys
@@ -111,20 +112,49 @@ def run_cmd(cmd: list[str], *, env: dict[str, str], timeout: int, cwd: Path = RE
     proc = subprocess.Popen(
         cmd, cwd=cwd, env=env,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-        text=True, bufsize=1,
     )
     lines: deque[str] = deque(maxlen=4000)
     assert proc.stdout is not None
+    fd = proc.stdout.fileno()
+    buf = ""
     start = time.monotonic()
     try:
-        for line in proc.stdout:
-            sys.stdout.write(line)
-            sys.stdout.flush()
-            lines.append(line)
-            if time.monotonic() - start > timeout:
+        while True:
+            remaining = timeout - (time.monotonic() - start)
+            if remaining <= 0:
                 proc.kill()
+                proc.wait()
                 raise subprocess.TimeoutExpired(cmd, timeout)
-        rc = proc.wait(timeout=max(1, int(timeout - (time.monotonic() - start))))
+            ready, _, _ = select.select([fd], [], [], min(1.0, remaining))
+            if ready:
+                chunk = os.read(fd, 4096)
+                if not chunk:
+                    break
+                text = chunk.decode("utf-8", errors="replace")
+                sys.stdout.write(text)
+                sys.stdout.flush()
+                buf += text
+                while "\n" in buf:
+                    line, buf = buf.split("\n", 1)
+                    lines.append(line + "\n")
+            elif proc.poll() is not None:
+                # Drain any remaining bytes after process exit
+                while True:
+                    ready_drain, _, _ = select.select([fd], [], [], 0.0)
+                    if not ready_drain:
+                        break
+                    chunk = os.read(fd, 4096)
+                    if not chunk:
+                        break
+                    text = chunk.decode("utf-8", errors="replace")
+                    sys.stdout.write(text)
+                    sys.stdout.flush()
+                    buf += text
+                break
+        if buf:
+            lines.append(buf)
+        remaining = max(1.0, timeout - (time.monotonic() - start))
+        rc = proc.wait(timeout=remaining)
     except subprocess.TimeoutExpired:
         proc.kill()
         proc.wait()
@@ -190,9 +220,12 @@ def run_pnr_stage(pb_path: Path, pnr_out: Path, design_path: Path, env: dict[str
     run_env["HWSIM_FABRIC"] = str(design_path)
     cmd = [str(pnr_bin), "--pb", str(pb_path), "--out-dir", str(pnr_out)]
     if export_ooc:
-        # Export operator-dfsim/graph.json without running software dfsim
+        # Export operator-dfsim/graph.json without running software dfsim or operator runtime
+        ooc_dir = pnr_out.parent / "operator-dfsim"
+        ooc_dir.mkdir(parents=True, exist_ok=True)
         run_env["HWSIM_DFSIM_BACKEND"] = "bluesim"
-        run_env["HWSIM_OPERATOR_DFSIM_EXPORT_ONLY"] = "1"
+        run_env["HWSIM_OPERATOR_DIR"] = str(ooc_dir)
+        run_env["HWSIM_OPERATOR_EXPORT_ONLY"] = "1"
         cmd.append("--dfsim-only")
     with symbolica_lock():
         rc, _ = run_cmd(cmd, env=run_env, timeout=600)
@@ -206,27 +239,22 @@ def export_ooc_graph(pb_path: Path, out_dir: Path, design_path: Path, env: dict[
     pnr_bin = ensure_pnr_binary(env)
     pnr_out = out_dir / "pnr_out"
     pnr_out.mkdir(parents=True, exist_ok=True)
+    ooc_dir = out_dir / "operator-dfsim"
+    ooc_dir.mkdir(parents=True, exist_ok=True)
     run_env = dict(env)
     run_env["HWSIM_FABRIC"] = str(design_path)
     run_env["HWSIM_DFSIM_BACKEND"] = "bluesim"
-    # Use a dummy python wrapper or let pnr export graph.json then invoke run.py directly.
-    # Actually pnr exports operator-dfsim/graph.json BEFORE invoking run.py; if we pass --dfsim-only
-    # with HWSIM_DFSIM_BACKEND=software and HWSIM_DF_SIM_TIMEOUT_SECS=1, wait: software doesn't export graph.json.
-    # Instead, we simply run pnr --dfsim-only with HWSIM_DFSIM_BACKEND=bluesim? No, that runs --scalar-bits 4!
-    # Check if operator_dfsim/graph.json already exists or invoke pnr with HWSIM_OPERATOR_DFSIM_EXPORT_ONLY.
-    # Even simpler: invoke run.py directly after pnr exports graph.json, using a fast 1s timeout if needed.
-    graph_json = out_dir / "operator-dfsim" / "graph.json"
+    run_env["HWSIM_OPERATOR_DIR"] = str(ooc_dir)
+    run_env["HWSIM_OPERATOR_EXPORT_ONLY"] = "1"
+    graph_json = ooc_dir / "graph.json"
     if not graph_json.is_file():
-        # Run pnr with HWSIM_DFSIM_BACKEND=bluesim and a tiny max-cycles env? pnr invokes run.py directly.
-        # Pass HWSIM_OPERATOR_DFSIM_SKIP_RUN=1? Let's check if pnr exports graph.json before run.py.
-        # We can safely pass --dfsim-only with a stubbed PATH? Better: call pnr without --dfsim and
-        # let pnr produce graph.json only if needed, OR pass --scalar-bits 1 via env if supported.
-        # Actually, let's check if HWSIM_DFSIM_SCALAR_BITS=1 is supported, otherwise run pnr with
-        # HWSIM_DFSIM_BACKEND=bluesim and HWSIM_DF_SIM_TIMEOUT_SECS=1 to export graph.json cleanly.
-        run_env["HWSIM_DF_SIM_TIMEOUT_SECS"] = "1"
         with symbolica_lock():
-            run_cmd([str(pnr_bin), "--pb", str(pb_path), "--out-dir", str(pnr_out), "--dfsim-only"],
-                    env=run_env, timeout=180)
+            rc, _ = run_cmd(
+                [str(pnr_bin), "--pb", str(pb_path), "--out-dir", str(pnr_out), "--dfsim-only"],
+                env=run_env, timeout=180,
+            )
+        if rc != 0:
+            raise RuntimeError(f"pnr operator export failed with exit code {rc}")
     if not graph_json.is_file():
         raise RuntimeError(f"Expected {graph_json} to be exported by pnr")
     return graph_json
@@ -700,15 +728,22 @@ def run_summarize(results_dir: Path, out_html: Path) -> int:
         with open(summary, "a", encoding="utf-8") as fh:
             fh.write(text)
 
-    table_rows = "".join(
-        f"<tr><td>{html.escape(MODE_DISPLAY.get(d['mode'], d['mode']))}</td>"
-        f"<td>{'PASS' if d.get('status')=='pass' else 'FAIL'}</td>"
-        f"<td>{d.get('cycles', 0):,}</td>"
-        f"<td>{d.get('ideal_roofline_cycles', 0):,.0f}</td>"
-        f"<td><strong>{d.get('roofline_utilization_pct', 0.0):.2f}%</strong></td>"
-        f"<td>&ge; {d.get('min_roofline_pct', 90.0):.0f}%</td></tr>"
-        for d in rows
-    )
+    table_row_parts = []
+    for d in rows:
+        cyc_str = f"{d['cycles']:,}" if d.get("cycles") is not None else "n/a"
+        ideal_str = f"{d['ideal_roofline_cycles']:,.0f}" if d.get("ideal_roofline_cycles") is not None else "n/a"
+        pct_str = f"{d['roofline_utilization_pct']:.2f}%" if d.get("roofline_utilization_pct") is not None else "n/a"
+        req_val = d.get("min_roofline_pct")
+        req_str = f"{req_val:.0f}%" if req_val is not None else "90%"
+        table_row_parts.append(
+            f"<tr><td>{html.escape(MODE_DISPLAY.get(d['mode'], d['mode']))}</td>"
+            f"<td>{'PASS' if d.get('status') == 'pass' else 'FAIL'}</td>"
+            f"<td>{cyc_str}</td>"
+            f"<td>{ideal_str}</td>"
+            f"<td><strong>{pct_str}</strong></td>"
+            f"<td>&ge; {req_str}</td></tr>"
+        )
+    table_rows = "".join(table_row_parts)
     out_html.parent.mkdir(parents=True, exist_ok=True)
     out_html.write_text(
         f"""<!doctype html><html lang="en"><head><meta charset="utf-8"/>

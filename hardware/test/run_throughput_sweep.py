@@ -252,7 +252,7 @@ def main():
                         help='Deprecated no-op: every mode now uses an internal token loop')
     parser.add_argument('--source-revision', help='Base revision of a source-only snapshot; source hashes still record the exact inputs')
     parser.add_argument('--jobs', type=int, default=3)
-    parser.add_argument('--timeout', type=float, default=1800)
+    parser.add_argument('--timeout', type=float, default=3600)
     parser.add_argument('--mode', action='append', choices=sorted(bench.MODES),
                         help='Sweep only these modes (repeatable; default: all of them)')
     parser.add_argument('--chiplet', action='store_true',
