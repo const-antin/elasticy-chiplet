@@ -247,10 +247,11 @@ fn run_pipeline(
         let (bundles, packed) = derive_phases_from_color_dag(packed);
         (packed, bundles)
     } else { (packed, declared_phases) };
-    let (merged_phases, reservations) = if phase_contexts.is_empty() {
-        phase_concat(&mut packed, &bundles, &fabric_capacity)
-    } else {
+    let exact_phases = std::env::var("HWSIM_EXACT_PHASES").as_deref() == Ok("1");
+    let (merged_phases, reservations) = if exact_phases && !phase_contexts.is_empty() {
         phase_declared(&mut packed, &bundles, &fabric_capacity)
+    } else {
+        phase_concat(&mut packed, &bundles, &fabric_capacity)
     };
     println!("[pnr] {} execution phase(s)", merged_phases.len());
     // Include synthesized buffers and their actual shared hosts in artifacts.

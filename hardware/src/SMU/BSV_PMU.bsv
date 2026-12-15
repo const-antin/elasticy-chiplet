@@ -22,6 +22,11 @@ import PMUFreeList::*;
 import VPFreeList::*;
 import Configs::*;
 
+typedef struct {
+    TokenOut             tok;
+    Maybe#(VPStorageLoc) et_last_loc;
+} BoundarySlotEntry deriving (Bits, Eq, FShow);
+
 `include "DebugFlags.bsv"
 
 `define PMU_L1(args) if (`DEBUG_PMU_L1 != 0) $display args
@@ -57,6 +62,7 @@ interface BSV_PMU_IFC;
 
     method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(16) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in);
     method Action configure_small_chunk(Bool enabled, UInt#(32) slots, UInt#(16) repeats, UInt#(16) length);
+    method Action configure_boundary(BoundaryMode mode);
     method Action set_default();
     // Select shuffle after ordinary reconfigure has installed the physical rank.
     // token_in carries global multihot masks; token_out emits local one-hot
@@ -394,6 +400,10 @@ module mkBSV_PMU#(
     // Tiles keep their natural stop levels through the buffer; the rank plays
     // no role in chunking or terminator reconstruction.
     Reg#(Bool) rg_release_on_et <- mkConfigReg(False);
+    // Persistent tagged boundary buffer table (preserved across reconfigurations).
+    Vector#(NUM_BOUNDARY_BUFS, Reg#(Maybe#(BoundarySlotEntry))) rg_boundary_slots <- replicateM(mkReg(tagged Invalid));
+    Reg#(BoundaryMode) rg_boundary_mode <- mkConfigReg(tagged Boundary_None);
+    Reg#(Bool) rg_boundary_read_pending <- mkConfigReg(False);
 
     // ================================================================
     // End-token transport (new ChannelMessageBody)
@@ -1796,10 +1806,14 @@ module mkBSV_PMU#(
         StopEval se = processStopToken(store_st, eff_rank);
         if (rg_release_on_et)
             se = StopEval { new_st: store_st, emit: se.emit && !rg_release_closed };
+        Bool is_boundary_write = case (rg_boundary_mode) matches
+            tagged Boundary_TaggedWrite .*: True;
+            default: False;
+        endcase;
         return PMUStoreControl {
             is_accum_fill: fill, singleton_accum_term: singleton,
             store_st: store_st, stop: se,
-            emit_now: se.emit && !rg_passthrough && !rg_shuffle
+            emit_now: se.emit && !rg_passthrough && !rg_shuffle && !is_boundary_write
         };
     endfunction
 
@@ -3842,6 +3856,38 @@ module mkBSV_PMU#(
         cnt_tokens_in <= cnt_tokens_in + 1;
     endrule
 
+    // Tagged boundary read: once configured for Boundary_TaggedRead(bidx) and
+    // slot `bidx` is ready (Valid), start reading the stored boundary stream
+    // directly from its saved VP head and release the slot.
+    rule phase8_boundary_tagged_read (
+            configured == CONFIGURED
+            && !w_reconfiguring && !w_restoring
+            && rg_boundary_read_pending
+            && !isValid(rg_next_pending_load)
+            && !isValid(rg_next_to_dequeue)
+            &&& rg_boundary_mode matches tagged Boundary_TaggedRead .bidx
+            &&& rg_boundary_slots[bidx] matches tagged Valid .entry);
+        rg_boundary_read_pending <= False;
+        rg_boundary_slots[bidx] <= tagged Invalid;
+        rg_data_stream_closed <= True;
+        rg_token_stream_closed <= True;
+        rg_et_last_loc <= entry.et_last_loc;
+        if (isValid(entry.et_last_loc)) begin
+            VPReference head_ref = entry.tok.head;
+            VPStorageLoc head_loc = vpRefToLoc(head_ref, 0);
+            rg_next_pending_load <= tagged Valid head_loc;
+            rg_next_to_dequeue <= tagged Valid PMUReadReq {
+                x: head_ref.x, y: head_ref.y, vp: head_ref.vp, idx: 0,
+                dealloc: True, st: entry.tok.st
+            };
+            cnt_tokens_in <= cnt_tokens_in + 1;
+        end else begin
+            rg_data_et_pending[0] <= True;
+        end
+        `PMU_L1(("[%0t] PMU[%0d,%0d] BOUNDARY_TAGGED_READ: slot=%0d vp=%0d valid_tail=%0d",
+                 $time, px, py, bidx, entry.tok.head.vp, pack(isValid(entry.et_last_loc))));
+    endrule
+
     // ================================================================
     // End-token beats
     // ================================================================
@@ -3898,14 +3944,18 @@ module mkBSV_PMU#(
         // This applies to the general path as well as reserved small pools.
         // Observe do_ack retirement through the later CReg port: close and
         // retirement may coincide, and neither may miss the other event.
-        if (!isValid(rg_last_stored_loc)
-            || rg_last_store_retired[1])
+        Bool is_boundary_write_et = case (rg_boundary_mode) matches
+            tagged Boundary_TaggedWrite .*: True;
+            default: False;
+        endcase;
+        if (!is_boundary_write_et && (!isValid(rg_last_stored_loc)
+            || rg_last_store_retired[1]))
             rg_data_et_pending[0] <= True;
         // Unit-level latch already (never per-tile data), just re-sourced.
         rg_par_matrix_et    <= 1;
         // The ref/token stream gets its own trailing end token once the token slot
-        // drains. A passthrough bufferize produces no ref stream at all.
-        if (!rg_passthrough)
+        // drains. A passthrough or tagged-boundary-write bufferize produces no ref stream.
+        if (!rg_passthrough && !is_boundary_write_et)
             rg_token_et_pending[0] <= True;
         // Passthrough: a NEXT_NONE link now marks the real end of the stream rather
         // than a still-growing tail (was set by the end-token tile's store).
@@ -3926,7 +3976,35 @@ module mkBSV_PMU#(
         `PMU_L1(("[%0t] PMU[%0d,%0d] DATA_IN END_TOKEN: release_close=%0d force_drain=%0d",
                  $time, px, py, et_needs_release_close, et_needs_force_drain));
 
-        if (et_needs_release_close) begin
+        if (rg_boundary_mode matches tagged Boundary_TaggedWrite .bidx) begin
+            rg_boundary_slots[bidx] <= tagged Valid BoundarySlotEntry {
+                tok: TokenOut {
+                    head: fromMaybe(?, rg_head),
+                    st:   rg_last_store_st,
+                    t_st: rg_last_store_t_st,
+                    et:   0
+                },
+                et_last_loc: rg_last_stored_loc
+            };
+            rg_release_closed <= True;
+            rg_head           <= tagged Invalid;
+            rg_last_written   <= tagged Invalid;
+            rg_emit_cooldown  <= True;
+            if (rg_next_free matches tagged Valid .cursor &&& cursor.idx != 0) begin
+                if (rg_prefetch_free matches tagged Valid .pf) begin
+                    rg_next_free       <= tagged Valid pf;
+                    rg_current_vp_ref  <= rg_prefetch_vp_ref;
+                    rg_prefetch_free   <= tagged Invalid;
+                    rg_prefetch_vp_ref <= tagged Invalid;
+                end else begin
+                    rg_next_free      <= tagged Invalid;
+                    rg_current_vp_ref <= tagged Invalid;
+                end
+            end
+            cnt_lines_written <= cnt_lines_written + 1;
+            `PMU_L1(("[%0t] PMU[%0d,%0d] BOUNDARY_TAGGED_WRITE: latched slot=%0d head_valid=%0d st=%0d",
+                     $time, px, py, bidx, pack(isValid(rg_head)), rg_last_store_st));
+        end else if (et_needs_release_close) begin
             // Mirror the non-parallel non-accum emit_now branch of phase7_store.
             // Release-on-end-token is plain-bufferize only (Configs.bsv), so that
             // is the only shape this ever has to close.
@@ -6411,6 +6489,14 @@ module mkBSV_PMU#(
         small_free.clear;
     endmethod
 
+    method Action configure_boundary(BoundaryMode mode);
+        rg_boundary_mode <= mode;
+        rg_boundary_read_pending <= case (mode) matches
+            tagged Boundary_TaggedRead .*: True;
+            default: False;
+        endcase;
+    endmethod
+
     method Action set_default();
         if (configured == SELECTED_BUT_NOT_CONFIGURED) begin
             rg_last_written <= tagged Invalid;
@@ -6508,6 +6594,11 @@ import PMUTypes::*;
 import PMUFreeList::*;
 import VPFreeList::*;
 import Configs::*;
+
+typedef struct {
+    TokenOut             tok;
+    Maybe#(VPStorageLoc) et_last_loc;
+} BoundarySlotEntry deriving (Bits, Eq, FShow);
 import MemoryBackendIfc::*;
 
 `ifdef DAM_RUNTIME_KNOBS
@@ -6842,6 +6933,10 @@ module mkBSV_PMU#(
     // Tiles keep their natural stop levels through the buffer; the rank plays
     // no role in chunking or terminator reconstruction.
     Reg#(Bool) rg_release_on_et <- mkConfigReg(False);
+    // Persistent tagged boundary buffer table (preserved across reconfigurations).
+    Vector#(NUM_BOUNDARY_BUFS, Reg#(Maybe#(BoundarySlotEntry))) rg_boundary_slots <- replicateM(mkReg(tagged Invalid));
+    Reg#(BoundaryMode) rg_boundary_mode <- mkConfigReg(tagged Boundary_None);
+    Reg#(Bool) rg_boundary_read_pending <- mkConfigReg(False);
 
     // ================================================================
     // End-token transport (new ChannelMessageBody)
@@ -8486,10 +8581,14 @@ module mkBSV_PMU#(
         StopEval se = processStopToken(store_st, eff_rank);
         if (rg_release_on_et)
             se = StopEval { new_st: store_st, emit: se.emit && !rg_release_closed };
+        Bool is_boundary_write = case (rg_boundary_mode) matches
+            tagged Boundary_TaggedWrite .*: True;
+            default: False;
+        endcase;
         return PMUStoreControl {
             is_accum_fill: fill, singleton_accum_term: singleton,
             store_st: store_st, stop: se,
-            emit_now: se.emit && !rg_passthrough && !rg_shuffle
+            emit_now: se.emit && !rg_passthrough && !rg_shuffle && !is_boundary_write
         };
     endfunction
 
@@ -10446,6 +10545,38 @@ module mkBSV_PMU#(
         cnt_tokens_in <= cnt_tokens_in + 1;
     endrule
 
+    // Tagged boundary read: once configured for Boundary_TaggedRead(bidx) and
+    // slot `bidx` is ready (Valid), start reading the stored boundary stream
+    // directly from its saved VP head and release the slot.
+    rule phase8_boundary_tagged_read (
+            configured == CONFIGURED
+            && !w_reconfiguring && !w_restoring
+            && rg_boundary_read_pending
+            && !isValid(rg_next_pending_load)
+            && !isValid(rg_next_to_dequeue)
+            &&& rg_boundary_mode matches tagged Boundary_TaggedRead .bidx
+            &&& rg_boundary_slots[bidx] matches tagged Valid .entry);
+        rg_boundary_read_pending <= False;
+        rg_boundary_slots[bidx] <= tagged Invalid;
+        rg_data_stream_closed <= True;
+        rg_token_stream_closed <= True;
+        rg_et_last_loc <= entry.et_last_loc;
+        if (isValid(entry.et_last_loc)) begin
+            VPReference head_ref = entry.tok.head;
+            VPStorageLoc head_loc = vpRefToLoc(head_ref, 0);
+            rg_next_pending_load <= tagged Valid head_loc;
+            rg_next_to_dequeue <= tagged Valid PMUReadReq {
+                x: head_ref.x, y: head_ref.y, vp: head_ref.vp, idx: 0,
+                dealloc: True, st: entry.tok.st
+            };
+            cnt_tokens_in <= cnt_tokens_in + 1;
+        end else begin
+            rg_data_et_pending[0] <= True;
+        end
+        `PMU_L1(("[%0t] PMU[%0d,%0d] BOUNDARY_TAGGED_READ: slot=%0d vp=%0d valid_tail=%0d",
+                 $time, px, py, bidx, entry.tok.head.vp, pack(isValid(entry.et_last_loc))));
+    endrule
+
     // ================================================================
     // End-token beats
     // ================================================================
@@ -10496,14 +10627,18 @@ module mkBSV_PMU#(
         // This applies to the general path as well as reserved small pools.
         // Observe do_ack retirement through the later CReg port: close and
         // retirement may coincide, and neither may miss the other event.
-        if (!isValid(rg_last_stored_loc)
-            || rg_last_store_retired[1])
+        Bool is_boundary_write_et = case (rg_boundary_mode) matches
+            tagged Boundary_TaggedWrite .*: True;
+            default: False;
+        endcase;
+        if (!is_boundary_write_et && (!isValid(rg_last_stored_loc)
+            || rg_last_store_retired[1]))
             rg_data_et_pending[0] <= True;
         // Unit-level latch already (never per-tile data), just re-sourced.
         rg_par_matrix_et    <= 1;
         // The ref/token stream gets its own trailing end token once the token slot
-        // drains. A passthrough bufferize produces no ref stream at all.
-        if (!rg_passthrough)
+        // drains. A passthrough or tagged-boundary-write bufferize produces no ref stream.
+        if (!rg_passthrough && !is_boundary_write_et)
             rg_token_et_pending[0] <= True;
         // Passthrough: a NEXT_NONE link now marks the real end of the stream rather
         // than a still-growing tail (was set by the end-token tile's store).
@@ -10524,7 +10659,35 @@ module mkBSV_PMU#(
         `PMU_L1(("[%0t] PMU[%0d,%0d] DATA_IN END_TOKEN: release_close=%0d force_drain=%0d",
                  $time, px, py, et_needs_release_close, et_needs_force_drain));
 
-        if (et_needs_release_close) begin
+        if (rg_boundary_mode matches tagged Boundary_TaggedWrite .bidx) begin
+            rg_boundary_slots[bidx] <= tagged Valid BoundarySlotEntry {
+                tok: TokenOut {
+                    head: fromMaybe(?, rg_head),
+                    st:   rg_last_store_st,
+                    t_st: rg_last_store_t_st,
+                    et:   0
+                },
+                et_last_loc: rg_last_stored_loc
+            };
+            rg_release_closed <= True;
+            rg_head           <= tagged Invalid;
+            rg_last_written   <= tagged Invalid;
+            rg_emit_cooldown  <= True;
+            if (rg_next_free matches tagged Valid .cursor &&& cursor.idx != 0) begin
+                if (rg_prefetch_free matches tagged Valid .pf) begin
+                    rg_next_free       <= tagged Valid pf;
+                    rg_current_vp_ref  <= rg_prefetch_vp_ref;
+                    rg_prefetch_free   <= tagged Invalid;
+                    rg_prefetch_vp_ref <= tagged Invalid;
+                end else begin
+                    rg_next_free      <= tagged Invalid;
+                    rg_current_vp_ref <= tagged Invalid;
+                end
+            end
+            cnt_lines_written <= cnt_lines_written + 1;
+            `PMU_L1(("[%0t] PMU[%0d,%0d] BOUNDARY_TAGGED_WRITE: latched slot=%0d head_valid=%0d st=%0d",
+                     $time, px, py, bidx, pack(isValid(rg_head)), rg_last_store_st));
+        end else if (et_needs_release_close) begin
             // Mirror the non-parallel non-accum emit_now branch of phase7_store.
             // Release-on-end-token is plain-bufferize only (Configs.bsv), so that
             // is the only shape this ever has to close.
@@ -13048,6 +13211,14 @@ module mkBSV_PMU#(
         rg_small_read_wait <= 0;
         rg_small_release_idx <= 0;
         small_free.clear;
+    endmethod
+
+    method Action configure_boundary(BoundaryMode mode);
+        rg_boundary_mode <= mode;
+        rg_boundary_read_pending <= case (mode) matches
+            tagged Boundary_TaggedRead .*: True;
+            default: False;
+        endcase;
     endmethod
 
     method Action set_default();

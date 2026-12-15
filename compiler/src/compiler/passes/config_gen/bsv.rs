@@ -369,7 +369,7 @@ fn emit_pmu_union_with_min_storage(c: &PMUCfg, min_storage_limit: u32) -> String
         PMUCfg::Shuffle { data_input_idx, index_input_idx, data_output_idx, index_output_idx, rank, logical_rank, num_buckets } => {
             format!("tagged Valid (tagged Tag_Shuffle ShuffleConfig {{ data_input_idx: {}, index_input_idx: {}, data_output_idx: {}, index_output_idx: {}, num_buckets: {}, rank: {}, logical_rank: {}, index_offset: 0, evict_priority: tagged Valid 0 }})", data_input_idx, index_input_idx, data_output_idx, index_output_idx, num_buckets, rank, logical_rank)
         }
-        PMUCfg::Bufferize{ data_input_idx, data_output_idx, token_input_idx, token_output_idx, rank , storage_limit, size_hint, evict_priority, accum_rank, repeat_count, repeat_rank, repeat_promotes, accum_reduces_t_st_level, token_promotes_t_st_level, parallel, passthrough} => {
+        PMUCfg::Bufferize{ data_input_idx, data_output_idx, token_input_idx, token_output_idx, rank , storage_limit, size_hint, evict_priority, accum_rank, repeat_count, repeat_rank, repeat_promotes, accum_reduces_t_st_level, token_promotes_t_st_level, parallel, passthrough, boundary_mode} => {
             let par_str = match parallel {
                 Some(pc) => format!(
                     "tagged Valid ParallelConfig {{ n: {}, m: {}, rows_per_mgroup: {}, \
@@ -379,6 +379,11 @@ fn emit_pmu_union_with_min_storage(c: &PMUCfg, min_storage_limit: u32) -> String
                 ),
                 None => "tagged Invalid".to_string(),
             };
+            let bm_str = match boundary_mode {
+                crate::compiler::graph::nodes::BoundaryMode::None => "tagged Boundary_None".to_string(),
+                crate::compiler::graph::nodes::BoundaryMode::TaggedWrite(idx) => format!("tagged Boundary_TaggedWrite {}", idx),
+                crate::compiler::graph::nodes::BoundaryMode::TaggedRead(idx) => format!("tagged Boundary_TaggedRead {}", idx),
+            };
             format!("tagged Valid (tagged Tag_Bufferize BufferizeConfig {{ \
                 rank: {rk}, data_input_idx: {di}, token_output_idx: {to}, \
                 token_input_idx: {ti}, data_output_idx: {do_}, \
@@ -387,7 +392,7 @@ fn emit_pmu_union_with_min_storage(c: &PMUCfg, min_storage_limit: u32) -> String
                 repeat_cfg: RepeatConfig {{ count: {rc}, rank: {rrk}, promotes: {rp} }}, \
                 parallel: {par}, \
                 accum_reduces_t_st_level: {art}, token_promotes_t_st_level: {tpt}, \
-                passthrough: {pt} }})",
+                passthrough: {pt}, boundary: {bm} }})",
                 sh  = size_hint.unwrap_or(0),
                 rk  = bsv_u32(*rank),
                 rrk = bsv_u32(*repeat_rank),
@@ -413,7 +418,8 @@ fn emit_pmu_union_with_min_storage(c: &PMUCfg, min_storage_limit: u32) -> String
                 par = par_str,
                 art = bsv_bool(*accum_reduces_t_st_level),
                 tpt = bsv_bool(*token_promotes_t_st_level),
-                pt  = bsv_bool(*passthrough))
+                pt  = bsv_bool(*passthrough),
+                bm  = bm_str)
         },
     }
 }
@@ -906,6 +912,9 @@ impl ConvertPackedToDynamicBluespecPass {
                             let idx = if scan {scan_node.unwrap()} else {let n=q_pmu[i_pmu]; i_pmu += 1;n};
                             let id  = nodes[idx].get_id();
                             let cfg = if let Some(cc) = pmu_by.get(&id) {
+                                if matches!(cc, PMUCfg::Bufferize { boundary_mode: crate::compiler::graph::nodes::BoundaryMode::TaggedRead(_), .. }) {
+                                    ready_signal = true;
+                                }
                                 emit_pmu_union_with_min_storage(cc, min_storage_limit)
                             } else {
                                 format!("tagged Invalid /* missing pmu cfg id {} */", id)

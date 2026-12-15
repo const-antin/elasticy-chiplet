@@ -1235,6 +1235,105 @@ fn splice_boundary_pmu(
     new_gid
 }
 
+/// Default per-PMU static boundary buffer capacity (slots `0..cap`).
+pub const DEFAULT_TAGGED_BOUNDARY_BUFS: usize = 2;
+
+/// Number of static tagged boundary buffer slots per physical PMU (`0` disables
+/// tagged boundary PMUs and reverts to legacy intermediate-phase PMU blocking).
+pub fn tagged_boundary_buf_cap() -> usize {
+    std::env::var("HWSIM_TAGGED_BOUNDARY_BUFS")
+        .ok()
+        .and_then(|s| s.parse::<usize>().ok())
+        .unwrap_or(DEFAULT_TAGGED_BOUNDARY_BUFS)
+}
+
+/// Materialize a tagged cross-phase [`CrossingKind::NeedsPmu`] crossing as a
+/// paired `(write_gid, read_gid)`:
+/// - `write_gid` (`BoundaryMode::TaggedWrite(slot)`) runs in `prod_ctx`, stores
+///   the stream into the PMU's internal boundary buffer slot `slot`, and signals
+///   done without emitting data.
+/// - Intermediate phases see that physical PMU tile as free for normal configs.
+/// - `read_gid` (`BoundaryMode::TaggedRead(slot)`, `ready: True`) is pinned to
+///   the exact same physical PMU tile in `cons_ctx`, streams out the stored data
+///   to the consumer, and frees `slot`.
+fn splice_tagged_boundary_pmu(
+    all_nodes: &mut Vec<Box<dyn Node>>,
+    safe_packed: &mut PackedGroups,
+    group_ctxs: &mut Vec<usize>,
+    crossing: &ContextCrossing,
+    upstream: Option<&UpstreamSplice>,
+) -> (usize, usize) {
+    use crate::compiler::graph::nodes::{next_id, BoundaryMode, Bufferize};
+    use crate::compiler::graph::tile::SymTileDim;
+
+    let (gated_ch, gated_prod_idx, gated_cons_idx) = match upstream {
+        Some(us) => (us.edge_ch, us.edge_prod_idx, us.edge_cons_idx),
+        None => (crossing.ch, crossing.prod_idx, crossing.cons_idx),
+    };
+
+    let tile_size = all_nodes[gated_prod_idx].get_tile_size()
+        .or_else(|| all_nodes[gated_cons_idx].get_tile_size())
+        .unwrap_or([SymTileDim::Static(16), SymTileDim::Static(16)]);
+    let owner = all_nodes[gated_prod_idx].get_meta().chiplet_placement
+        .or(all_nodes[gated_cons_idx].get_meta().chiplet_placement);
+    let out_shape = all_nodes[gated_prod_idx].get_meta().out_shape.clone();
+
+    let data_out = ChannelID::new();
+
+    let mut buf_write = Bufferize::new_inlined_streamify_with_tile_size(
+        vec![gated_ch],
+        vec![],
+        vec![],
+        vec![],
+        15,
+        vec![],
+        false,
+        None,
+        next_id(),
+        tile_size.clone(),
+    );
+    buf_write.boundary_mode = BoundaryMode::TaggedWrite(0);
+    buf_write.meta.context = Some(crossing.prod_ctx);
+    buf_write.meta.chiplet_placement = owner;
+    buf_write.meta.out_shape = out_shape.clone();
+
+    let mut buf_read = Bufferize::new_inlined_streamify_with_tile_size(
+        vec![],
+        vec![],
+        vec![],
+        vec![data_out],
+        15,
+        vec![],
+        false,
+        None,
+        next_id(),
+        tile_size,
+    );
+    buf_read.boundary_mode = BoundaryMode::TaggedRead(0);
+    buf_read.meta.context = Some(crossing.cons_ctx);
+    buf_read.meta.chiplet_placement = owner;
+    buf_read.meta.out_shape = out_shape;
+
+    all_nodes[gated_cons_idx].rewrite_source(gated_ch, vec![data_out]);
+
+    let write_node_idx = all_nodes.len();
+    all_nodes.push(Box::new(buf_write));
+    let read_node_idx = all_nodes.len();
+    all_nodes.push(Box::new(buf_read));
+
+    let tpl = pick_min_len_template_starting(&hardware_groups(), NodeType::PMU)
+        .expect("hardware_groups() must provide a PMU-starting template");
+    let write_gid = safe_packed.len();
+    safe_packed.push((tpl.name.clone(), vec![write_node_idx], tpl.types.clone()));
+    group_ctxs.push(crossing.prod_ctx);
+
+    let read_gid = safe_packed.len();
+    safe_packed.push((tpl.name, vec![read_node_idx], tpl.types));
+    group_ctxs.push(crossing.cons_ctx);
+
+    (write_gid, read_gid)
+}
+
 /// Fold newly synthesized boundary storage into an unused PMU stage. The
 /// phase planner first makes a conservative standalone-buffer plan; this pass
 /// preserves every wire and extends the HOST's reservation to cover the hold.
@@ -1373,7 +1472,7 @@ fn reuse_boundary_pmu_slots(
         let gid = new_id[host];
         let span = spans[host];
         holds.insert(gid, ReservedGroup { gid, tile_type: types[host],
-            anneal_phase: span.0, hold_through_phase: span.1 });
+            anneal_phase: span.0, hold_through_phase: span.1, tagged_read_gid: r.tagged_read_gid });
     }
     packed.safe_packed = groups; packed.group_ctxs = contexts;
     *reservations = holds.into_values().collect();
@@ -1924,6 +2023,11 @@ pub struct ReservedGroup {
     /// Last phase (inclusive) whose fabric must keep this group's tile
     /// reserved.
     pub hold_through_phase: usize,
+    /// When `Some(read_gid)`, `gid` is a `TaggedWrite` in `anneal_phase` and
+    /// `read_gid` is its paired `TaggedRead` (ready=True) pinned to the same
+    /// physical PMU in `hold_through_phase`; intermediate phases leave that PMU
+    /// tile free for normal configs.
+    pub tagged_read_gid: Option<usize>,
 }
 
 fn merged_phase_spec(s: usize, end: usize, bundles: &[PhaseSpec]) -> PhaseSpec {
@@ -1953,12 +2057,19 @@ struct LiveEntry {
     /// obligation is formally resolved in [`close_window`] -- never merely
     /// because a candidate window's `end` happened to pass `until_bundle`.
     covered_by_native_once_resolved: bool,
+    /// When `Some(read_gid)`, this entry is a tagged boundary PMU: it does NOT
+    /// block a PMU tile in intermediate phases (`until_bundle >= end`), only
+    /// consumes a boundary buffer slot until resolved, and consumes 1 PMU tile
+    /// in the consumer phase (`until_bundle < end`).
+    tagged_read_gid: Option<usize>,
 }
 
 #[derive(Debug)]
 struct TrialCost {
     global: HashMap<TileType, usize>,
     per_owner: HashMap<(ChipletPlacement, TileType), usize>,
+    tagged_buf_global: usize,
+    tagged_buf_per_owner: HashMap<ChipletPlacement, usize>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1975,9 +2086,12 @@ fn trial_cost(
     crossing_pmu_owner: &[Option<ChipletPlacement>],
     live: &[LiveEntry],
     mmu_crossing: Option<usize>,
+    tagged_buf_cap: usize,
 ) -> TrialCost {
     let mut global: HashMap<TileType, usize> = HashMap::new();
     let mut per_owner: HashMap<(ChipletPlacement, TileType), usize> = HashMap::new();
+    let mut tagged_buf_global: usize = 0;
+    let mut tagged_buf_per_owner: HashMap<ChipletPlacement, usize> = HashMap::new();
     for bi in s..end {
         for (&ty, &cnt) in &native_demand[bi] {
             *global.entry(ty).or_insert(0) += cnt;
@@ -1991,7 +2105,22 @@ fn trial_cost(
     let mut live_gids: HashSet<usize> = HashSet::new();
     for e in live {
         live_gids.insert(e.gid);
-        if !e.covered_by_native_once_resolved || e.until_bundle >= end {
+        if e.tagged_read_gid.is_some() {
+            if e.until_bundle < end {
+                // Consumer phase: `read_gid` runs on the paired physical PMU.
+                *global.entry(e.tile_type).or_insert(0) += 1;
+                if let Some(owner) = e.owner {
+                    *per_owner.entry((owner, e.tile_type)).or_insert(0) += 1;
+                }
+            } else {
+                // Intermediate phase: PMU tile is FREE for normal ops; only
+                // boundary buffer slot occupancy is tracked.
+                tagged_buf_global += 1;
+                if let Some(owner) = e.owner {
+                    *tagged_buf_per_owner.entry(owner).or_insert(0) += 1;
+                }
+            }
+        } else if !e.covered_by_native_once_resolved || e.until_bundle >= end {
             *global.entry(e.tile_type).or_insert(0) += 1;
             if let Some(owner) = e.owner {
                 *per_owner.entry((owner, e.tile_type)).or_insert(0) += 1;
@@ -2012,6 +2141,12 @@ fn trial_cost(
                     if let Some(Some(owner)) = crossing_pmu_owner.get(ci) {
                         *per_owner.entry((*owner, ty)).or_insert(0) += 1;
                     }
+                    if tagged_buf_cap > 0 && mmu_crossing != Some(ci) {
+                        tagged_buf_global += 1;
+                        if let Some(Some(owner)) = crossing_pmu_owner.get(ci) {
+                            *tagged_buf_per_owner.entry(*owner).or_insert(0) += 1;
+                        }
+                    }
                 }
                 CrossingKind::BackwardBuffered => {
                     if !live_gids.contains(&c.cons_group) && backward_seen.insert(c.cons_group) {
@@ -2026,13 +2161,14 @@ fn trial_cost(
             }
         }
     }
-    TrialCost { global, per_owner }
+    TrialCost { global, per_owner, tagged_buf_global, tagged_buf_per_owner }
 }
 
 fn fits(
     cost: &TrialCost,
     cap: &HashMap<TileType, usize>,
     per_chiplet_cap: Option<&HashMap<TileType, usize>>,
+    tagged_buf_cap: usize,
 ) -> bool {
     if !cost
         .global
@@ -2048,6 +2184,18 @@ fn fits(
             .all(|((_, ty), &need)| need <= chip_cap.get(ty).copied().unwrap_or(0))
         {
             return false;
+        }
+    }
+    if tagged_buf_cap > 0 {
+        let max_global_bufs = tagged_buf_cap * cap.get(&TileType::PMU).copied().unwrap_or(0);
+        if cost.tagged_buf_global > max_global_bufs {
+            return false;
+        }
+        if let Some(chip_cap) = per_chiplet_cap {
+            let max_chip_bufs = tagged_buf_cap * chip_cap.get(&TileType::PMU).copied().unwrap_or(0);
+            if cost.tagged_buf_per_owner.values().any(|&need| need > max_chip_bufs) {
+                return false;
+            }
         }
     }
     true
@@ -2114,6 +2262,7 @@ fn close_window(
     splice_order: &mut Vec<usize>,
     next_new_gid: &mut usize,
     mmu_crossing: Option<usize>,
+    tagged_buf_cap: usize,
 ) {
     let push_or_extend_live = |live: &mut Vec<LiveEntry>, entry: LiveEntry| {
         if let Some(existing) = live.iter_mut().find(|e| e.gid == entry.gid) {
@@ -2130,10 +2279,17 @@ fn close_window(
             if cons_bundle < end {
                 continue; // resolved inside this window: an ordinary same-phase wire.
             }
-            let (gid, tile_type, owner, covered_by_native_once_resolved) = match c.kind {
+            let (gid, tile_type, owner, covered_by_native_once_resolved, tagged_read_gid) = match c.kind {
                 CrossingKind::NeedsPmu => {
+                    let is_tagged = tagged_buf_cap > 0 && mmu_crossing != Some(ci);
                     let gid = *next_new_gid;
-                    *next_new_gid += 1;
+                    let read_gid = if is_tagged {
+                        *next_new_gid += 2;
+                        Some(gid + 1)
+                    } else {
+                        *next_new_gid += 1;
+                        None
+                    };
                     splice_order.push(ci);
                     // [T5] An upstream splice leaves the re-expansion chain
                     // between the barrier and the boundary in the producer's
@@ -2152,6 +2308,7 @@ fn close_window(
                                     anneal_phase: phase_idx,
                                     until_bundle: cons_bundle,
                                     covered_by_native_once_resolved: false,
+                                    tagged_read_gid: None,
                                 },
                             );
                         }
@@ -2161,6 +2318,7 @@ fn close_window(
                         if mmu_crossing == Some(ci) { TileType::MMU } else { TileType::PMU },
                         crossing_pmu_owner.get(ci).copied().flatten(),
                         false,
+                        read_gid,
                     )
                 }
                 CrossingKind::ForwardBuffered => (
@@ -2168,12 +2326,14 @@ fn close_window(
                     tile_type_of[c.prod_group],
                     owner_of.get(c.prod_group).copied().flatten(),
                     false,
+                    None,
                 ),
                 CrossingKind::BackwardBuffered => (
                     c.cons_group,
                     tile_type_of[c.cons_group],
                     owner_of.get(c.cons_group).copied().flatten(),
                     true,
+                    None,
                 ),
             };
             push_or_extend_live(
@@ -2185,6 +2345,7 @@ fn close_window(
                     anneal_phase: phase_idx,
                     until_bundle: cons_bundle,
                     covered_by_native_once_resolved,
+                    tagged_read_gid,
                 },
             );
         }
@@ -2196,6 +2357,7 @@ fn close_window(
                 tile_type: e.tile_type,
                 anneal_phase: e.anneal_phase,
                 hold_through_phase: phase_idx,
+                tagged_read_gid: e.tagged_read_gid,
             });
             false
         } else {
@@ -2264,6 +2426,7 @@ fn plan_phases_with_boundary_host(
         None,
         exact,
         mmu_crossing,
+        0,
     )
 }
 
@@ -2281,6 +2444,7 @@ fn plan_phases_with_chiplet_limits(
     per_chiplet_capacity: Option<&HashMap<TileType, usize>>,
     exact: bool,
     mmu_crossing: Option<usize>,
+    tagged_buf_cap: usize,
 ) -> Result<(Vec<PhaseSpec>, Vec<ReservedGroup>, Vec<usize>), String> {
     assert!(!bundles.is_empty(), "plan_phases called with no bundles");
 
@@ -2307,6 +2471,7 @@ fn plan_phases_with_chiplet_limits(
                 s, i, final_phases.len(), &outgoing, crossings, upstream_splices,
                 &bundle_of_ctx, tile_type_of, owner_of, crossing_pmu_owner,
                 &mut live, &mut reservations, &mut splice_order, &mut next_new_gid, mmu_crossing,
+                tagged_buf_cap,
             );
             final_phases.push(bundles[s].clone());
             s = i;
@@ -2315,8 +2480,9 @@ fn plan_phases_with_chiplet_limits(
         let candidate = trial_cost(
             s, i + 1, native_demand, native_owner_demand, &outgoing, crossings,
             &bundle_of_ctx, tile_type_of, owner_of, crossing_pmu_owner, &live, mmu_crossing,
+            tagged_buf_cap,
         );
-        if fits(&candidate, fabric_capacity, per_chiplet_capacity) {
+        if fits(&candidate, fabric_capacity, per_chiplet_capacity, tagged_buf_cap) {
             window_end = i + 1;
             continue;
         }
@@ -2332,6 +2498,7 @@ fn plan_phases_with_chiplet_limits(
             s, window_end, phase_idx, &outgoing, crossings, upstream_splices, &bundle_of_ctx,
             tile_type_of, owner_of, crossing_pmu_owner,
             &mut live, &mut reservations, &mut splice_order, &mut next_new_gid, mmu_crossing,
+            tagged_buf_cap,
         );
         final_phases.push(merged_phase_spec(s, window_end, bundles));
         s = window_end;
@@ -2339,8 +2506,9 @@ fn plan_phases_with_chiplet_limits(
         let solo = trial_cost(
             s, i + 1, native_demand, native_owner_demand, &outgoing, crossings,
             &bundle_of_ctx, tile_type_of, owner_of, crossing_pmu_owner, &live, mmu_crossing,
+            tagged_buf_cap,
         );
-        if !fits(&solo, fabric_capacity, per_chiplet_capacity) {
+        if !fits(&solo, fabric_capacity, per_chiplet_capacity, tagged_buf_cap) {
             return Err(format_capacity_error(
                 s, &bundles[s].group_ids, &solo, fabric_capacity, per_chiplet_capacity,
             ));
@@ -2353,6 +2521,7 @@ fn plan_phases_with_chiplet_limits(
         s, window_end, phase_idx, &outgoing, crossings, upstream_splices, &bundle_of_ctx,
         tile_type_of, owner_of, crossing_pmu_owner,
         &mut live, &mut reservations, &mut splice_order, &mut next_new_gid, mmu_crossing,
+        tagged_buf_cap,
     );
     final_phases.push(if exact { bundles[s].clone() } else { merged_phase_spec(s, window_end, bundles) });
 
@@ -2455,7 +2624,9 @@ fn phase_concat_with_policy(
                 .or(packed.all_nodes[c_idx].get_meta().chiplet_placement)
         })
         .collect();
-    let per_chiplet_capacity: Option<HashMap<TileType, usize>> = None;
+    let per_chiplet_capacity: Option<HashMap<TileType, usize>> =
+        placer::default_fabric().per_chiplet_type_counts();
+    let tagged_buf_cap = tagged_boundary_buf_cap();
 
     // Native demand is always uniform -- every group counts at its own
     // bundle, full stop. A BackwardBuffered consumer's tile is never
@@ -2510,6 +2681,7 @@ fn phase_concat_with_policy(
         per_chiplet_capacity.as_ref(),
         exact,
         mmu_crossing,
+        tagged_buf_cap,
     ) {
         Ok(v) => v,
         Err(msg) => {
@@ -2626,19 +2798,28 @@ fn phase_concat_with_policy(
     }
 
     let mut boundary_groups = Vec::new();
+    let mut tagged_boundary_count = 0usize;
     for &ci in &splice_order {
-        let gid = splice_boundary_pmu(
-            &mut packed.all_nodes, &mut packed.safe_packed, &mut packed.group_ctxs,
-            &crossings[ci], upstream_splices.get(ci).and_then(|o| o.as_ref()),
-        );
-        boundary_groups.push(gid);
-        if mmu_crossing == Some(ci) {
-            let template = hardware_groups().into_iter().find(|t| t.name == "MATMUL_2BUF_1BUF").unwrap();
-            assert!(crate::compiler::passes::port_assignment::group_fits_ports(
-                &packed.all_nodes, &packed.safe_packed[gid].1, &template.types, 4));
-            packed.safe_packed[gid].0 = template.name;
-            packed.safe_packed[gid].2 = template.types;
-            assert!(reservations.iter().any(|r| r.gid == gid && r.tile_type == TileType::MMU));
+        if tagged_buf_cap > 0 && mmu_crossing != Some(ci) {
+            let (_write_gid, _read_gid) = splice_tagged_boundary_pmu(
+                &mut packed.all_nodes, &mut packed.safe_packed, &mut packed.group_ctxs,
+                &crossings[ci], upstream_splices.get(ci).and_then(|o| o.as_ref()),
+            );
+            tagged_boundary_count += 1;
+        } else {
+            let gid = splice_boundary_pmu(
+                &mut packed.all_nodes, &mut packed.safe_packed, &mut packed.group_ctxs,
+                &crossings[ci], upstream_splices.get(ci).and_then(|o| o.as_ref()),
+            );
+            boundary_groups.push(gid);
+            if mmu_crossing == Some(ci) {
+                let template = hardware_groups().into_iter().find(|t| t.name == "MATMUL_2BUF_1BUF").unwrap();
+                assert!(crate::compiler::passes::port_assignment::group_fits_ports(
+                    &packed.all_nodes, &packed.safe_packed[gid].1, &template.types, 4));
+                packed.safe_packed[gid].0 = template.name;
+                packed.safe_packed[gid].2 = template.types;
+                assert!(reservations.iter().any(|r| r.gid == gid && r.tile_type == TileType::MMU));
+            }
         }
     }
 
@@ -2713,15 +2894,15 @@ fn phase_concat_with_policy(
     let mut fanout_spliced = 0usize;
 
     println!(
-        "[phase-merge] Packed {} bundle(s) into {} final phase(s); spliced {} new boundary PMU(s){}",
-        bundles.len(), final_phases.len(), splice_order.len(),
+        "[phase-merge] Packed {} bundle(s) into {} final phase(s); spliced {} new boundary PMU(s) ({} tagged, cap={}/PMU){}",
+        bundles.len(), final_phases.len(), splice_order.len(), tagged_boundary_count, tagged_buf_cap,
         if sibling_spliced + fanout_spliced + reconv_spliced > 0 {
             format!(" + {} sibling + {} fan-out + {} reconvergent barrier(s) [T1]",
                     sibling_spliced, fanout_spliced, reconv_spliced)
         } else { String::new() },
     );
 
-    if std::env::var("HWSIM_REUSE_BOUNDARY_PMU_SLOTS").as_deref() == Ok("1") {
+    if !boundary_groups.is_empty() && std::env::var("HWSIM_REUSE_BOUNDARY_PMU_SLOTS").as_deref() == Ok("1") {
         reuse_boundary_pmu_slots(packed, &final_phases, &mut reservations,
             &boundary_groups, fabric_capacity, Some(&placer::default_fabric()));
     }
@@ -2936,16 +3117,40 @@ pub fn place_packed_phases(
     }
 
     // A group can be the endpoint of more than one crossing; fold every
-    // reservation for the same group into one combined interval.
-    let mut hold: HashMap<usize, (usize, usize, TileType)> = HashMap::new();
-    for r in reservations {
-        hold.entry(r.gid)
-            .and_modify(|(a, h, _)| {
-                *a = (*a).min(r.anneal_phase);
-                *h = (*h).max(r.hold_through_phase);
-            })
-            .or_insert((r.anneal_phase, r.hold_through_phase, r.tile_type));
+    // legacy reservation for the same group into one combined interval.
+    // Tagged boundary PMU pairs (`tagged_read_gid.is_some()`) are tracked
+    // separately: they do NOT reserve the PMU tile during intermediate phases,
+    // only pin `read_gid` to `write_gid`'s physical PMU in `cons_phase` and
+    // enforce the static per-PMU boundary buffer slot limit (`0..cap`).
+    #[derive(Clone, Copy)]
+    struct TaggedPair {
+        write_gid: usize,
+        read_gid: usize,
+        prod_phase: usize,
+        cons_phase: usize,
     }
+    let mut hold: HashMap<usize, (usize, usize, TileType)> = HashMap::new();
+    let mut tagged_pairs: Vec<TaggedPair> = Vec::new();
+    for r in reservations {
+        if let Some(read_gid) = r.tagged_read_gid {
+            tagged_pairs.push(TaggedPair {
+                write_gid: r.gid,
+                read_gid,
+                prod_phase: r.anneal_phase,
+                cons_phase: r.hold_through_phase,
+            });
+        } else {
+            hold.entry(r.gid)
+                .and_modify(|(a, h, _)| {
+                    *a = (*a).min(r.anneal_phase);
+                    *h = (*h).max(r.hold_through_phase);
+                })
+                .or_insert((r.anneal_phase, r.hold_through_phase, r.tile_type));
+        }
+    }
+    let tagged_buf_cap = tagged_boundary_buf_cap().max(1);
+    let mut pmu_boundary_slots: HashMap<(usize, usize), Vec<Option<usize>>> = HashMap::new();
+    let tagged_read_gids: HashSet<usize> = tagged_pairs.iter().map(|p| p.read_gid).collect();
 
     // Mandatory read-ahead sites are placed in phase zero and kept through
     // their consumer phase. Earlier QKV programs cannot occupy these IO tiles.
@@ -3020,11 +3225,19 @@ pub fn place_packed_phases(
             .iter()
             .copied()
             .chain(early_adds.iter().copied())
-            .filter(|gid| !reserved_only.contains(gid))
+            .filter(|gid| !reserved_only.contains(gid) && !tagged_read_gids.contains(gid))
+            .collect();
+
+        // Tagged boundary reads scheduled in this phase are pinned directly to
+        // their paired `write_gid`'s physical PMU tile (no annealing needed).
+        let phase_tagged_reads: Vec<TaggedPair> = tagged_pairs
+            .iter()
+            .copied()
+            .filter(|p| p.cons_phase == phase_idx)
             .collect();
 
         annealer_indices.sort_unstable();
-        if annealer_indices.is_empty() && reserved_only.is_empty() {
+        if annealer_indices.is_empty() && reserved_only.is_empty() && phase_tagged_reads.is_empty() {
             println!("Phase '{phase_name}': no native groups, skipping");
             continue;
         }
@@ -3040,6 +3253,20 @@ pub fn place_packed_phases(
                 phase_fabric.grid[r][c] = TileType::Reserved;
                 reserved_positions.push((r, c, orig_ty));
             }
+        }
+        for pair in &phase_tagged_reads {
+            let &(r, c) = placed_positions.get(&pair.write_gid).unwrap_or_else(|| {
+                panic!("internal: tagged boundary write_gid {} not placed before read phase {phase_idx}", pair.write_gid)
+            });
+            let orig_ty = phase_fabric.grid[r][c];
+            assert_ne!(
+                orig_ty, TileType::Reserved,
+                "internal: tagged boundary read_gid {} collided on physical tile ({r},{c}) in phase {phase_idx}",
+                pair.read_gid
+            );
+            phase_fabric.grid[r][c] = TileType::Reserved;
+            reserved_positions.push((r, c, orig_ty));
+            placed_positions.insert(pair.read_gid, (r, c));
         }
 
         let mut old_to_new: HashMap<usize, usize> = annealer_indices
@@ -3204,6 +3431,99 @@ pub fn place_packed_phases(
             }
         }
 
+        // Assign static boundary buffer slots (`0..tagged_buf_cap`) for tagged
+        // boundary writes placed in this phase, swapping onto an eligible PMU
+        // within the same chiplet if the annealed PMU already has `cap` live
+        // boundary buffers or already holds a buffer targeting the same
+        // `cons_phase`.
+        let phase_tagged_writes: Vec<TaggedPair> = tagged_pairs
+            .iter()
+            .copied()
+            .filter(|p| p.prod_phase == phase_idx)
+            .collect();
+        if !phase_tagged_writes.is_empty() {
+            let mut pos_to_gid: HashMap<(usize, usize), usize> = annealer_indices
+                .iter()
+                .filter_map(|&gid| placed_positions.get(&gid).map(|&pos| (pos, gid)))
+                .collect();
+            let write_gid_set: HashSet<usize> = phase_tagged_writes.iter().map(|p| p.write_gid).collect();
+            let all_pmu_tiles: Vec<(usize, usize)> = fabric.tiles_of_type(TileType::PMU);
+            let is_slot_eligible = |slots_map: &HashMap<(usize, usize), Vec<Option<usize>>>,
+                                    pos: (usize, usize),
+                                    cons_phase: usize| -> bool {
+                match slots_map.get(&pos) {
+                    None => true,
+                    Some(slots) => {
+                        slots.iter().any(|s| s.is_none())
+                            && !slots.iter().any(|s| *s == Some(cons_phase))
+                    }
+                }
+            };
+            for pair in &phase_tagged_writes {
+                let mut pos = placed_positions[&pair.write_gid];
+                if !is_slot_eligible(&pmu_boundary_slots, pos, pair.cons_phase) {
+                    let my_chip = fabric.chiplet_at(pos);
+                    let alt = all_pmu_tiles.iter().copied().find(|&cand| {
+                        cand != pos
+                            && fabric.chiplet_at(cand) == my_chip
+                            && phase_fabric.grid[cand.0][cand.1] == TileType::PMU
+                            && is_slot_eligible(&pmu_boundary_slots, cand, pair.cons_phase)
+                            && pos_to_gid.get(&cand).is_none_or(|g| !write_gid_set.contains(g))
+                    });
+                    let alt_pos = alt.unwrap_or_else(|| {
+                        panic!(
+                            "no eligible PMU with free tagged boundary slot (cap={tagged_buf_cap}) \
+                             on chiplet {:?} for write_gid {} -> cons_phase {}",
+                            my_chip, pair.write_gid, pair.cons_phase
+                        )
+                    });
+                    if let Some(other_gid) = pos_to_gid.remove(&alt_pos) {
+                        placed_positions.insert(other_gid, pos);
+                        pos_to_gid.insert(pos, other_gid);
+                    } else {
+                        pos_to_gid.remove(&pos);
+                    }
+                    placed_positions.insert(pair.write_gid, alt_pos);
+                    pos_to_gid.insert(alt_pos, pair.write_gid);
+                    pos = alt_pos;
+                }
+                let slots = pmu_boundary_slots
+                    .entry(pos)
+                    .or_insert_with(|| vec![None; tagged_buf_cap]);
+                let slot_idx = slots
+                    .iter()
+                    .position(|s| s.is_none())
+                    .expect("eligible PMU must have a free tagged boundary slot");
+                slots[slot_idx] = Some(pair.cons_phase);
+                // Stamp the resolved slot index onto both write and read Bufferize nodes.
+                let slot_u8 = slot_idx as u8;
+                for &nid in &safe_packed[pair.write_gid].1 {
+                    if let Some(b) = all_nodes[nid]
+                        .as_any_mut()
+                        .downcast_mut::<crate::compiler::graph::nodes::Bufferize>()
+                    {
+                        b.boundary_mode = crate::compiler::graph::nodes::BoundaryMode::TaggedWrite(slot_u8);
+                    }
+                }
+                for &nid in &safe_packed[pair.read_gid].1 {
+                    if let Some(b) = all_nodes[nid]
+                        .as_any_mut()
+                        .downcast_mut::<crate::compiler::graph::nodes::Bufferize>()
+                    {
+                        b.boundary_mode = crate::compiler::graph::nodes::BoundaryMode::TaggedRead(slot_u8);
+                    }
+                }
+            }
+        }
+        // Release boundary buffer slots consumed in this phase.
+        for slots in pmu_boundary_slots.values_mut() {
+            for s in slots.iter_mut() {
+                if *s == Some(phase_idx) {
+                    *s = None;
+                }
+            }
+        }
+
         println!("Phase '{phase_name}' final cost: {:.2}", result.cost);
     }
 
@@ -3278,7 +3598,7 @@ mod tests {
                 safe_packed: vec![(pmu.name.clone(), vec![0], pmu.types.clone()),
                     (host.name, vec![1], host.types), (pmu.name, vec![2], pmu.types)] };
             let mut holds = vec![ReservedGroup { gid: 2, tile_type: TileType::PMU,
-                anneal_phase: 0, hold_through_phase: 2 }];
+                anneal_phase: 0, hold_through_phase: 2, tagged_read_gid: None }];
             let phases = vec![bundle("scan", &[0]), bundle("local", &[1]), bundle("global", &[2])];
             let cap = HashMap::from([(TileType::PMU, 8), (TileType::MMU, 8)]);
             assert_eq!(reuse_boundary_pmu_slots(&mut packed, &phases, &mut holds, &[2], &cap, None), 1);
@@ -3306,7 +3626,7 @@ mod tests {
             safe_packed: vec![(pmu.name.clone(), vec![0, 1, 2], pmu.types.clone()),
                 (pmu.name, vec![3], pmu.types)] };
         let mut holds = vec![ReservedGroup { gid: 1, tile_type: TileType::PMU,
-            anneal_phase: 1, hold_through_phase: 2 }];
+            anneal_phase: 1, hold_through_phase: 2, tagged_read_gid: None }];
         let phases = vec![bundle("first", &[0]), bundle("scan", &[1]), bundle("merge", &[2])];
         let cap = HashMap::from([(TileType::PMU, 8)]);
         assert_eq!(reuse_boundary_pmu_slots(&mut packed, &phases, &mut holds, &[1], &cap, None), 0);
@@ -3336,7 +3656,7 @@ mod tests {
             safe_packed: vec![(pmu.name.clone(), vec![0], pmu.types.clone()),
                 (cu.name, vec![1], cu.types), (pmu.name, vec![2], pmu.types)] };
         let mut holds = vec![ReservedGroup { gid: 2, tile_type: TileType::PMU,
-            anneal_phase: 0, hold_through_phase: 1 }];
+            anneal_phase: 0, hold_through_phase: 1, tagged_read_gid: None }];
         let phases = vec![bundle("scan", &[0]), bundle("merge", &[1])];
         let cap = HashMap::from([(TileType::PMU, 8), (TileType::CU, 8)]);
         assert_eq!(reuse_boundary_pmu_slots(&mut packed, &phases, &mut holds, &[2], &cap, None), 0);
@@ -3356,7 +3676,7 @@ mod tests {
                 (pmu.name, vec![1], pmu.types), (mmu.name, vec![2], mmu.types)] };
         let phases = vec![bundle("scan", &[0]), bundle("merge", &[1])];
         let mut holds = vec![ReservedGroup { gid: 1, tile_type: TileType::PMU,
-            anneal_phase: 0, hold_through_phase: 1 }];
+            anneal_phase: 0, hold_through_phase: 1, tagged_read_gid: None }];
         let mut cap = HashMap::from([(TileType::PMU, 1), (TileType::MMU, 1)]);
         assert_eq!(reuse_boundary_pmu_slots(&mut packed, &phases, &mut holds, &[1], &cap, None), 0,
             "pinning the host would consume the next phase's only matmul site");
