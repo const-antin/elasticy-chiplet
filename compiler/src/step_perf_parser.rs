@@ -378,24 +378,39 @@ pub fn parse_to_nodes_graph_with_groups(
 ///
 /// Mirrors `scan_prior_is_consumed` in step-perf's proto_driver, including the
 /// Debug-string matching, so the two stay recognisably the same check.
-fn scan_index_is_consumed(program_graph: &ProgramGraph, scan_id: u32) -> bool {
-    program_graph.operators.iter().any(|o| {
+/// Precompute the set of `scan_id`s whose INDEX tap (stream_idx 2) is consumed
+/// by any operator in `program_graph`, in a single O(N) pass instead of
+/// formatting every operator once per Scan (O(S * N)).
+fn collect_consumed_scan_indices(program_graph: &ProgramGraph) -> std::collections::HashSet<u32> {
+    let mut consumed = std::collections::HashSet::new();
+    for o in &program_graph.operators {
         let t = format!("{:?}", o);
-        [
-            format!("input_id: {}, stream_idx: Some(2)", scan_id),
-            format!("input_id1: {}, stream_idx1: Some(2)", scan_id),
-            format!("input_id2: Some({}), stream_idx2: Some(2)", scan_id),
-        ]
-        .iter()
-        .any(|pat| t.contains(pat.as_str()))
-    })
+        for (prefix, suffix) in [
+            ("input_id: ", ", stream_idx: Some(2)"),
+            ("input_id1: ", ", stream_idx1: Some(2)"),
+            ("input_id2: Some(", "), stream_idx2: Some(2)"),
+        ] {
+            let mut rest = t.as_str();
+            while let Some(pos) = rest.find(suffix) {
+                let before = &rest[..pos];
+                if let Some(ppos) = before.rfind(prefix) {
+                    if let Ok(id) = before[ppos + prefix.len()..].parse::<u32>() {
+                        consumed.insert(id);
+                    }
+                }
+                rest = &rest[pos + suffix.len()..];
+            }
+        }
+    }
+    consumed
 }
 
 fn parse_to_nodes_graph_inner(
     program_graph: &ProgramGraph,
     op_groups: Option<&std::collections::HashMap<u32, u32>>,
 ) -> Vec<Box<dyn crate::compiler::graph::nodes::Node>> {
-    let mut nodes: Vec<Box<dyn crate::compiler::graph::nodes::Node>> = Vec::new();
+    let mut nodes: Vec<Box<dyn crate::compiler::graph::nodes::Node>> = Vec::with_capacity(program_graph.operators.len());
+    let mut consumed_scan_indices: Option<std::collections::HashSet<u32>> = None;
 
     let mut input_channels: std::collections::HashMap<(u32, u32), Vec<ChannelID>> =
         std::collections::HashMap::new();
@@ -962,6 +977,19 @@ fn parse_to_nodes_graph_inner(
                                 TypelessFunction {
                                     operations: vec![(
                                         crate::compiler::graph::function::Operation::Max(
+                                            BaseOp::Variable(0, ValueType::Float),
+                                            BaseOp::Variable(1, ValueType::Float),
+                                        ),
+                                        vec![0],
+                                    )],
+                                    n_inputs: 2,
+                                    n_outputs: 1,
+                                }
+                            }
+                            step_perf_ir_proto::elemto_elem_func::ElemElemFn::Leq(_) => {
+                                TypelessFunction {
+                                    operations: vec![(
+                                        crate::compiler::graph::function::Operation::Leq(
                                             BaseOp::Variable(0, ValueType::Float),
                                             BaseOp::Variable(1, ValueType::Float),
                                         ),
@@ -2699,7 +2727,10 @@ fn parse_to_nodes_graph_inner(
                 // `scan_index_is_consumed`. Creating it unconditionally burned
                 // a ChannelID per Scan even when pruned, shifting every later
                 // ID and perturbing placement across the whole graph.
-                let output_index = if scan_index_is_consumed(program_graph, operation.id) {
+                let output_index = if consumed_scan_indices
+                    .get_or_insert_with(|| collect_consumed_scan_indices(program_graph))
+                    .contains(&operation.id)
+                {
                     Some(get_or_create_output!(operation.id, 2))
                 } else {
                     None
@@ -3247,18 +3278,23 @@ fn topological_sort_nodes(nodes: NodeVec) -> NodeVec {
 
     // Nodes not reachable in topo order (cycles or disconnected) go at the end
     if order.len() < n {
-        let in_order: HashSet<usize> = order.iter().cloned().collect();
+        let mut in_order = vec![false; n];
+        for &idx in &order {
+            in_order[idx] = true;
+        }
         for i in 0..n {
-            if !in_order.contains(&i) {
+            if !in_order[i] {
                 order.push(i);
             }
         }
     }
 
-    let mut indexed: Vec<(usize, Box<dyn crate::compiler::graph::nodes::Node>)> =
-        nodes.into_iter().enumerate().collect();
-    indexed.sort_by_key(|(i, _)| order.iter().position(|&o| o == *i).unwrap_or(*i));
-    indexed.into_iter().map(|(_, n)| n).collect()
+    let mut slots: Vec<Option<Box<dyn crate::compiler::graph::nodes::Node>>> =
+        nodes.into_iter().map(Some).collect();
+    order
+        .into_iter()
+        .map(|idx| slots[idx].take().unwrap())
+        .collect()
 }
 
 /// Forward-propagate output stream shapes through a topologically-sorted graph.
@@ -3399,7 +3435,30 @@ pub fn load_graph_before_downtile_with_groups_and_options(
     file_name: &str,
     options: GraphLoadOptions,
 ) -> (NodeVec, std::collections::HashMap<u32, u32>) {
+    let (nodes, op_group, _) =
+        load_graph_before_downtile_with_groups_phases_and_options(file_name, options);
+    (nodes, op_group)
+}
+
+/// Like [`load_graph_before_downtile_with_groups_and_options`], also returning
+/// any `ProgramGraph.phases` declarations from the same single protobuf decode.
+pub fn load_graph_before_downtile_with_groups_phases_and_options(
+    file_name: &str,
+    options: GraphLoadOptions,
+) -> (
+    NodeVec,
+    std::collections::HashMap<u32, u32>,
+    Vec<crate::phased_pnr::PhaseSpec>,
+) {
     let mut program_graph = decode_program_graph(file_name);
+    let declared_phases: Vec<crate::phased_pnr::PhaseSpec> = program_graph
+        .phases
+        .iter()
+        .map(|p| crate::phased_pnr::PhaseSpec {
+            name: p.name.clone(),
+            group_ids: vec![p.group_id],
+        })
+        .collect();
     if !options.linear_load_shape_overrides.is_empty() {
         apply_linear_load_shape_overrides(&mut program_graph, &options.linear_load_shape_overrides)
             .unwrap_or_else(|e| panic!("linear_load_shape_overrides: {e}"));
@@ -3412,7 +3471,7 @@ pub fn load_graph_before_downtile_with_groups_and_options(
         .collect();
 
     let nodes = parse_to_nodes_graph_with_groups(&program_graph, &op_group);
-    (finish_pre_downtile_load(nodes), op_group)
+    (finish_pre_downtile_load(nodes), op_group, declared_phases)
 }
 
 /// Load a protobuf file, parse it, downtile, and run cleanup passes
@@ -3564,11 +3623,10 @@ pub fn run_packing(nodes: NodeVec) -> (NodeVec, PackedGroups) {
 /// Write a DOT graph with packed groups highlighted in unique colors.
 pub fn write_packing_dot(file_name: &str, nodes: &NodeVec, packed_groups: &PackedGroups) {
     use crate::compiler::dot::graph_dot::DotGenerator;
-    use std::collections::HashMap;
 
     let mut dot_gen = DotGenerator::new(false);
     dot_gen.generate_dot_graph(nodes, None);
-    let mut dot_content = dot_gen.to_string();
+    let dot_content = dot_gen.to_string();
 
     // Generate a unique color for each group using HSV color space
     fn generate_color(index: usize, total: usize) -> String {
@@ -3617,66 +3675,87 @@ pub fn write_packing_dot(file_name: &str, nodes: &NodeVec, packed_groups: &Packe
         format!("#{:02X}{:02X}{:02X}", r, g, b)
     }
 
-    // Create a map of node_idx -> (group_idx, group_size)
-    let mut node_to_group: HashMap<usize, (usize, usize)> = HashMap::new();
+    // Precompute per-group colors in O(G) and node_idx -> group_idx in O(N).
+    let non_singleton_total = packed_groups
+        .iter()
+        .filter(|(_name, indices, _types)| indices.len() > 1)
+        .count();
+    let mut non_singleton_pos = 0usize;
+    let group_colors: Vec<String> = packed_groups
+        .iter()
+        .map(|(_name, indices, _types)| {
+            if indices.len() == 1 {
+                "lightgrey".to_string()
+            } else {
+                let c = generate_color(non_singleton_pos, non_singleton_total);
+                non_singleton_pos += 1;
+                c
+            }
+        })
+        .collect();
+
+    let mut node_to_group: Vec<Option<(usize, usize)>> = vec![None; nodes.len()];
+    let mut packed_node_count = 0usize;
     for (group_idx, (_name, indices, _types)) in packed_groups.iter().enumerate() {
         let group_size = indices.len();
         for &idx in indices {
-            node_to_group.insert(idx, (group_idx, group_size));
+            if idx < node_to_group.len() {
+                if node_to_group[idx].is_none() {
+                    packed_node_count += 1;
+                }
+                node_to_group[idx] = Some((group_idx, group_size));
+            }
         }
     }
 
     println!(
         "Highlighting {} packed nodes across {} groups...",
-        node_to_group.len(),
+        packed_node_count,
         packed_groups.len()
     );
+    println!("Non-singleton groups: {}", non_singleton_total);
 
-    // Count non-singleton groups for color generation
-    let non_singleton_groups: Vec<usize> = packed_groups
-        .iter()
-        .enumerate()
-        .filter(|(_, (_name, indices, _))| indices.len() > 1)
-        .map(|(idx, _)| idx)
-        .collect();
-
-    println!("Non-singleton groups: {}", non_singleton_groups.len());
-
-    // Modify the DOT content to highlight packed nodes
-    for (&node_idx, &(group_idx, group_size)) in &node_to_group {
-        let color = if group_size == 1 {
-            "lightgrey".to_string()
-        } else {
-            let position = non_singleton_groups
-                .iter()
-                .position(|&g| g == group_idx)
-                .unwrap();
-            generate_color(position, non_singleton_groups.len())
+    // Single O(L) pass over `dot_content` to inject style attributes into node lines.
+    let mut out = String::with_capacity(dot_content.len() + packed_node_count * 48);
+    let mut pos = 0usize;
+    while pos < dot_content.len() {
+        let line_end = match dot_content[pos..].find('\n') {
+            Some(rel) => pos + rel + 1,
+            None => dot_content.len(),
         };
-
-        let search_pattern = format!("  {} [label=", node_idx);
-
-        if let Some(start_pos) = dot_content.find(&search_pattern) {
-            if let Some(relative_end) = dot_content[start_pos..].find("\"];") {
-                let end_pos = start_pos + relative_end;
-                let insertion_point = end_pos + 1;
-                let style_attrs =
-                    format!(", style=filled, fillcolor=\"{}\", penwidth=2", color);
-                dot_content.insert_str(insertion_point, &style_attrs);
-
-                if group_idx % 20 == 0 {
-                    println!(
-                        "  Highlighted node {} (group {}, size {})",
-                        node_idx, group_idx, group_size
-                    );
+        let line = &dot_content[pos..line_end];
+        let mut injected = false;
+        if let Some(rest) = line.strip_prefix("  ") {
+            let num_len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+            if num_len > 0 && rest[num_len..].starts_with(" [label=") {
+                if let Ok(node_idx) = rest[..num_len].parse::<usize>() {
+                    if let Some((group_idx, _group_size)) =
+                        node_to_group.get(node_idx).copied().flatten()
+                    {
+                        if let Some(rel_end) = dot_content[pos..].find("\"];") {
+                            let split = pos + rel_end + 1;
+                            out.push_str(&dot_content[pos..split]);
+                            out.push_str(", style=filled, fillcolor=\"");
+                            out.push_str(&group_colors[group_idx]);
+                            out.push_str("\", penwidth=2");
+                            let after_end = match dot_content[split..].find('\n') {
+                                Some(rel) => split + rel + 1,
+                                None => dot_content.len(),
+                            };
+                            out.push_str(&dot_content[split..after_end]);
+                            pos = after_end;
+                            injected = true;
+                        }
+                    }
                 }
-            } else {
-                println!("  Could not find closing bracket for node {}", node_idx);
             }
-        } else {
-            println!("  Could not find node {} in DOT content", node_idx);
+        }
+        if !injected {
+            out.push_str(line);
+            pos = line_end;
         }
     }
+    let dot_content = out;
 
     println!("\nWriting highlighted DOT graph...");
     let dot_path = format!("{}_packing.dot", file_name);

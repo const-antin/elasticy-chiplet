@@ -495,6 +495,104 @@ pub fn pmu_holds_whole_stream(nodes: &[Box<dyn Node>], nid: usize) -> bool {
         && tiles < crate::phased_pnr::pmu_on_chip_entries()
 }
 
+fn group_all_data_behind_pmu_with_map(
+    nodes: &[Box<dyn Node>],
+    group_node_ids: &[usize],
+    ch_producer: &HashMap<ChannelID, usize>,
+) -> bool {
+    use crate::compiler::passes::packing::node_to_nodetype;
+
+    let is_pmu = |nid: usize| matches!(node_to_nodetype(&nodes[nid]), NodeType::PMU);
+    if !group_node_ids.iter().copied().any(is_pmu) {
+        return false;
+    }
+
+    for &nid in group_node_ids {
+        if is_pmu(nid) {
+            continue;
+        }
+        let inputs = nodes[nid].get_inputs();
+        if inputs.is_empty() {
+            return false;
+        }
+        for ch in inputs {
+            match ch_producer.get(&ch) {
+                Some(&p) if group_node_ids.contains(&p) => {}
+                _ => return false,
+            }
+        }
+    }
+    true
+}
+
+fn proven_input_shape_with_map(
+    nodes: &[Box<dyn Node>],
+    channel: ChannelID,
+    ch_producer: &HashMap<ChannelID, usize>,
+    ch_producer_multi: &HashSet<ChannelID>,
+    seen: &mut HashSet<ChannelID>,
+) -> Option<Vec<usize>> {
+    use crate::compiler::graph::{nodes::{AddressReader, Broadcast}, tile::SymTileDim};
+    if !seen.insert(channel) || ch_producer_multi.contains(&channel) {
+        return None;
+    }
+    let &pidx = ch_producer.get(&channel)?;
+    let producer = &nodes[pidx];
+    if let Some(reader) = producer.as_any().downcast_ref::<AddressReader>() {
+        if reader.out_shape_tiled.is_empty() {
+            return None;
+        }
+        return reader.out_shape_tiled.iter().map(|d| match d {
+            SymTileDim::Static(v) if *v > 0 => Some(*v), _ => None,
+        }).collect();
+    }
+    if let Some(broadcast) = producer.as_any().downcast_ref::<Broadcast>() {
+        return proven_input_shape_with_map(nodes, broadcast.input, ch_producer, ch_producer_multi, seen);
+    }
+    None
+}
+
+fn pmu_holds_whole_stream_with_maps(
+    nodes: &[Box<dyn Node>],
+    nid: usize,
+    ch_producer: &HashMap<ChannelID, usize>,
+    ch_producer_multi: &HashSet<ChannelID>,
+    ch_consumers: &HashMap<ChannelID, Vec<usize>>,
+) -> bool {
+    use crate::compiler::graph::nodes::Bufferize;
+    use crate::compiler::passes::config_gen::config::STOP_TOKEN_MAX;
+    let Some(b) = nodes[nid].as_any().downcast_ref::<Bufferize>() else { return false; };
+    if b.passthrough { return false; }
+    if b.rank == STOP_TOKEN_MAX as usize { return true; }
+    if b.rank == 0 || b.rank > STOP_TOKEN_MAX as usize || b.accum_rank.is_some()
+        || b.accum_fn.is_some() || b.retile.is_some() || b.retile_tile_dims.is_some()
+        || b.parallel_reorder.is_some() || b.transpose || !b.permute.is_empty()
+        || b.token_outputs.len() != 1 || b.token_requests != b.token_outputs
+        || b.data_inputs.len() != 1 || b.data_outputs.len() != 1 {
+        return false;
+    }
+    for ch in &b.token_outputs {
+        if let Some(readers) = ch_consumers.get(ch) {
+            if readers.iter().any(|&other| other != nid) {
+                return false;
+            }
+        }
+    }
+    let Some(shape) = proven_input_shape_with_map(
+        nodes, b.data_inputs[0], ch_producer, ch_producer_multi, &mut HashSet::new()
+    ) else { return false; };
+    let split = shape.len().saturating_sub(b.rank);
+    let product = |dims: &[usize]| dims.iter().try_fold(1usize, |a, &d| a.checked_mul(d));
+    let (Some(chunks), Some(chunk_tiles), Some(tiles)) =
+        (product(&shape[..split]), product(&shape[split..]), product(&shape))
+        else { return false; };
+    if b.size_hint.is_some_and(|hint| hint != 0 && usize::from(hint) != chunk_tiles) {
+        return false;
+    }
+    chunks == 1 && chunks <= b.storage_limit.unwrap_or(5) as usize
+        && tiles < crate::phased_pnr::pmu_on_chip_entries()
+}
+
 ///
 /// Returns `group -> set of contexts that group must ALSO be reserved
 /// for`, meant to be unioned into [`detect_cross_context_blocking`]'s
@@ -504,29 +602,44 @@ pub fn detect_consumer_side_backward_blocking(
     packed_groups: &[(String, Vec<usize>, Vec<NodeType>)],
     group_context: &HashMap<usize, usize>,
 ) -> HashMap<usize, HashSet<usize>> {
+    use crate::compiler::passes::packing::node_to_nodetype;
 
-    let mut node_to_group: HashMap<usize, usize> = HashMap::new();
+    let mut node_to_group: Vec<usize> = vec![usize::MAX; nodes.len()];
     for (gid, (_, node_ids, _)) in packed_groups.iter().enumerate() {
         for &nid in node_ids {
-            node_to_group.insert(nid, gid);
+            if nid < node_to_group.len() {
+                node_to_group[nid] = gid;
+            }
         }
     }
 
-    let mut ch_consumer: HashMap<ChannelID, usize> = HashMap::new();
+    let mut ch_producer: HashMap<ChannelID, usize> = HashMap::with_capacity(nodes.len() * 2);
+    let mut ch_producer_multi: HashSet<ChannelID> = HashSet::new();
+    let mut ch_consumer: HashMap<ChannelID, usize> = HashMap::with_capacity(nodes.len() * 2);
+    let mut ch_consumers_all: HashMap<ChannelID, Vec<usize>> = HashMap::with_capacity(nodes.len() * 2);
     for (nidx, node) in nodes.iter().enumerate() {
+        for ch in node.get_outputs() {
+            if ch_producer.insert(ch, nidx).is_some() {
+                ch_producer_multi.insert(ch);
+            }
+        }
         for ch in node.get_inputs() {
             ch_consumer.insert(ch, nidx);
+            ch_consumers_all.entry(ch).or_default().push(nidx);
         }
     }
 
+    let mut prod_pmu_cache: Vec<Option<bool>> = vec![None; packed_groups.len()];
+    let mut cons_whole_cache: Vec<Option<bool>> = vec![None; nodes.len()];
     let mut backward: HashMap<usize, HashSet<usize>> = HashMap::new();
     for (nidx, node) in nodes.iter().enumerate() {
-        let Some(&src_group) = node_to_group.get(&nidx) else { continue };
+        let src_group = node_to_group[nidx];
+        if src_group == usize::MAX { continue; }
         let Some(&src_ctx) = group_context.get(&src_group) else { continue };
         for ch in node.get_outputs() {
             let Some(&cons_node) = ch_consumer.get(&ch) else { continue };
-            let Some(&dst_group) = node_to_group.get(&cons_node) else { continue };
-            if dst_group == src_group {
+            let dst_group = node_to_group[cons_node];
+            if dst_group == usize::MAX || dst_group == src_group {
                 continue;
             }
             let Some(&dst_ctx) = group_context.get(&dst_group) else { continue };
@@ -534,14 +647,26 @@ pub fn detect_consumer_side_backward_blocking(
                 continue;
             }
 
-            let prod_is_pmu =
-                group_is_forward_holding_buffer(nodes, &packed_groups[src_group].1);
+            let prod_is_pmu = *prod_pmu_cache[src_group].get_or_insert_with(|| {
+                let gnodes = &packed_groups[src_group].1;
+                group_all_data_behind_pmu_with_map(nodes, gnodes, &ch_producer)
+                    && gnodes.iter().copied()
+                        .filter(|&nid| matches!(node_to_nodetype(&nodes[nid]), NodeType::PMU))
+                        .all(|nid| pmu_holds_whole_stream_with_maps(
+                            nodes, nid, &ch_producer, &ch_producer_multi, &ch_consumers_all
+                        ))
+            });
             if prod_is_pmu {
                 continue;
             }
             // Match phase_concat's per-edge test: entering a metadata bypass
             // beside a PMU does not mean this value reaches PMU storage.
-            if pmu_holds_whole_stream(nodes, cons_node) {
+            let cons_holds = *cons_whole_cache[cons_node].get_or_insert_with(|| {
+                pmu_holds_whole_stream_with_maps(
+                    nodes, cons_node, &ch_producer, &ch_producer_multi, &ch_consumers_all
+                )
+            });
+            if cons_holds {
                 backward.entry(dst_group).or_default().insert(src_ctx);
             }
         }
@@ -558,11 +683,13 @@ pub fn extract_problem(
     nodes: &Vec<Box<dyn Node>>,
     packed_groups: &Vec<(String, Vec<usize>, Vec<NodeType>)>,
 ) -> (Vec<GroupInfo>, Vec<Connection>) {
-    // Build node_id -> group_id map
-    let mut node_to_group: HashMap<usize, usize> = HashMap::new();
+    // Build dense node_id -> group_id table
+    let mut node_to_group: Vec<usize> = vec![usize::MAX; nodes.len()];
     for (gid, (_name, node_ids, _nts)) in packed_groups.iter().enumerate() {
         for &nid in node_ids {
-            node_to_group.insert(nid, gid);
+            if nid < node_to_group.len() {
+                node_to_group[nid] = gid;
+            }
         }
     }
 
@@ -579,8 +706,8 @@ pub fn extract_problem(
         .collect();
 
     // Build channel -> producer_node and channel -> consumer_node maps
-    let mut channel_producer: HashMap<ChannelID, usize> = HashMap::new();
-    let mut channel_consumer: HashMap<ChannelID, usize> = HashMap::new();
+    let mut channel_producer: HashMap<ChannelID, usize> = HashMap::with_capacity(nodes.len() * 2);
+    let mut channel_consumer: HashMap<ChannelID, usize> = HashMap::with_capacity(nodes.len() * 2);
     for (nidx, node) in nodes.iter().enumerate() {
         for ch in node.get_outputs() {
             channel_producer.insert(ch, nidx);
@@ -593,18 +720,16 @@ pub fn extract_problem(
     let scan_volumes = scan_traffic::volumes(nodes,true);
     let scan_contexts = scan_traffic::contexts();
     let trace_volumes = read_trace_volumes();
-    // Count inter-group edges
-    let mut edge_weights: HashMap<(usize, usize), u32> = HashMap::new();
-    let mut traffic_volumes: HashMap<(usize, usize), u64> = HashMap::new();
+    // Count inter-group edges in a single HashMap
+    let mut edges: HashMap<(usize, usize), (u32, u64)> = HashMap::with_capacity(packed_groups.len() * 2);
     for (ch, &prod_node) in &channel_producer {
         if let Some(&cons_node) = channel_consumer.get(ch) {
-            let prod_group = node_to_group.get(&prod_node);
-            let cons_group = node_to_group.get(&cons_node);
-            if let (Some(&pg), Some(&cg)) = (prod_group, cons_group) {
-                if pg != cg {
-                    *edge_weights.entry((pg, cg)).or_insert(0) += 1;
-                    let volume = if nodes[prod_node].get_meta().context.is_some_and(|c| scan_contexts.contains(&c)) && scan_volumes.is_some() {
-                        *scan_volumes.as_ref().unwrap().get(ch).unwrap_or_else(||panic!("missing measured/inferred scan volume {ch:?} producer {}",nodes[prod_node].get_id())) + 1
+            let pg = node_to_group[prod_node];
+            let cg = node_to_group[cons_node];
+            if pg != usize::MAX && cg != usize::MAX && pg != cg {
+                let volume = if let Some(sv) = &scan_volumes {
+                    if !scan_contexts.is_empty() && nodes[prod_node].get_meta().context.is_some_and(|c| scan_contexts.contains(&c)) {
+                        *sv.get(ch).unwrap_or_else(||panic!("missing measured/inferred scan volume {ch:?} producer {}",nodes[prod_node].get_id())) + 1
                     } else if let Some(trace) = &trace_volumes {
                         traced_channel_volume(*ch, &channel_producer, nodes, trace, &mut HashSet::new())
                             .unwrap_or_else(|e| panic!("{e}"))
@@ -613,17 +738,26 @@ pub fn extract_problem(
                             crate::compiler::graph::tile::SymTileDim::Static(n) => v.checked_mul(*n as u64),
                             _ => None,
                         })
-                    }).unwrap_or(1) };
-                    let sum = traffic_volumes.entry((pg, cg)).or_default();
-                    *sum = sum.saturating_add(volume);
-                }
+                    }).unwrap_or(1) }
+                } else if let Some(trace) = &trace_volumes {
+                    traced_channel_volume(*ch, &channel_producer, nodes, trace, &mut HashSet::new())
+                        .unwrap_or_else(|e| panic!("{e}"))
+                } else { nodes[prod_node].get_meta().out_shape.as_ref().and_then(|shape| {
+                    shape.iter().try_fold(1u64, |v, dim| match dim {
+                        crate::compiler::graph::tile::SymTileDim::Static(n) => v.checked_mul(*n as u64),
+                        _ => None,
+                    })
+                }).unwrap_or(1) };
+                let entry = edges.entry((pg, cg)).or_insert((0, 0));
+                entry.0 += 1;
+                entry.1 = entry.1.saturating_add(volume);
             }
         }
     }
 
-    let mut connections: Vec<Connection> = edge_weights
+    let mut connections: Vec<Connection> = edges
         .into_iter()
-        .map(|((src, dst), weight)| Connection { src, dst, weight, traffic_volume: traffic_volumes[&(src, dst)] })
+        .map(|((src, dst), (weight, traffic_volume))| Connection { src, dst, weight, traffic_volume })
         .collect();
 
     connections.sort_by_key(|e| (e.src, e.dst));
@@ -906,160 +1040,1036 @@ struct Link {
     c2: usize,
 }
 
+type UpperLayout = (usize, usize, usize, usize, usize, usize, usize, usize);
+type LinkTableKey = (usize, usize, Option<UpperLayout>);
+
+fn cached_link_table(rows: usize, cols: usize, upper: Option<UpperLayout>) -> std::sync::Arc<[Link]> {
+    use std::sync::{Arc, Mutex, OnceLock};
+    static CACHE: OnceLock<Mutex<HashMap<LinkTableKey, Arc<[Link]>>>> = OnceLock::new();
+    let key = (rows, cols, upper);
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = cache.lock().unwrap();
+    if let Some(tbl) = guard.get(&key) {
+        return Arc::clone(tbl);
+    }
+    let local_len = 4 * rows * cols;
+    let extra_len = upper.map_or(0, |(gy, gx, _, _, _, _, _, _)| 6 * gy * gx);
+    let mut links = Vec::with_capacity(local_len + extra_len);
+    for r in 0..rows {
+        for c in 0..cols {
+            links.push(Link { r1: r, c1: c, r2: r, c2: c + 1 });
+            links.push(Link { r1: r, c1: c, r2: r, c2: c.wrapping_sub(1) });
+            links.push(Link { r1: r, c1: c, r2: r + 1, c2: c });
+            links.push(Link { r1: r, c1: c, r2: r.wrapping_sub(1), c2: c });
+        }
+    }
+    if let Some((gy, gx, h, w, cr, cc, gr, gc)) = upper {
+        for cy in 0..gy {
+            for cx in 0..gx {
+                let ur = cy * h + cr;
+                let uc = cx * w + cc;
+                links.push(Link { r1: ur, c1: uc, r2: ur, c2: uc + w });
+                links.push(Link { r1: ur, c1: uc, r2: ur, c2: uc.wrapping_sub(w) });
+                links.push(Link { r1: ur, c1: uc, r2: ur + h, c2: uc });
+                links.push(Link { r1: ur, c1: uc, r2: ur.wrapping_sub(h), c2: uc });
+            }
+        }
+        for cy in 0..gy {
+            for cx in 0..gx {
+                let ur = cy * h + cr;
+                let uc = cx * w + cc;
+                let g_r = cy * h + gr;
+                let g_c = cx * w + gc;
+                links.push(Link { r1: g_r, c1: g_c, r2: ur, c2: uc });
+                links.push(Link { r1: ur, c1: uc, r2: g_r, c2: g_c });
+            }
+        }
+    }
+    let arc: Arc<[Link]> = Arc::from(links);
+    guard.insert(key, Arc::clone(&arc));
+    arc
+}
+
+const USAGE_HIST_LEN: usize = 256;
+
+/// Dense flat link-usage map with O(1) incremental congestion tracking and
+/// drop-in `HashMap<Link, u32>` read API compatibility.
+#[derive(Clone)]
+struct LinkUsageMap {
+    rows: usize,
+    cols: usize,
+    upper: Option<UpperLayout>,
+    dense: Vec<u32>,
+    links: std::sync::Arc<[Link]>,
+    extra: HashMap<Link, u32>,
+    hist: Vec<u32>,
+    active_links: usize,
+    congested_links: usize,
+    total_congestion: u32,
+    max_usage: u32,
+    max_usage_count: u32,
+}
+
+impl LinkUsageMap {
+    fn empty() -> Self {
+        Self {
+            rows: 0,
+            cols: 0,
+            upper: None,
+            dense: Vec::new(),
+            links: std::sync::Arc::from(Vec::new()),
+            extra: HashMap::new(),
+            hist: Vec::new(),
+            active_links: 0,
+            congested_links: 0,
+            total_congestion: 0,
+            max_usage: 0,
+            max_usage_count: 0,
+        }
+    }
+
+    fn for_dims(rows: usize, cols: usize, upper: Option<UpperLayout>) -> Self {
+        let links = cached_link_table(rows, cols, upper);
+        let dense = vec![0u32; links.len()];
+        Self {
+            rows,
+            cols,
+            upper,
+            dense,
+            links,
+            extra: HashMap::new(),
+            hist: vec![0u32; USAGE_HIST_LEN],
+            active_links: 0,
+            congested_links: 0,
+            total_congestion: 0,
+            max_usage: 0,
+            max_usage_count: 0,
+        }
+    }
+
+    #[allow(dead_code)]
+    fn clear(&mut self) {
+        self.dense.fill(0);
+        self.extra.clear();
+        self.hist.fill(0);
+        self.active_links = 0;
+        self.congested_links = 0;
+        self.total_congestion = 0;
+        self.max_usage = 0;
+        self.max_usage_count = 0;
+    }
+
+    #[inline]
+    fn link_to_dense_idx(&self, l: Link) -> Option<usize> {
+        if self.rows == 0 {
+            return None;
+        }
+        let dr = l.r1.abs_diff(l.r2);
+        let dc = l.c1.abs_diff(l.c2);
+        if dr + dc == 1 && l.r1 < self.rows && l.c1 < self.cols && l.r2 < self.rows && l.c2 < self.cols {
+            let dir = if l.c2 > l.c1 {
+                0
+            } else if l.c2 < l.c1 {
+                1
+            } else if l.r2 > l.r1 {
+                2
+            } else {
+                3
+            };
+            return Some(((l.r1 * self.cols + l.c1) << 2) | dir);
+        }
+        if let Some((gy, gx, h, w, cr, cc, gr, gc)) = self.upper {
+            let cy1 = l.r1 / h;
+            let cx1 = l.c1 / w;
+            let cy2 = l.r2 / h;
+            let cx2 = l.c2 / w;
+            if cy1 < gy && cx1 < gx && cy2 < gy && cx2 < gx {
+                let lr1 = l.r1 % h;
+                let lc1 = l.c1 % w;
+                let lr2 = l.r2 % h;
+                let lc2 = l.c2 % w;
+                if lr1 == cr && lc1 == cc && lr2 == cr && lc2 == cc
+                    && cy1.abs_diff(cy2) + cx1.abs_diff(cx2) == 1
+                {
+                    let dir = if cx2 > cx1 {
+                        0
+                    } else if cx2 < cx1 {
+                        1
+                    } else if cy2 > cy1 {
+                        2
+                    } else {
+                        3
+                    };
+                    return Some(4 * self.rows * self.cols + (((cy1 * gx + cx1) << 2) | dir));
+                }
+                if cy1 == cy2 && cx1 == cx2 {
+                    if lr1 == gr && lc1 == gc && lr2 == cr && lc2 == cc {
+                        return Some(4 * self.rows * self.cols + 4 * gy * gx + ((cy1 * gx + cx1) << 1));
+                    }
+                    if lr1 == cr && lc1 == cc && lr2 == gr && lc2 == gc {
+                        return Some(4 * self.rows * self.cols + 4 * gy * gx + (((cy1 * gx + cx1) << 1) | 1));
+                    }
+                }
+            }
+        }
+        None
+    }
+
+    #[inline]
+    fn record_inc(&mut self, old: u32, new: u32) {
+        if !self.hist.is_empty() {
+            if old > 0 && (old as usize) < USAGE_HIST_LEN {
+                self.hist[old as usize] -= 1;
+            }
+            if (new as usize) < USAGE_HIST_LEN {
+                self.hist[new as usize] += 1;
+            }
+        }
+        if old == 0 && new > 0 {
+            self.active_links += 1;
+        }
+        if old <= 1 && new > 1 {
+            self.congested_links += 1;
+        }
+        self.total_congestion = self.total_congestion - old.saturating_sub(1) + new.saturating_sub(1);
+        if new > self.max_usage {
+            self.max_usage = new;
+            self.max_usage_count = 1;
+        } else if new == self.max_usage && old < self.max_usage {
+            self.max_usage_count += 1;
+        }
+    }
+
+    #[inline]
+    fn record_dec(&mut self, old: u32, new: u32) {
+        if !self.hist.is_empty() {
+            if (old as usize) < USAGE_HIST_LEN {
+                self.hist[old as usize] -= 1;
+            }
+            if new > 0 && (new as usize) < USAGE_HIST_LEN {
+                self.hist[new as usize] += 1;
+            }
+        }
+        if old > 0 && new == 0 {
+            self.active_links -= 1;
+        }
+        if old > 1 && new <= 1 {
+            self.congested_links -= 1;
+        }
+        self.total_congestion = self.total_congestion - old.saturating_sub(1) + new.saturating_sub(1);
+        if old == self.max_usage && new < self.max_usage {
+            self.max_usage_count -= 1;
+        }
+    }
+
+    #[inline]
+    fn add_dense(&mut self, idx: usize, weight: u32) {
+        if weight == 0 { return; }
+        let old = self.dense[idx];
+        let new = old + weight;
+        self.dense[idx] = new;
+        self.record_inc(old, new);
+    }
+
+    #[inline]
+    fn sub_dense(&mut self, idx: usize, weight: u32) {
+        let old = self.dense[idx];
+        assert!(old > 0, "unroute of absent link");
+        let new = old.checked_sub(weight).expect("unroute underflow");
+        self.dense[idx] = new;
+        self.record_dec(old, new);
+    }
+
+    #[inline]
+    fn add_link(&mut self, link: Link, weight: u32) {
+        if weight == 0 { return; }
+        if let Some(idx) = self.link_to_dense_idx(link) {
+            self.add_dense(idx, weight);
+        } else {
+            let entry = self.extra.entry(link).or_default();
+            let old = *entry;
+            let new = old + weight;
+            *entry = new;
+            self.record_inc(old, new);
+        }
+    }
+
+    #[inline]
+    fn sub_link(&mut self, link: Link, weight: u32) {
+        if let Some(idx) = self.link_to_dense_idx(link) {
+            self.sub_dense(idx, weight);
+        } else {
+            let u = self.extra.get_mut(&link).expect("unroute of absent link");
+            let old = *u;
+            let new = old.checked_sub(weight).expect("unroute underflow");
+            *u = new;
+            if new == 0 {
+                self.extra.remove(&link);
+            }
+            self.record_dec(old, new);
+        }
+    }
+
+    #[inline]
+    fn scan_max_usage(&self) -> (u32, u32) {
+        let mut max_u = 0u32;
+        for &u in &self.dense {
+            if u > max_u {
+                max_u = u;
+            }
+        }
+        for &u in self.extra.values() {
+            if u > max_u {
+                max_u = u;
+            }
+        }
+        if max_u == 0 {
+            return (0, 0);
+        }
+        let mut count = 0u32;
+        for &u in &self.dense {
+            count += u32::from(u == max_u);
+        }
+        for &u in self.extra.values() {
+            count += u32::from(u == max_u);
+        }
+        (max_u, count)
+    }
+
+    #[inline]
+    fn resolve_max_usage(&self) -> (u32, u32) {
+        if !self.hist.is_empty() && (self.max_usage as usize) < USAGE_HIST_LEN {
+            let mut m = self.max_usage as usize;
+            while m > 0 && self.hist[m] == 0 {
+                m -= 1;
+            }
+            (m as u32, if m > 0 { self.hist[m] } else { 0 })
+        } else {
+            self.scan_max_usage()
+        }
+    }
+
+    #[inline]
+    fn refresh_max_if_dirty(&mut self) {
+        if self.max_usage_count == 0 && self.max_usage > 0 {
+            let (m, c) = self.resolve_max_usage();
+            self.max_usage = m;
+            self.max_usage_count = c;
+        }
+    }
+
+    fn get(&self, link: &Link) -> Option<&u32> {
+        if let Some(idx) = self.link_to_dense_idx(*link) {
+            let u = &self.dense[idx];
+            if *u > 0 { Some(u) } else { None }
+        } else {
+            self.extra.get(link)
+        }
+    }
+
+    #[allow(dead_code)]
+    fn is_empty(&self) -> bool {
+        self.active_links == 0
+    }
+
+    fn values(&self) -> LinkUsageValues<'_> {
+        LinkUsageValues {
+            dense: &self.dense,
+            idx: 0,
+            extra: self.extra.values(),
+        }
+    }
+
+    fn iter(&self) -> LinkUsageIter<'_> {
+        LinkUsageIter {
+            links: &self.links,
+            dense: &self.dense,
+            idx: 0,
+            extra: self.extra.iter(),
+        }
+    }
+}
+
+struct LinkUsageValues<'a> {
+    dense: &'a [u32],
+    idx: usize,
+    extra: std::collections::hash_map::Values<'a, Link, u32>,
+}
+
+impl<'a> Iterator for LinkUsageValues<'a> {
+    type Item = &'a u32;
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.idx < self.dense.len() {
+            let i = self.idx;
+            self.idx += 1;
+            if self.dense[i] > 0 {
+                return Some(&self.dense[i]);
+            }
+        }
+        self.extra.next()
+    }
+}
+
+struct LinkUsageIter<'a> {
+    links: &'a [Link],
+    dense: &'a [u32],
+    idx: usize,
+    extra: std::collections::hash_map::Iter<'a, Link, u32>,
+}
+
+impl<'a> Iterator for LinkUsageIter<'a> {
+    type Item = (&'a Link, &'a u32);
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.idx < self.dense.len() {
+            let i = self.idx;
+            self.idx += 1;
+            if self.dense[i] > 0 {
+                return Some((&self.links[i], &self.dense[i]));
+            }
+        }
+        self.extra.next()
+    }
+}
+
+struct LinkUsageIntoIter {
+    links: std::sync::Arc<[Link]>,
+    dense: Vec<u32>,
+    idx: usize,
+    extra: std::collections::hash_map::IntoIter<Link, u32>,
+}
+
+impl Iterator for LinkUsageIntoIter {
+    type Item = (Link, u32);
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        while self.idx < self.dense.len() {
+            let i = self.idx;
+            self.idx += 1;
+            let u = self.dense[i];
+            if u > 0 {
+                return Some((self.links[i], u));
+            }
+        }
+        self.extra.next()
+    }
+}
+
+impl<'a> IntoIterator for &'a LinkUsageMap {
+    type Item = (&'a Link, &'a u32);
+    type IntoIter = LinkUsageIter<'a>;
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl IntoIterator for LinkUsageMap {
+    type Item = (Link, u32);
+    type IntoIter = LinkUsageIntoIter;
+    fn into_iter(self) -> Self::IntoIter {
+        LinkUsageIntoIter {
+            links: self.links,
+            dense: self.dense,
+            idx: 0,
+            extra: self.extra.into_iter(),
+        }
+    }
+}
+
+impl std::ops::Index<&Link> for LinkUsageMap {
+    type Output = u32;
+    fn index(&self, link: &Link) -> &Self::Output {
+        self.get(link).expect("no entry found for link")
+    }
+}
+
+impl PartialEq for LinkUsageMap {
+    fn eq(&self, other: &Self) -> bool {
+        if self.active_links != other.active_links {
+            return false;
+        }
+        if self.rows == other.rows
+            && self.cols == other.cols
+            && self.upper == other.upper
+            && self.dense.len() == other.dense.len()
+        {
+            self.dense == other.dense && self.extra == other.extra
+        } else {
+            self.iter().all(|(l, &w)| other.get(l) == Some(&w))
+        }
+    }
+}
+
+impl Eq for LinkUsageMap {}
+
+impl fmt::Debug for LinkUsageMap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_map().entries(self.iter()).finish()
+    }
+}
+
 /// Congestion tracker: counts usage per link.
 #[derive(Clone)]
 struct CongestionMap {
-    usage: HashMap<Link, u32>,
-    // (local height, local width, COMM row, COMM column). Upper links connect
-    // adjacent COMM nodes; they never consume the intermediate local mesh.
+    usage: LinkUsageMap,
+    // (local height, local width, COMM row, COMM column, gateway row, gateway col).
+    // Upper links connect adjacent COMM nodes; they never consume the intermediate local mesh.
     hierarchy: Option<(usize, usize, usize, usize, usize, usize)>,
 }
 
 impl CongestionMap {
-    fn new() -> Self { Self { usage: HashMap::new(), hierarchy: None } }
+    fn new() -> Self {
+        Self { usage: LinkUsageMap::empty(), hierarchy: None }
+    }
     fn for_fabric(fabric: &CgraFabric) -> Self {
-        Self { usage: HashMap::new(), hierarchy: fabric.chiplets.as_ref().and_then(|t|
-            t.comm_offset.map(|(r,c)| (t.local_height,t.local_width,r,c,t.gateway_offset.0,t.gateway_offset.1))) }
+        let rows = fabric.rows();
+        let cols = fabric.cols();
+        let (hierarchy, upper) = match fabric.chiplets.as_ref() {
+            Some(t) => match t.comm_offset {
+                Some((r, c)) => {
+                    let h = t.local_height;
+                    let w = t.local_width;
+                    let (gr, gc) = t.gateway_offset;
+                    let hier = (h, w, r, c, gr, gc);
+                    let u = if h > 0 && w > 0 && t.grid_y * h >= rows && t.grid_x * w >= cols {
+                        Some((t.grid_y, t.grid_x, h, w, r, c, gr, gc))
+                    } else {
+                        None
+                    };
+                    (Some(hier), u)
+                }
+                None => (None, None),
+            },
+            None => (None, None),
+        };
+        Self { usage: LinkUsageMap::for_dims(rows, cols, upper), hierarchy }
     }
-    fn path(&self, a: (usize,usize), b: (usize,usize)) -> Vec<Link> {
-        fn xy(out: &mut Vec<Link>, mut a: (usize,usize), b: (usize,usize), stride: (usize,usize)) {
-            while a.1 != b.1 {
-                let c = if b.1 > a.1 { a.1+stride.1 } else { a.1-stride.1 };
-                out.push(Link { r1:a.0,c1:a.1,r2:a.0,c2:c }); a.1=c;
-            }
-            while a.0 != b.0 {
-                let r = if b.0 > a.0 { a.0+stride.0 } else { a.0-stride.0 };
-                out.push(Link { r1:a.0,c1:a.1,r2:r,c2:a.1 }); a.0=r;
+    #[inline]
+    fn xy_links(mut a: (usize, usize), b: (usize, usize), stride: (usize, usize), f: &mut impl FnMut(Link)) {
+        while a.1 != b.1 {
+            let c = if b.1 > a.1 { a.1 + stride.1 } else { a.1 - stride.1 };
+            f(Link { r1: a.0, c1: a.1, r2: a.0, c2: c });
+            a.1 = c;
+        }
+        while a.0 != b.0 {
+            let r = if b.0 > a.0 { a.0 + stride.0 } else { a.0 - stride.0 };
+            f(Link { r1: a.0, c1: a.1, r2: r, c2: a.1 });
+            a.0 = r;
+        }
+    }
+    #[inline]
+    fn for_each_link(&self, a: (usize, usize), b: (usize, usize), f: impl FnMut(Link)) {
+        Self::for_each_link_hier(self.hierarchy, a, b, f);
+    }
+    fn path(&self, a: (usize, usize), b: (usize, usize)) -> Vec<Link> {
+        let mut out = Vec::new();
+        self.for_each_link(a, b, |l| out.push(l));
+        out
+    }
+    #[inline]
+    fn distance(&self, r1: usize, c1: usize, r2: usize, c2: usize) -> u32 {
+        if let Some((h, w, r, c, gr, gc)) = self.hierarchy {
+            let a = (r1 / h, c1 / w);
+            let b = (r2 / h, c2 / w);
+            let ua = (a.0 * h + r, a.1 * w + c);
+            let ub = (b.0 * h + r, b.1 * w + c);
+            if (r1, c1) == (r2, c2) { return 0; }
+            if a != b || (r1, c1) == ua || (r2, c2) == ub {
+                let da = if (r1, c1) == ua { 0 } else { manhattan(r1, c1, a.0 * h + gr, a.1 * w + gc) + u32::from((gr, gc) != (r, c)) };
+                let db = if (r2, c2) == ub { 0 } else { manhattan(b.0 * h + gr, b.1 * w + gc, r2, c2) + u32::from((gr, gc) != (r, c)) };
+                return da + manhattan(a.0, a.1, b.0, b.1) + db;
             }
         }
-        let mut out=Vec::new();
-        if let Some((h,w,r,c,gr,gc))=self.hierarchy {
-            let ca=(a.0/h,a.1/w); let cb=(b.0/h,b.1/w);
-            let ua=(ca.0*h+r,ca.1*w+c);let ub=(cb.0*h+r,cb.1*w+c);
-            let ga=(ca.0*h+gr,ca.1*w+gc);let gb=(cb.0*h+gr,cb.1*w+gc);
-            if a==b {return out;}
-            if ca!=cb || a==ua || b==ub {
-                if a!=ua {xy(&mut out,a,ga,(1,1));if ga!=ua {out.push(Link{r1:ga.0,c1:ga.1,r2:ua.0,c2:ua.1});}}
-                xy(&mut out,ua,ub,(h,w));
-                if b!=ub {if ub!=gb {out.push(Link{r1:ub.0,c1:ub.1,r2:gb.0,c2:gb.1});}xy(&mut out,gb,b,(1,1));}
-                return out;
+        manhattan(r1, c1, r2, c2)
+    }
+    #[inline]
+    fn route_local_xy(&mut self, r1: usize, c1: usize, r2: usize, c2: usize, weight: u32) {
+        let cols = self.usage.cols;
+        let mut c = c1;
+        if c2 > c {
+            while c < c2 {
+                self.usage.add_dense(((r1 * cols + c) << 2) | 0, weight);
+                c += 1;
+            }
+        } else {
+            while c > c2 {
+                self.usage.add_dense(((r1 * cols + c) << 2) | 1, weight);
+                c -= 1;
             }
         }
-        xy(&mut out,a,b,(1,1));out
-    }
-    fn distance(&self,r1:usize,c1:usize,r2:usize,c2:usize)->u32 {
-        if let Some((h,w,r,c,gr,gc))=self.hierarchy {
-            let a=(r1/h,c1/w);let b=(r2/h,c2/w);
-            let ua=(a.0*h+r,a.1*w+c);let ub=(b.0*h+r,b.1*w+c);
-            if (r1,c1)==(r2,c2) {return 0;}
-            if a!=b || (r1,c1)==ua || (r2,c2)==ub {
-                let da=if (r1,c1)==ua {0}else{manhattan(r1,c1,a.0*h+gr,a.1*w+gc)+u32::from((gr,gc)!=(r,c))};
-                let db=if (r2,c2)==ub {0}else{manhattan(b.0*h+gr,b.1*w+gc,r2,c2)+u32::from((gr,gc)!=(r,c))};
-                return da+manhattan(a.0,a.1,b.0,b.1)+db;
+        let mut r = r1;
+        if r2 > r {
+            while r < r2 {
+                self.usage.add_dense(((r * cols + c) << 2) | 2, weight);
+                r += 1;
+            }
+        } else {
+            while r > r2 {
+                self.usage.add_dense(((r * cols + c) << 2) | 3, weight);
+                r -= 1;
             }
         }
-        manhattan(r1,c1,r2,c2)
     }
-    fn route(&mut self,r1:usize,c1:usize,r2:usize,c2:usize,weight:u32) {
-        for link in self.path((r1,c1),(r2,c2)) { *self.usage.entry(link).or_default()+=weight; }
-    }
-    fn unroute(&mut self,r1:usize,c1:usize,r2:usize,c2:usize,weight:u32) {
-        for link in self.path((r1,c1),(r2,c2)) {
-            let u=self.usage.get_mut(&link).expect("unroute of absent link");
-            *u=u.checked_sub(weight).expect("unroute underflow");
-            if *u==0 { self.usage.remove(&link); }
+
+    #[inline]
+    fn unroute_local_xy(&mut self, r1: usize, c1: usize, r2: usize, c2: usize, weight: u32) {
+        let cols = self.usage.cols;
+        let mut c = c1;
+        if c2 > c {
+            while c < c2 {
+                self.usage.sub_dense(((r1 * cols + c) << 2) | 0, weight);
+                c += 1;
+            }
+        } else {
+            while c > c2 {
+                self.usage.sub_dense(((r1 * cols + c) << 2) | 1, weight);
+                c -= 1;
+            }
         }
+        let mut r = r1;
+        if r2 > r {
+            while r < r2 {
+                self.usage.sub_dense(((r * cols + c) << 2) | 2, weight);
+                r += 1;
+            }
+        } else {
+            while r > r2 {
+                self.usage.sub_dense(((r * cols + c) << 2) | 3, weight);
+                r -= 1;
+            }
+        }
+    }
+
+    #[inline]
+    fn route(&mut self, r1: usize, c1: usize, r2: usize, c2: usize, weight: u32) {
+        if (r1, c1) == (r2, c2) || weight == 0 {
+            return;
+        }
+        let rows = self.usage.rows;
+        let cols = self.usage.cols;
+        if rows > 0 && r1 < rows && c1 < cols && r2 < rows && c2 < cols {
+            match self.hierarchy {
+                None => {
+                    self.route_local_xy(r1, c1, r2, c2, weight);
+                    return;
+                }
+                Some((h, w, cr, cc, gr, gc)) => {
+                    if let Some((gy, gx, uh, uw, ucr, ucc, ugr, ugc)) = self.usage.upper {
+                        if (uh, uw, ucr, ucc, ugr, ugc) == (h, w, cr, cc, gr, gc) && h > 1 && w > 1 {
+                            let ca = (r1 / h, c1 / w);
+                            let cb = (r2 / h, c2 / w);
+                            let ua = (ca.0 * h + cr, ca.1 * w + cc);
+                            let ub = (cb.0 * h + cr, cb.1 * w + cc);
+                            if ca != cb || (r1, c1) == ua || (r2, c2) == ub {
+                                let ga = (ca.0 * h + gr, ca.1 * w + gc);
+                                let gb = (cb.0 * h + gr, cb.1 * w + gc);
+                                let upper_base = 4 * rows * cols;
+                                let gw_base = upper_base + 4 * gy * gx;
+                                if (r1, c1) != ua {
+                                    self.route_local_xy(r1, c1, ga.0, ga.1, weight);
+                                    if ga != ua {
+                                        if ga.0.abs_diff(ua.0) + ga.1.abs_diff(ua.1) == 1 {
+                                            self.route_local_xy(ga.0, ga.1, ua.0, ua.1, weight);
+                                        } else {
+                                            self.usage.add_dense(gw_base + ((ca.0 * gx + ca.1) << 1), weight);
+                                        }
+                                    }
+                                }
+                                let mut cx = ca.1;
+                                if cb.1 > cx {
+                                    while cx < cb.1 {
+                                        self.usage.add_dense(upper_base + (((ca.0 * gx + cx) << 2) | 0), weight);
+                                        cx += 1;
+                                    }
+                                } else {
+                                    while cx > cb.1 {
+                                        self.usage.add_dense(upper_base + (((ca.0 * gx + cx) << 2) | 1), weight);
+                                        cx -= 1;
+                                    }
+                                }
+                                let mut cy = ca.0;
+                                if cb.0 > cy {
+                                    while cy < cb.0 {
+                                        self.usage.add_dense(upper_base + (((cy * gx + cx) << 2) | 2), weight);
+                                        cy += 1;
+                                    }
+                                } else {
+                                    while cy > cb.0 {
+                                        self.usage.add_dense(upper_base + (((cy * gx + cx) << 2) | 3), weight);
+                                        cy -= 1;
+                                    }
+                                }
+                                if (r2, c2) != ub {
+                                    if ub != gb {
+                                        if ub.0.abs_diff(gb.0) + ub.1.abs_diff(gb.1) == 1 {
+                                            self.route_local_xy(ub.0, ub.1, gb.0, gb.1, weight);
+                                        } else {
+                                            self.usage.add_dense(gw_base + (((cb.0 * gx + cb.1) << 1) | 1), weight);
+                                        }
+                                    }
+                                    self.route_local_xy(gb.0, gb.1, r2, c2, weight);
+                                }
+                            } else {
+                                self.route_local_xy(r1, c1, r2, c2, weight);
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        let hier = self.hierarchy;
+        let usage = &mut self.usage;
+        Self::for_each_link_hier(hier, (r1, c1), (r2, c2), |l| usage.add_link(l, weight));
+    }
+
+    #[inline]
+    fn unroute(&mut self, r1: usize, c1: usize, r2: usize, c2: usize, weight: u32) {
+        if (r1, c1) == (r2, c2) || weight == 0 {
+            return;
+        }
+        let rows = self.usage.rows;
+        let cols = self.usage.cols;
+        if rows > 0 && r1 < rows && c1 < cols && r2 < rows && c2 < cols {
+            match self.hierarchy {
+                None => {
+                    self.unroute_local_xy(r1, c1, r2, c2, weight);
+                    return;
+                }
+                Some((h, w, cr, cc, gr, gc)) => {
+                    if let Some((gy, gx, uh, uw, ucr, ucc, ugr, ugc)) = self.usage.upper {
+                        if (uh, uw, ucr, ucc, ugr, ugc) == (h, w, cr, cc, gr, gc) && h > 1 && w > 1 {
+                            let ca = (r1 / h, c1 / w);
+                            let cb = (r2 / h, c2 / w);
+                            let ua = (ca.0 * h + cr, ca.1 * w + cc);
+                            let ub = (cb.0 * h + cr, cb.1 * w + cc);
+                            if ca != cb || (r1, c1) == ua || (r2, c2) == ub {
+                                let ga = (ca.0 * h + gr, ca.1 * w + gc);
+                                let gb = (cb.0 * h + gr, cb.1 * w + gc);
+                                let upper_base = 4 * rows * cols;
+                                let gw_base = upper_base + 4 * gy * gx;
+                                if (r1, c1) != ua {
+                                    self.unroute_local_xy(r1, c1, ga.0, ga.1, weight);
+                                    if ga != ua {
+                                        if ga.0.abs_diff(ua.0) + ga.1.abs_diff(ua.1) == 1 {
+                                            self.unroute_local_xy(ga.0, ga.1, ua.0, ua.1, weight);
+                                        } else {
+                                            self.usage.sub_dense(gw_base + ((ca.0 * gx + ca.1) << 1), weight);
+                                        }
+                                    }
+                                }
+                                let mut cx = ca.1;
+                                if cb.1 > cx {
+                                    while cx < cb.1 {
+                                        self.usage.sub_dense(upper_base + (((ca.0 * gx + cx) << 2) | 0), weight);
+                                        cx += 1;
+                                    }
+                                } else {
+                                    while cx > cb.1 {
+                                        self.usage.sub_dense(upper_base + (((ca.0 * gx + cx) << 2) | 1), weight);
+                                        cx -= 1;
+                                    }
+                                }
+                                let mut cy = ca.0;
+                                if cb.0 > cy {
+                                    while cy < cb.0 {
+                                        self.usage.sub_dense(upper_base + (((cy * gx + cx) << 2) | 2), weight);
+                                        cy += 1;
+                                    }
+                                } else {
+                                    while cy > cb.0 {
+                                        self.usage.sub_dense(upper_base + (((cy * gx + cx) << 2) | 3), weight);
+                                        cy -= 1;
+                                    }
+                                }
+                                if (r2, c2) != ub {
+                                    if ub != gb {
+                                        if ub.0.abs_diff(gb.0) + ub.1.abs_diff(gb.1) == 1 {
+                                            self.unroute_local_xy(ub.0, ub.1, gb.0, gb.1, weight);
+                                        } else {
+                                            self.usage.sub_dense(gw_base + (((cb.0 * gx + cb.1) << 1) | 1), weight);
+                                        }
+                                    }
+                                    self.unroute_local_xy(gb.0, gb.1, r2, c2, weight);
+                                }
+                            } else {
+                                self.unroute_local_xy(r1, c1, r2, c2, weight);
+                            }
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        let hier = self.hierarchy;
+        let usage = &mut self.usage;
+        Self::for_each_link_hier(hier, (r1, c1), (r2, c2), |l| usage.sub_link(l, weight));
+    }
+    #[inline]
+    fn for_each_link_hier(
+        hierarchy: Option<(usize, usize, usize, usize, usize, usize)>,
+        a: (usize, usize),
+        b: (usize, usize),
+        mut f: impl FnMut(Link),
+    ) {
+        if let Some((h, w, r, c, gr, gc)) = hierarchy {
+            if a == b { return; }
+            let ca = (a.0 / h, a.1 / w);
+            let cb = (b.0 / h, b.1 / w);
+            let ua = (ca.0 * h + r, ca.1 * w + c);
+            let ub = (cb.0 * h + r, cb.1 * w + c);
+            let ga = (ca.0 * h + gr, ca.1 * w + gc);
+            let gb = (cb.0 * h + gr, cb.1 * w + gc);
+            if ca != cb || a == ua || b == ub {
+                if a != ua {
+                    Self::xy_links(a, ga, (1, 1), &mut f);
+                    if ga != ua {
+                        f(Link { r1: ga.0, c1: ga.1, r2: ua.0, c2: ua.1 });
+                    }
+                }
+                Self::xy_links(ua, ub, (h, w), &mut f);
+                if b != ub {
+                    if ub != gb {
+                        f(Link { r1: ub.0, c1: ub.1, r2: gb.0, c2: gb.1 });
+                    }
+                    Self::xy_links(gb, b, (1, 1), &mut f);
+                }
+                return;
+            }
+        }
+        Self::xy_links(a, b, (1, 1), &mut f);
+    }
+
+    #[allow(dead_code)]
+    fn clear(&mut self) {
+        self.usage.clear();
+    }
+
+    #[inline]
+    fn refresh_max_if_dirty(&mut self) {
+        self.usage.refresh_max_if_dirty();
     }
 
     /// Total congestion = sum of max(0, usage - 1) across all links.
+    #[inline]
     fn total_congestion(&self) -> u32 {
-        self.usage.values().map(|&u| u.saturating_sub(1)).sum()
+        self.usage.total_congestion
     }
 
     /// Max congestion on any single link.
+    #[inline]
     fn max_congestion(&self) -> u32 {
-        self.usage.values().copied().max().unwrap_or(0).saturating_sub(1)
+        if self.usage.max_usage_count == 0 && self.usage.max_usage > 0 {
+            self.usage.resolve_max_usage().0.saturating_sub(1)
+        } else {
+            self.usage.max_usage.saturating_sub(1)
+        }
     }
 
     /// Number of links with congestion > 0.
+    #[inline]
     fn congested_link_count(&self) -> usize {
-        self.usage.values().filter(|&&u| u > 1).count()
+        self.usage.congested_links
     }
-
 }
 
 // ============================================================================
 // PLACEMENT STATE
 // ============================================================================
 
+const OCC_EMPTY: usize = usize::MAX;
+const OCC_MULTI: usize = usize::MAX - 1;
+const POS_DENSE_LIMIT: usize = 65_536;
+
 #[derive(Clone, Debug)]
 pub struct PlacementState {
     /// group_id -> (row, col)
     pub pos: HashMap<usize, (usize, usize)>,
-    /// (row, col) -> list of group_ids placed there.
-    /// In single-context mode each position has at most one group.
-    /// In multi-context mode a position can hold one group per context.
-    occupied: HashMap<(usize, usize), Vec<usize>>,
+    /// Dense shadow of `pos` for group_id < POS_DENSE_LIMIT (usize::MAX = absent).
+    pos_dense: Vec<(usize, usize)>,
+    /// Dense flat grid of tile occupancy (0 or 1 group inline; OCC_MULTI spills to `occ_multi`).
+    occ_rows: usize,
+    occ_cols: usize,
+    occ_single: Vec<usize>,
+    occ_multi: HashMap<(usize, usize), Vec<usize>>,
 }
 
 impl PlacementState {
     pub(crate) fn new() -> Self {
         Self {
             pos: HashMap::new(),
-            occupied: HashMap::new(),
+            pos_dense: Vec::new(),
+            occ_rows: 0,
+            occ_cols: 0,
+            occ_single: Vec::new(),
+            occ_multi: HashMap::new(),
+        }
+    }
+
+    #[inline]
+    fn ensure_occ_bounds(&mut self, r: usize, c: usize) {
+        if r < self.occ_rows && c < self.occ_cols {
+            return;
+        }
+        let new_rows = self.occ_rows.max(r + 1).next_power_of_two().max(8);
+        let new_cols = self.occ_cols.max(c + 1).next_power_of_two().max(8);
+        let mut next = vec![OCC_EMPTY; new_rows * new_cols];
+        for rr in 0..self.occ_rows {
+            let src = rr * self.occ_cols;
+            let dst = rr * new_cols;
+            next[dst..dst + self.occ_cols].copy_from_slice(&self.occ_single[src..src + self.occ_cols]);
+        }
+        self.occ_rows = new_rows;
+        self.occ_cols = new_cols;
+        self.occ_single = next;
+    }
+
+    #[inline]
+    fn occ_remove_at(&mut self, pos: (usize, usize), group_id: usize) {
+        let (r, c) = pos;
+        if r >= self.occ_rows || c >= self.occ_cols {
+            return;
+        }
+        let idx = r * self.occ_cols + c;
+        let slot = self.occ_single[idx];
+        if slot == group_id {
+            self.occ_single[idx] = OCC_EMPTY;
+        } else if slot == OCC_MULTI {
+            if let Some(v) = self.occ_multi.get_mut(&pos) {
+                v.retain(|&x| x != group_id);
+                if v.is_empty() {
+                    self.occ_multi.remove(&pos);
+                    self.occ_single[idx] = OCC_EMPTY;
+                } else if v.len() == 1 && v[0] < OCC_MULTI {
+                    let only = v[0];
+                    self.occ_multi.remove(&pos);
+                    self.occ_single[idx] = only;
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn occ_insert_at(&mut self, r: usize, c: usize, group_id: usize) {
+        self.ensure_occ_bounds(r, c);
+        let idx = r * self.occ_cols + c;
+        let slot = self.occ_single[idx];
+        if slot == OCC_EMPTY && group_id < OCC_MULTI {
+            self.occ_single[idx] = group_id;
+        } else if slot == OCC_MULTI {
+            self.occ_multi.entry((r, c)).or_default().push(group_id);
+        } else if slot == OCC_EMPTY {
+            self.occ_single[idx] = OCC_MULTI;
+            self.occ_multi.insert((r, c), vec![group_id]);
+        } else {
+            self.occ_single[idx] = OCC_MULTI;
+            self.occ_multi.insert((r, c), vec![slot, group_id]);
+        }
+    }
+
+    #[inline]
+    fn set_pos_dense(&mut self, group_id: usize, p: (usize, usize)) {
+        if group_id < POS_DENSE_LIMIT {
+            if group_id >= self.pos_dense.len() {
+                self.pos_dense.resize(group_id + 1, (usize::MAX, usize::MAX));
+            }
+            self.pos_dense[group_id] = p;
+        }
+    }
+
+    #[inline]
+    fn clear_pos_dense(&mut self, group_id: usize) {
+        if group_id < self.pos_dense.len() {
+            self.pos_dense[group_id] = (usize::MAX, usize::MAX);
+        }
+    }
+
+    #[inline]
+    pub(super) fn pos_fast(&self, group_id: usize) -> Option<(usize, usize)> {
+        if group_id < self.pos_dense.len() {
+            let p = self.pos_dense[group_id];
+            if p.0 != usize::MAX { Some(p) } else { None }
+        } else {
+            self.pos.get(&group_id).copied()
         }
     }
 
     pub(crate) fn place(&mut self, group_id: usize, r: usize, c: usize) {
         if let Some(old_pos) = self.pos.insert(group_id, (r, c)) {
-            if let Some(v) = self.occupied.get_mut(&old_pos) {
-                v.retain(|&x| x != group_id);
-                if v.is_empty() { self.occupied.remove(&old_pos); }
-            }
+            self.occ_remove_at(old_pos, group_id);
         }
-        self.occupied.entry((r, c)).or_default().push(group_id);
+        self.set_pos_dense(group_id, (r, c));
+        self.occ_insert_at(r, c, group_id);
     }
 
     fn remove(&mut self, group_id: usize) {
         if let Some(old_pos) = self.pos.remove(&group_id) {
-            if let Some(v) = self.occupied.get_mut(&old_pos) {
-                v.retain(|&x| x != group_id);
-                if v.is_empty() { self.occupied.remove(&old_pos); }
-            }
+            self.clear_pos_dense(group_id);
+            self.occ_remove_at(old_pos, group_id);
         }
     }
 
     fn swap(&mut self, g1: usize, g2: usize) {
-        let p1 = self.pos[&g1];
-        let p2 = self.pos[&g2];
+        let p1 = self.pos_fast(g1).unwrap_or_else(|| self.pos[&g1]);
+        let p2 = self.pos_fast(g2).unwrap_or_else(|| self.pos[&g2]);
         if p1 == p2 { return; }
         self.pos.insert(g1, p2);
         self.pos.insert(g2, p1);
-        if let Some(v) = self.occupied.get_mut(&p1) {
+        self.set_pos_dense(g1, p2);
+        self.set_pos_dense(g2, p1);
+        let idx1 = p1.0 * self.occ_cols + p1.1;
+        let idx2 = p2.0 * self.occ_cols + p2.1;
+        if self.occ_single[idx1] == g1 && g2 < OCC_MULTI {
+            self.occ_single[idx1] = g2;
+        } else if let Some(v) = self.occ_multi.get_mut(&p1) {
             for x in v.iter_mut() { if *x == g1 { *x = g2; break; } }
         }
-        if let Some(v) = self.occupied.get_mut(&p2) {
+        if self.occ_single[idx2] == g2 && g1 < OCC_MULTI {
+            self.occ_single[idx2] = g1;
+        } else if let Some(v) = self.occ_multi.get_mut(&p2) {
             for x in v.iter_mut() { if *x == g2 { *x = g1; break; } }
         }
     }
 
+    #[inline]
     fn is_occupied(&self, r: usize, c: usize) -> bool {
-        self.occupied.get(&(r, c)).map_or(false, |v| !v.is_empty())
+        r < self.occ_rows && c < self.occ_cols && self.occ_single[r * self.occ_cols + c] != OCC_EMPTY
     }
 
+    #[inline]
     fn group_at(&self, r: usize, c: usize) -> Option<usize> {
-        self.occupied.get(&(r, c)).and_then(|v| v.first().copied())
+        if r >= self.occ_rows || c >= self.occ_cols {
+            return None;
+        }
+        let slot = self.occ_single[r * self.occ_cols + c];
+        if slot == OCC_EMPTY {
+            None
+        } else if slot == OCC_MULTI {
+            self.occ_multi.get(&(r, c)).and_then(|v| v.first().copied())
+        } else {
+            Some(slot)
+        }
     }
 
+    #[inline]
     fn groups_at(&self, r: usize, c: usize) -> &[usize] {
-        self.occupied.get(&(r, c)).map_or(&[], |v| v.as_slice())
+        if r >= self.occ_rows || c >= self.occ_cols {
+            return &[];
+        }
+        let slot = &self.occ_single[r * self.occ_cols + c];
+        if *slot == OCC_EMPTY {
+            &[]
+        } else if *slot == OCC_MULTI {
+            self.occ_multi.get(&(r, c)).map_or(&[], |v| v.as_slice())
+        } else {
+            std::slice::from_ref(slot)
+        }
     }
 
     /// True if a group from the given context is already at (r, c).
     fn has_context_at(&self, r: usize, c: usize, ctx: usize, group_ctx: &HashMap<usize, usize>) -> bool {
-        self.occupied.get(&(r, c)).map_or(false, |v| {
-            v.iter().any(|&gid| group_ctx.get(&gid) == Some(&ctx))
-        })
+        self.groups_at(r, c).iter().any(|&gid| group_ctx.get(&gid) == Some(&ctx))
     }
 }
 
@@ -1394,7 +2404,7 @@ fn unroute_conns_clustered(
 ) {
     for &ci in conn_indices {
         let conn = &connections[ci];
-        if let (Some(&(r1, c1)), Some(&(r2, c2))) = (state.pos.get(&conn.src), state.pos.get(&conn.dst)) {
+        if let (Some((r1, c1)), Some((r2, c2))) = (state.pos_fast(conn.src), state.pos_fast(conn.dst)) {
             let wl = cmaps[0].distance(r1, c1, r2, c2) * conn.weight;
             for &cluster in &conn_to_clusters[ci] {
                 cmaps[cluster].unroute(r1, c1, r2, c2, conn.weight);
@@ -1415,7 +2425,7 @@ fn route_conns_clustered(
 ) {
     for &ci in conn_indices {
         let conn = &connections[ci];
-        if let (Some(&(r1, c1)), Some(&(r2, c2))) = (state.pos.get(&conn.src), state.pos.get(&conn.dst)) {
+        if let (Some((r1, c1)), Some((r2, c2))) = (state.pos_fast(conn.src), state.pos_fast(conn.dst)) {
             let wl = cmaps[0].distance(r1, c1, r2, c2) * conn.weight;
             for &cluster in &conn_to_clusters[ci] {
                 cmaps[cluster].route(r1, c1, r2, c2, conn.weight);
@@ -1423,35 +2433,54 @@ fn route_conns_clustered(
             }
         }
     }
+    for cmap in cmaps.iter_mut() {
+        cmap.refresh_max_if_dirty();
+    }
 }
 
-/// Pick a group biased towards high-cost groups.
-/// With 50% probability pick from the top 25% by cost, otherwise uniform.
-fn biased_pick_group(
-    group_wl: &HashMap<usize, u32>,
-    group_ids: &[usize],
-    rng: &mut impl rand::Rng,
-) -> usize {
-    if group_ids.len() <= 1 {
-        return group_ids[0];
+/// Cached bucket for biased group selection (50% top-25% by wirelength, 50% uniform).
+/// Re-sorts stably from `ids` only when `dirty` is set, preserving exact tie-breaking.
+struct BiasedBucket {
+    ids: Vec<usize>,
+    sorted: Vec<usize>,
+    dirty: bool,
+}
+
+impl BiasedBucket {
+    fn new(ids: Vec<usize>) -> Self {
+        let sorted = ids.clone();
+        Self { ids, sorted, dirty: true }
     }
-    if rng.gen::<f64>() < 0.5 {
-        let top_n = (group_ids.len() / 4).max(1);
-        let mut sorted: Vec<usize> = group_ids.to_vec();
-        sorted.sort_by(|a, b| {
-            group_wl.get(b).unwrap_or(&0).cmp(&group_wl.get(a).unwrap_or(&0))
-        });
-        sorted[rng.gen_range(0..top_n)]
-    } else {
-        group_ids[rng.gen_range(0..group_ids.len())]
+
+    #[inline]
+    fn pick(&mut self, group_wl: &[u32], rng: &mut impl rand::Rng) -> usize {
+        if self.ids.len() <= 1 {
+            return self.ids[0];
+        }
+        if rng.gen::<f64>() < 0.5 {
+            let top_n = (self.ids.len() / 4).max(1);
+            if self.dirty {
+                self.sorted.clear();
+                self.sorted.extend_from_slice(&self.ids);
+                self.sorted.sort_by(|&a, &b| group_wl[b].cmp(&group_wl[a]));
+                self.dirty = false;
+            }
+            self.sorted[rng.gen_range(0..top_n)]
+        } else {
+            self.ids[rng.gen_range(0..self.ids.len())]
+        }
     }
 }
 
 /// Stable default; an explicit seed selects a different reproducible search.
-fn placer_rng() -> Box<dyn rand::RngCore> {
+fn placer_std_rng() -> rand::rngs::StdRng {
     let seed = std::env::var("HWSIM_PLACER_SEED").map(|s|
         s.parse::<u64>().expect("HWSIM_PLACER_SEED must be a u64")).unwrap_or(42);
-    Box::new(rand::rngs::StdRng::seed_from_u64(seed))
+    rand::rngs::StdRng::seed_from_u64(seed)
+}
+
+fn placer_rng() -> Box<dyn rand::RngCore> {
+    Box::new(placer_std_rng())
 }
 
 pub(super) fn iteration_budget(config: &AnnealConfig) -> usize {
@@ -1495,23 +2524,84 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
         return result;
     }
     let start_time = std::time::Instant::now();
-    let mut rng = placer_rng();
+    let mut rng = placer_std_rng();
     let mut fabric = problem.fabric.clone();
     let mut local_problem = problem.clone();
     let mut state = initial_placement(&local_problem);
     place_fixed_endpoints(&local_problem, config, &mut state);
 
     let initial_state = state.clone();
+    let rows = fabric.rows();
+    let cols = fabric.cols();
 
-    // --- Pre-build adjacency index: group_id -> connection indices ---
-    let mut conns_for_group: HashMap<usize, Vec<usize>> = HashMap::new();
+    // --- Compact group indexing (0..num_ids) for dense inner-loop arrays ---
+    let mut id_to_idx: HashMap<usize, usize> = HashMap::new();
+    let mut idx_to_id: Vec<usize> = Vec::new();
+    for g in &problem.groups {
+        if !id_to_idx.contains_key(&g.id) {
+            let idx = idx_to_id.len();
+            id_to_idx.insert(g.id, idx);
+            idx_to_id.push(g.id);
+        }
+    }
+    for &gid in state.pos.keys() {
+        if !id_to_idx.contains_key(&gid) {
+            let idx = idx_to_id.len();
+            id_to_idx.insert(gid, idx);
+            idx_to_id.push(gid);
+        }
+    }
+    let num_ids = idx_to_id.len();
+
+    let mut pos: Vec<(usize, usize)> = vec![(usize::MAX, usize::MAX); num_ids];
+    for (&gid, &p) in &state.pos {
+        pos[id_to_idx[&gid]] = p;
+    }
+
+    let multi_ctx = !problem.group_context.is_empty();
+    let mut occ_single: Vec<usize> = if !multi_ctx { vec![usize::MAX; rows * cols] } else { Vec::new() };
+    let mut occ_multi: Vec<Vec<usize>> = if multi_ctx { vec![Vec::new(); rows * cols] } else { Vec::new() };
+    if !multi_ctx {
+        for (idx, &(r, c)) in pos.iter().enumerate() {
+            if r < rows && c < cols {
+                occ_single[r * cols + c] = idx;
+            }
+        }
+    } else {
+        for r in 0..rows {
+            for c in 0..cols {
+                let gids = state.groups_at(r, c);
+                if !gids.is_empty() {
+                    occ_multi[r * cols + c] = gids.iter().map(|gid| id_to_idx[gid]).collect();
+                }
+            }
+        }
+    }
+
+    // --- Pre-build dense adjacency & compact connection endpoints ---
+    let mut conns_for_group: Vec<Vec<usize>> = vec![Vec::new(); num_ids];
+    let mut conn_endpoints: Vec<Option<(usize, usize, u32)>> = Vec::with_capacity(problem.connections.len());
     for (ci, conn) in problem.connections.iter().enumerate() {
-        conns_for_group.entry(conn.src).or_default().push(ci);
-        conns_for_group.entry(conn.dst).or_default().push(ci);
+        let si = id_to_idx.get(&conn.src).copied();
+        let di = id_to_idx.get(&conn.dst).copied();
+        if let Some(s) = si {
+            conns_for_group[s].push(ci);
+        }
+        if let Some(d) = di {
+            conns_for_group[d].push(ci);
+        }
+        if let (Some(s), Some(d)) = (si, di) {
+            if pos[s].0 != usize::MAX && pos[d].0 != usize::MAX {
+                conn_endpoints.push(Some((s, d, conn.weight)));
+            } else {
+                conn_endpoints.push(None);
+            }
+        } else {
+            conn_endpoints.push(None);
+        }
     }
 
     // --- Per-cluster congestion tracking ---
-    // Precompute: for each connection, which cluster(s) it participates in.
     let nc = problem.num_clusters().max(1);
     let conn_to_clusters: Vec<Vec<usize>> = problem.connections.iter().map(|conn| {
         let src_c = problem.cluster_membership.get(&conn.src);
@@ -1524,11 +2614,13 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
 
     let mut cmaps: Vec<CongestionMap> = vec![CongestionMap::for_fabric(&problem.fabric); nc];
     let mut per_cluster_wl: Vec<u32> = vec![0; nc];
-    for (ci, conn) in problem.connections.iter().enumerate() {
-        if let (Some(&(r1, c1)), Some(&(r2, c2))) = (state.pos.get(&conn.src), state.pos.get(&conn.dst)) {
-            let wl = cmaps[0].distance(r1, c1, r2, c2) * conn.weight;
+    for (ci, ep) in conn_endpoints.iter().enumerate() {
+        if let Some((si, di, weight)) = *ep {
+            let (r1, c1) = pos[si];
+            let (r2, c2) = pos[di];
+            let wl = cmaps[0].distance(r1, c1, r2, c2) * weight;
             for &cluster in &conn_to_clusters[ci] {
-                cmaps[cluster].route(r1, c1, r2, c2, conn.weight);
+                cmaps[cluster].route(r1, c1, r2, c2, weight);
                 per_cluster_wl[cluster] += wl;
             }
         }
@@ -1542,58 +2634,142 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
     let mut current_cost = cost_from_clusters(&cmaps, &per_cluster_wl);
     let initial_cost = current_cost;
 
-    let mut best_state = state.clone();
+    let mut best_pos = pos.clone();
     let mut best_cost = current_cost;
     let mut best_fabric = fabric.clone();
-    let mut _best_cmaps = cmaps.clone();
-    let mut _best_wls = per_cluster_wl.clone();
 
-    // --- Per-group wirelength for biased selection ---
-    let mut group_wl: HashMap<usize, u32> = HashMap::new();
-    for conn in &problem.connections {
-        if let (Some(&(r1, c1)), Some(&(r2, c2))) = (state.pos.get(&conn.src), state.pos.get(&conn.dst)) {
-            let d = manhattan(r1, c1, r2, c2) * conn.weight;
-            *group_wl.entry(conn.src).or_insert(0) += d;
-            *group_wl.entry(conn.dst).or_insert(0) += d;
+    // --- Per-group wirelength for biased selection (dense Vec) ---
+    let mut group_wl: Vec<u32> = vec![0; num_ids];
+    for ep in &conn_endpoints {
+        if let Some((si, di, weight)) = *ep {
+            let (r1, c1) = pos[si];
+            let (r2, c2) = pos[di];
+            let d = manhattan(r1, c1, r2, c2) * weight;
+            group_wl[si] += d;
+            group_wl[di] += d;
         }
     }
 
-    // --- Build per-type group lists ---
-    let multi_ctx = !problem.group_context.is_empty();
-    let mut groups_by_type: HashMap<TileType, Vec<usize>> = HashMap::new();
+    // --- Build pre-sorted per-type / per-(type, ctx) BiasedBuckets ---
+    let mut groups_by_type_raw: [Vec<usize>; 7] = std::array::from_fn(|_| Vec::new());
+    let mut group_type: Vec<TileType> = vec![TileType::Reserved; num_ids];
     for g in &problem.groups {
-        groups_by_type.entry(g.tile_type).or_default().push(g.id);
+        let gi = id_to_idx[&g.id];
+        groups_by_type_raw[g.tile_type as usize].push(gi);
+        group_type[gi] = g.tile_type;
     }
-    // For multi-context: per (type, context) group lists for same-context swaps
-    let groups_by_type_ctx: HashMap<(TileType, usize), Vec<usize>> = if multi_ctx {
+    let mut buckets_by_type: [BiasedBucket; 7] =
+        std::array::from_fn(|t| BiasedBucket::new(std::mem::take(&mut groups_by_type_raw[t])));
+    let all_tile_types: [TileType; 7] = [
+        TileType::IO, TileType::PMU, TileType::MU, TileType::CU,
+        TileType::Collective, TileType::MMU, TileType::Reserved,
+    ];
+    let present_types: Vec<TileType> = all_tile_types.iter().copied()
+        .filter(|&ty| !buckets_by_type[ty as usize].ids.is_empty())
+        .collect();
+    let types_with_multiple: Vec<TileType> = present_types.iter().copied()
+        .filter(|&ty| buckets_by_type[ty as usize].ids.len() >= 2)
+        .collect();
+
+    // Multi-context buckets: sorted once by (TileType as usize, ctx)
+    let mut buckets_by_type_ctx: Vec<BiasedBucket> = Vec::new();
+    let mut group_ctx_bucket: Vec<Option<usize>> = vec![None; num_ids];
+    let mut all_gs_bucket = if multi_ctx {
+        BiasedBucket::new(problem.groups.iter().map(|g| id_to_idx[&g.id]).collect())
+    } else {
+        BiasedBucket::new(Vec::new())
+    };
+    if multi_ctx {
         let mut m: HashMap<(TileType, usize), Vec<usize>> = HashMap::new();
         for g in &problem.groups {
             let ctx = problem.group_context.get(&g.id).copied().unwrap_or(0);
-            m.entry((g.tile_type, ctx)).or_default().push(g.id);
+            m.entry((g.tile_type, ctx)).or_default().push(id_to_idx[&g.id]);
         }
-        m
+        let mut keys: Vec<(TileType, usize)> = m.keys().copied().filter(|k| m[k].len() >= 2).collect();
+        keys.sort_by_key(|&(ty, ctx)| (ty as usize, ctx));
+        for (bi, key) in keys.into_iter().enumerate() {
+            let ids = m.remove(&key).unwrap();
+            for &gi in &ids {
+                group_ctx_bucket[gi] = Some(bi);
+            }
+            buckets_by_type_ctx.push(BiasedBucket::new(ids));
+        }
+    }
+
+    // --- Co-location lookup in compact indices ---
+    let coloc_sets_idx: Vec<Vec<usize>> = problem.co_location_sets.iter()
+        .map(|set| set.iter().map(|gid| id_to_idx[gid]).collect())
+        .collect();
+    let mut coloc_set_of: Vec<Option<usize>> = vec![None; num_ids];
+    for (si, set) in coloc_sets_idx.iter().enumerate() {
+        for &gi in set {
+            coloc_set_of[gi] = Some(si);
+        }
+    }
+
+    // --- Multi-context bitmask tables (fast path when distinct contexts <= 128) ---
+    let mut ctx_to_bit: HashMap<usize, usize> = HashMap::new();
+    let mut group_all_mask: Vec<u128> = Vec::new();
+    let mut group_own_or_0_mask: Vec<u128> = Vec::new();
+    let mut coloc_need_mask: Vec<u128> = Vec::new();
+    let mut use_ctx_bitmask = false;
+    let tiles_by_type_static: [Vec<(usize, usize)>; 7] = if multi_ctx {
+        let mut next_bit = 0usize;
+        let mut intern = |c: usize| -> usize {
+            *ctx_to_bit.entry(c).or_insert_with(|| {
+                let b = next_bit;
+                next_bit += 1;
+                b
+            })
+        };
+        intern(0);
+        for &c in problem.group_context.values() { intern(c); }
+        for set in problem.blocked_contexts.values() {
+            for &c in set { intern(c); }
+        }
+        if next_bit <= 128 {
+            use_ctx_bitmask = true;
+            group_all_mask = vec![0u128; num_ids];
+            group_own_or_0_mask = vec![0u128; num_ids];
+            for gi in 0..num_ids {
+                let gid = idx_to_id[gi];
+                let mut m = 0u128;
+                if let Some(&c) = problem.group_context.get(&gid) {
+                    m |= 1u128 << ctx_to_bit[&c];
+                }
+                if let Some(bc) = problem.blocked_contexts.get(&gid) {
+                    for &c in bc {
+                        m |= 1u128 << ctx_to_bit[&c];
+                    }
+                }
+                group_all_mask[gi] = m;
+                let own = problem.group_context.get(&gid).copied().unwrap_or(0);
+                group_own_or_0_mask[gi] = 1u128 << ctx_to_bit[&own];
+            }
+            coloc_need_mask = coloc_sets_idx.iter().map(|set| {
+                let mut m = 0u128;
+                for &gi in set {
+                    m |= group_all_mask[gi] | group_own_or_0_mask[gi];
+                }
+                m
+            }).collect();
+        }
+        std::array::from_fn(|t| problem.fabric.tiles_of_type(all_tile_types[t]))
     } else {
-        HashMap::new()
+        std::array::from_fn(|_| Vec::new())
     };
 
-    // --- Co-location lookup: group_id -> index into co_location_sets ---
-    let coloc_set_of: HashMap<usize, usize> = problem.co_location_sets.iter().enumerate()
-        .flat_map(|(si, set)| set.iter().map(move |&gid| (gid, si)))
-        .collect();
-    let group_type: HashMap<usize, TileType> = problem.groups.iter()
-        .map(|g| (g.id, g.tile_type)).collect();
-
-    let empty_tiles_by_type = |state: &PlacementState, fabric: &CgraFabric| -> HashMap<TileType, Vec<(usize, usize)>> {
-        let mut emp: HashMap<TileType, Vec<(usize, usize)>> = HashMap::new();
-        for (r, row) in fabric.grid.iter().enumerate() {
-            for (c, &ty) in row.iter().enumerate() {
-                if !state.is_occupied(r, c) {
-                    emp.entry(ty).or_default().push((r, c));
+    // --- Incremental row-major empty tiles per type (single-context only) ---
+    let mut empties_by_type: [Vec<(usize, usize)>; 7] = std::array::from_fn(|_| Vec::new());
+    if !multi_ctx {
+        for r in 0..rows {
+            for c in 0..cols {
+                if occ_single[r * cols + c] == usize::MAX {
+                    empties_by_type[fabric.grid[r][c] as usize].push((r, c));
                 }
             }
         }
-        emp
-    };
+    }
 
     let mut_pos = if config.fixed_fabric { vec![] } else { mutable_positions(&fabric) };
     // SA parameters
@@ -1608,6 +2784,118 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
     let mut total_iters: usize = 0;
     let mut accepted: usize = 0;
     let mut rejected: usize = 0;
+
+    // Reusable scratch buffers for zero-allocation inner loop
+    let mut seen_gen: Vec<u32> = vec![0; problem.connections.len()];
+    let mut gen_counter: u32 = 0;
+    let mut aff_buf: Vec<usize> = Vec::with_capacity(64);
+    let mut moved_buf: Vec<usize> = Vec::with_capacity(8);
+    let mut avail_buf: Vec<(usize, usize)> = Vec::with_capacity(rows * cols);
+    let mut tmp_gs_a: Vec<usize> = Vec::with_capacity(8);
+    let mut tmp_gs_b: Vec<usize> = Vec::with_capacity(8);
+
+    #[inline]
+    fn collect_affected(
+        moved: &[usize],
+        conns_for_group: &[Vec<usize>],
+        seen_gen: &mut [u32],
+        gen_counter: &mut u32,
+        out: &mut Vec<usize>,
+    ) {
+        out.clear();
+        *gen_counter = gen_counter.wrapping_add(1);
+        if *gen_counter == 0 {
+            seen_gen.fill(0);
+            *gen_counter = 1;
+        }
+        let cur = *gen_counter;
+        for &g in moved {
+            for &ci in &conns_for_group[g] {
+                if seen_gen[ci] != cur {
+                    seen_gen[ci] = cur;
+                    out.push(ci);
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn unroute_fast(
+        cmaps: &mut [CongestionMap],
+        per_cluster_wl: &mut [u32],
+        conn_indices: &[usize],
+        conn_to_clusters: &[Vec<usize>],
+        conn_endpoints: &[Option<(usize, usize, u32)>],
+        pos: &[(usize, usize)],
+    ) {
+        for &ci in conn_indices {
+            if let Some((si, di, weight)) = conn_endpoints[ci] {
+                let (r1, c1) = pos[si];
+                let (r2, c2) = pos[di];
+                let wl = cmaps[0].distance(r1, c1, r2, c2) * weight;
+                for &cluster in &conn_to_clusters[ci] {
+                    cmaps[cluster].unroute(r1, c1, r2, c2, weight);
+                    per_cluster_wl[cluster] = per_cluster_wl[cluster].saturating_sub(wl);
+                }
+            }
+        }
+    }
+
+    #[inline]
+    fn route_fast(
+        cmaps: &mut [CongestionMap],
+        per_cluster_wl: &mut [u32],
+        conn_indices: &[usize],
+        conn_to_clusters: &[Vec<usize>],
+        conn_endpoints: &[Option<(usize, usize, u32)>],
+        pos: &[(usize, usize)],
+    ) {
+        for &ci in conn_indices {
+            if let Some((si, di, weight)) = conn_endpoints[ci] {
+                let (r1, c1) = pos[si];
+                let (r2, c2) = pos[di];
+                let wl = cmaps[0].distance(r1, c1, r2, c2) * weight;
+                for &cluster in &conn_to_clusters[ci] {
+                    cmaps[cluster].route(r1, c1, r2, c2, weight);
+                    per_cluster_wl[cluster] += wl;
+                }
+            }
+        }
+        for cmap in cmaps.iter_mut() {
+            cmap.refresh_max_if_dirty();
+        }
+    }
+
+    #[inline]
+    fn tile_conflict_free_bitmask(
+        gs: &[usize],
+        group_own_or_0_mask: &[u128],
+        group_all_mask: &[u128],
+    ) -> bool {
+        for i in 0..gs.len() {
+            let own = group_own_or_0_mask[gs[i]];
+            for j in 0..gs.len() {
+                if i != j && (own & group_all_mask[gs[j]]) != 0 {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
+    #[inline]
+    fn add_empty_sorted(list: &mut Vec<(usize, usize)>, p: (usize, usize)) {
+        if let Err(idx) = list.binary_search(&p) {
+            list.insert(idx, p);
+        }
+    }
+
+    #[inline]
+    fn remove_empty_sorted(list: &mut Vec<(usize, usize)>, p: (usize, usize)) {
+        if let Ok(idx) = list.binary_search(&p) {
+            list.remove(idx);
+        }
+    }
 
     println!("=== Simulated Annealing Placer (incremental + biased) ===");
     println!("Groups: {}, Connections: {}, Clusters: {}",
@@ -1648,291 +2936,409 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
                 let ty_b = fabric.grid[rb][cb];
                 if ty_a == ty_b { continue; }
 
-                let g_a = state.group_at(ra, ca);
-                let g_b = state.group_at(rb, cb);
+                let cell_a = ra * cols + ca;
+                let cell_b = rb * cols + cb;
+                let g_a = if !multi_ctx {
+                    let g = occ_single[cell_a];
+                    (g != usize::MAX).then_some(g)
+                } else {
+                    occ_multi[cell_a].first().copied()
+                };
+                let g_b = if !multi_ctx {
+                    let g = occ_single[cell_b];
+                    (g != usize::MAX).then_some(g)
+                } else {
+                    occ_multi[cell_b].first().copied()
+                };
 
                 if multi_ctx {
-                    let after_a: Vec<usize> = state.groups_at(ra, ca).iter()
-                        .filter(|&&gid| g_a.map_or(true, |ga| gid != ga))
-                        .chain(g_b.iter())
-                        .copied().collect();
-                    let after_b: Vec<usize> = state.groups_at(rb, cb).iter()
-                        .filter(|&&gid| g_b.map_or(true, |gb| gid != gb))
-                        .chain(g_a.iter())
-                        .copied().collect();
-                    let ok = [&after_a, &after_b].iter().all(|gs| {
-                        gs.iter().all(|&gid| {
-                            let ctx = problem.group_context.get(&gid).copied().unwrap_or(0);
-                            let others: Vec<usize> = gs.iter().filter(|&&g| g != gid).copied().collect();
-                            !ctx_blocked_at(&others, ctx, &problem.group_context, &problem.blocked_contexts)
+                    tmp_gs_a.clear();
+                    for &gi in &occ_multi[cell_a] {
+                        if g_a != Some(gi) { tmp_gs_a.push(gi); }
+                    }
+                    if let Some(gb) = g_b { tmp_gs_a.push(gb); }
+                    tmp_gs_b.clear();
+                    for &gi in &occ_multi[cell_b] {
+                        if g_b != Some(gi) { tmp_gs_b.push(gi); }
+                    }
+                    if let Some(ga) = g_a { tmp_gs_b.push(ga); }
+                    let ok = if use_ctx_bitmask {
+                        tile_conflict_free_bitmask(&tmp_gs_a, &group_own_or_0_mask, &group_all_mask)
+                            && tile_conflict_free_bitmask(&tmp_gs_b, &group_own_or_0_mask, &group_all_mask)
+                    } else {
+                        [&tmp_gs_a, &tmp_gs_b].iter().all(|gs| {
+                            gs.iter().all(|&gi| {
+                                let gid = idx_to_id[gi];
+                                let ctx = problem.group_context.get(&gid).copied().unwrap_or(0);
+                                let others: Vec<usize> = gs.iter().filter(|&&x| x != gi).map(|&x| idx_to_id[x]).collect();
+                                !ctx_blocked_at(&others, ctx, &problem.group_context, &problem.blocked_contexts)
+                            })
                         })
-                    });
+                    };
                     if !ok { continue; }
                 }
 
-                // Collect affected groups
-                let mut moved: Vec<usize> = Vec::new();
-                if let Some(ga) = g_a { moved.push(ga); }
-                if let Some(gb) = g_b { moved.push(gb); }
-                let aff = affected_conns(&moved, &conns_for_group);
+                // Collect affected groups (stack array, zero alloc)
+                let mut moved_arr = [0usize; 2];
+                let mut moved_len = 0usize;
+                if let Some(ga) = g_a { moved_arr[moved_len] = ga; moved_len += 1; }
+                if let Some(gb) = g_b { moved_arr[moved_len] = gb; moved_len += 1; }
+                let moved = &moved_arr[..moved_len];
+                collect_affected(moved, &conns_for_group, &mut seen_gen, &mut gen_counter, &mut aff_buf);
 
                 // Unroute affected connections
-                unroute_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
+                unroute_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
 
                 // Apply move
                 fabric.grid[ra][ca] = ty_b;
                 fabric.grid[rb][cb] = ty_a;
-                if let Some(ga) = g_a { state.remove(ga); }
-                if let Some(gb) = g_b { state.remove(gb); }
-                if let Some(ga) = g_a { state.place(ga, rb, cb); }
-                if let Some(gb) = g_b { state.place(gb, ra, ca); }
+                if let Some(ga) = g_a { pos[ga] = (rb, cb); }
+                if let Some(gb) = g_b { pos[gb] = (ra, ca); }
 
                 // Re-route affected connections
-                route_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
+                route_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
 
                 let new_cost = cost_from_clusters(&cmaps, &per_cluster_wl);
                 let delta = new_cost - current_cost;
 
                 if delta < 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
                     current_cost = new_cost;
-                    // Update per-group wirelength for affected groups
-                    for &g in &moved {
-                        group_wl.insert(g, 0);
+                    if !multi_ctx {
+                        occ_single[cell_a] = g_b.unwrap_or(usize::MAX);
+                        occ_single[cell_b] = g_a.unwrap_or(usize::MAX);
+                        if g_a.is_none() {
+                            remove_empty_sorted(&mut empties_by_type[ty_a as usize], (ra, ca));
+                            add_empty_sorted(&mut empties_by_type[ty_a as usize], (rb, cb));
+                        }
+                        if g_b.is_none() {
+                            remove_empty_sorted(&mut empties_by_type[ty_b as usize], (rb, cb));
+                            add_empty_sorted(&mut empties_by_type[ty_b as usize], (ra, ca));
+                        }
+                    } else {
+                        if let Some(ga) = g_a { occ_multi[cell_a].retain(|&x| x != ga); }
+                        if let Some(gb) = g_b { occ_multi[cell_b].retain(|&x| x != gb); }
+                        if let Some(ga) = g_a { occ_multi[cell_b].push(ga); }
+                        if let Some(gb) = g_b { occ_multi[cell_a].push(gb); }
                     }
-                    for &ci in &aff {
-                        let conn = &problem.connections[ci];
-                        if let (Some(&(r1,c1)), Some(&(r2,c2))) = (state.pos.get(&conn.src), state.pos.get(&conn.dst)) {
-                            let d = manhattan(r1,c1,r2,c2) * conn.weight;
-                            *group_wl.entry(conn.src).or_insert(0) += d;
-                            *group_wl.entry(conn.dst).or_insert(0) += d;
+                    // Update per-group wirelength & invalidate dirty buckets
+                    for &g in moved {
+                        group_wl[g] = 0;
+                        if !multi_ctx {
+                            buckets_by_type[group_type[g] as usize].dirty = true;
+                        } else {
+                            all_gs_bucket.dirty = true;
+                            if let Some(bi) = group_ctx_bucket[g] { buckets_by_type_ctx[bi].dirty = true; }
+                        }
+                    }
+                    for &ci in &aff_buf {
+                        if let Some((si, di, weight)) = conn_endpoints[ci] {
+                            let (r1, c1) = pos[si];
+                            let (r2, c2) = pos[di];
+                            let d = manhattan(r1, c1, r2, c2) * weight;
+                            group_wl[si] += d;
+                            group_wl[di] += d;
+                            if !multi_ctx {
+                                buckets_by_type[group_type[si] as usize].dirty = true;
+                                buckets_by_type[group_type[di] as usize].dirty = true;
+                            } else {
+                                all_gs_bucket.dirty = true;
+                                if let Some(bi) = group_ctx_bucket[si] { buckets_by_type_ctx[bi].dirty = true; }
+                                if let Some(bi) = group_ctx_bucket[di] { buckets_by_type_ctx[bi].dirty = true; }
+                            }
                         }
                     }
                     accepted += 1;
                     outer_accepted += 1;
                 } else {
                     // Undo: unroute new, undo move, re-route old
-                    unroute_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
+                    unroute_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
 
                     fabric.grid[ra][ca] = ty_a;
                     fabric.grid[rb][cb] = ty_b;
-                    if let Some(ga) = g_a { state.remove(ga); }
-                    if let Some(gb) = g_b { state.remove(gb); }
-                    if let Some(ga) = g_a { state.place(ga, ra, ca); }
-                    if let Some(gb) = g_b { state.place(gb, rb, cb); }
+                    if let Some(ga) = g_a { pos[ga] = (ra, ca); }
+                    if let Some(gb) = g_b { pos[gb] = (rb, cb); }
 
-                    route_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
+                    route_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
 
                     rejected += 1;
                 }
             } else if move_kind < 70 {
                 // PLACEMENT SWAP: two same-type groups (same context for multi-ctx)
                 let (g1, g2) = if multi_ctx {
-                    let mut keys: Vec<&(TileType, usize)> = groups_by_type_ctx.keys()
-                        .filter(|k| groups_by_type_ctx[k].len() >= 2)
-                        .collect();
-                    keys.sort_by_key(|k| (k.0 as usize, k.1));
-                    if keys.is_empty() { continue; }
-                    let key = keys[rng.gen_range(0..keys.len())];
-                    let gs = &groups_by_type_ctx[key];
-                    let a = biased_pick_group(&group_wl, gs, &mut rng);
-                    let b = gs[rng.gen_range(0..gs.len())];
+                    if buckets_by_type_ctx.is_empty() { continue; }
+                    let bi = rng.gen_range(0..buckets_by_type_ctx.len());
+                    let bucket = &mut buckets_by_type_ctx[bi];
+                    let a = bucket.pick(&group_wl, &mut rng);
+                    let b = bucket.ids[rng.gen_range(0..bucket.ids.len())];
                     (a, b)
                 } else {
-                    let mut types_with_multiple: Vec<TileType> = groups_by_type.iter()
-                        .filter(|(_, gs)| gs.len() >= 2)
-                        .map(|(&ty, _)| ty)
-                        .collect();
-                    types_with_multiple.sort_by_key(|t| *t as usize);
                     if types_with_multiple.is_empty() { continue; }
                     let ty = types_with_multiple[rng.gen_range(0..types_with_multiple.len())];
-                    let gs = &groups_by_type[&ty];
-                    let a = biased_pick_group(&group_wl, gs, &mut rng);
-                    let b = gs[rng.gen_range(0..gs.len())];
+                    let bucket = &mut buckets_by_type[ty as usize];
+                    let a = bucket.pick(&group_wl, &mut rng);
+                    let b = bucket.ids[rng.gen_range(0..bucket.ids.len())];
                     (a, b)
                 };
                 if g1 == g2 { continue; }
 
-                // Collect full co-location sets to swap together.
-                let set1: Vec<usize> = coloc_set_of.get(&g1)
-                    .map_or(vec![g1], |&si| problem.co_location_sets[si].clone());
-                let set2: Vec<usize> = coloc_set_of.get(&g2)
-                    .map_or(vec![g2], |&si| problem.co_location_sets[si].clone());
+                // Borrow full co-location sets without cloning
+                let set1: &[usize] = match coloc_set_of[g1] {
+                    Some(si) => &coloc_sets_idx[si],
+                    None => std::slice::from_ref(&g1),
+                };
+                let set2: &[usize] = match coloc_set_of[g2] {
+                    Some(si) => &coloc_sets_idx[si],
+                    None => std::slice::from_ref(&g2),
+                };
+
+                let p1 = pos[g1];
+                let p2 = pos[g2];
+                let cell1 = p1.0 * cols + p1.1;
+                let cell2 = p2.0 * cols + p2.1;
 
                 if multi_ctx {
-                    // Check the swap won't create context conflicts
-                    // (including blocked_contexts from cross-context edges).
-                    let p1 = state.pos[&g1];
-                    let p2 = state.pos[&g2];
-                    let ok = [(&set1, &set2, p1), (&set2, &set1, p2)].iter().all(
-                        |(leaving, arriving, pos)| {
-                            let staying: Vec<usize> = state.groups_at(pos.0, pos.1).iter()
-                                .filter(|&&gid| !leaving.contains(&gid))
-                                .copied().collect();
-                            let after: Vec<usize> = staying.iter().chain(arriving.iter()).copied().collect();
-                            after.iter().all(|&gid| {
+                    tmp_gs_a.clear();
+                    for &gi in &occ_multi[cell1] {
+                        if !set1.contains(&gi) { tmp_gs_a.push(gi); }
+                    }
+                    tmp_gs_a.extend_from_slice(set2);
+
+                    tmp_gs_b.clear();
+                    for &gi in &occ_multi[cell2] {
+                        if !set2.contains(&gi) { tmp_gs_b.push(gi); }
+                    }
+                    tmp_gs_b.extend_from_slice(set1);
+
+                    let ok = if use_ctx_bitmask {
+                        tile_conflict_free_bitmask(&tmp_gs_a, &group_own_or_0_mask, &group_all_mask)
+                            && tile_conflict_free_bitmask(&tmp_gs_b, &group_own_or_0_mask, &group_all_mask)
+                    } else {
+                        [&tmp_gs_a, &tmp_gs_b].iter().all(|gs| {
+                            gs.iter().all(|&gi| {
+                                let gid = idx_to_id[gi];
                                 let ctx = problem.group_context.get(&gid).copied().unwrap_or(0);
-                                let others: Vec<usize> = after.iter().filter(|&&g| g != gid).copied().collect();
+                                let others: Vec<usize> = gs.iter().filter(|&&x| x != gi).map(|&x| idx_to_id[x]).collect();
                                 !ctx_blocked_at(&others, ctx, &problem.group_context, &problem.blocked_contexts)
                             })
-                        },
-                    );
+                        })
+                    };
                     if !ok { continue; }
                 }
 
-                let mut moved: Vec<usize> = Vec::new();
-                moved.extend(&set1);
-                moved.extend(&set2);
-                let aff = affected_conns(&moved, &conns_for_group);
+                moved_buf.clear();
+                moved_buf.extend_from_slice(set1);
+                moved_buf.extend_from_slice(set2);
+                collect_affected(&moved_buf, &conns_for_group, &mut seen_gen, &mut gen_counter, &mut aff_buf);
 
-                unroute_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
+                unroute_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
 
-                // Swap the two anchor groups; move their co-location partners too.
-                let p1 = state.pos[&g1];
-                let p2 = state.pos[&g2];
-                for &gid in &set1 { state.remove(gid); }
-                for &gid in &set2 { state.remove(gid); }
-                for &gid in &set1 { state.place(gid, p2.0, p2.1); }
-                for &gid in &set2 { state.place(gid, p1.0, p1.1); }
+                for &gi in set1 { pos[gi] = p2; }
+                for &gi in set2 { pos[gi] = p1; }
 
-                route_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
+                route_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
 
                 let new_cost = cost_from_clusters(&cmaps, &per_cluster_wl);
                 let delta = new_cost - current_cost;
 
                 if delta < 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
                     current_cost = new_cost;
-                    for &g in &moved {
-                        group_wl.insert(g, 0);
+                    if !multi_ctx {
+                        occ_single[cell1] = g2;
+                        occ_single[cell2] = g1;
+                    } else {
+                        for &gi in set1 { occ_multi[cell1].retain(|&x| x != gi); }
+                        for &gi in set2 { occ_multi[cell2].retain(|&x| x != gi); }
+                        for &gi in set1 { occ_multi[cell2].push(gi); }
+                        for &gi in set2 { occ_multi[cell1].push(gi); }
                     }
-                    for &ci in &aff {
-                        let conn = &problem.connections[ci];
-                        if let (Some(&(r1,c1)), Some(&(r2,c2))) = (state.pos.get(&conn.src), state.pos.get(&conn.dst)) {
-                            let d = manhattan(r1,c1,r2,c2) * conn.weight;
-                            *group_wl.entry(conn.src).or_insert(0) += d;
-                            *group_wl.entry(conn.dst).or_insert(0) += d;
+                    for &g in &moved_buf {
+                        group_wl[g] = 0;
+                        if !multi_ctx {
+                            buckets_by_type[group_type[g] as usize].dirty = true;
+                        } else {
+                            all_gs_bucket.dirty = true;
+                            if let Some(bi) = group_ctx_bucket[g] { buckets_by_type_ctx[bi].dirty = true; }
+                        }
+                    }
+                    for &ci in &aff_buf {
+                        if let Some((si, di, weight)) = conn_endpoints[ci] {
+                            let (r1, c1) = pos[si];
+                            let (r2, c2) = pos[di];
+                            let d = manhattan(r1, c1, r2, c2) * weight;
+                            group_wl[si] += d;
+                            group_wl[di] += d;
+                            if !multi_ctx {
+                                buckets_by_type[group_type[si] as usize].dirty = true;
+                                buckets_by_type[group_type[di] as usize].dirty = true;
+                            } else {
+                                all_gs_bucket.dirty = true;
+                                if let Some(bi) = group_ctx_bucket[si] { buckets_by_type_ctx[bi].dirty = true; }
+                                if let Some(bi) = group_ctx_bucket[di] { buckets_by_type_ctx[bi].dirty = true; }
+                            }
                         }
                     }
                     accepted += 1;
                     outer_accepted += 1;
                 } else {
-                    unroute_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
-                    for &gid in &set1 { state.remove(gid); }
-                    for &gid in &set2 { state.remove(gid); }
-                    for &gid in &set1 { state.place(gid, p1.0, p1.1); }
-                    for &gid in &set2 { state.place(gid, p2.0, p2.1); }
-                    route_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
+                    unroute_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
+                    for &gi in set1 { pos[gi] = p1; }
+                    for &gi in set2 { pos[gi] = p2; }
+                    route_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
                     rejected += 1;
                 }
             } else {
                 // MOVE TO AVAILABLE: move a group (+ co-location partners) to a
                 // tile that has no context conflict.
                 if multi_ctx {
-                    let all_gs: Vec<usize> = problem.groups.iter().map(|g| g.id).collect();
-                    let g = biased_pick_group(&group_wl, &all_gs, &mut rng);
-                    let coloc: Vec<usize> = coloc_set_of.get(&g)
-                        .map_or(vec![g], |&si| problem.co_location_sets[si].clone());
-                    let coloc_all_ctxs: HashSet<usize> = coloc.iter()
-                        .flat_map(|&gid| {
-                            let mut v: Vec<usize> = Vec::new();
-                            if let Some(&c) = problem.group_context.get(&gid) { v.push(c); }
-                            if let Some(bc) = problem.blocked_contexts.get(&gid) { v.extend(bc); }
-                            v
-                        }).collect();
-                    let ty = group_type[&g];
-                    let tiles = problem.fabric.tiles_of_type(ty);
-                    let avail: Vec<(usize, usize)> = tiles.into_iter().filter(|&(r, c)| {
-                        let there: Vec<usize> = state.groups_at(r, c).iter()
-                            .filter(|&&gid| !coloc.contains(&gid))
-                            .copied().collect();
-                        let occupied = all_blocked_ctxs_at(&there, &problem.group_context, &problem.blocked_contexts);
-                        coloc_all_ctxs.iter().all(|ctx| !occupied.contains(ctx))
-                            && coloc.iter().all(|&gid| {
-                                let ctx = problem.group_context.get(&gid).copied().unwrap_or(0);
-                                !ctx_blocked_at(&there, ctx, &problem.group_context, &problem.blocked_contexts)
-                            })
-                    }).collect();
-                    if avail.is_empty() { continue; }
-                    let new_pos = avail[rng.gen_range(0..avail.len())];
-                    let old_pos = state.pos[&g];
+                    let g = all_gs_bucket.pick(&group_wl, &mut rng);
+                    let coloc: &[usize] = match coloc_set_of[g] {
+                        Some(si) => &coloc_sets_idx[si],
+                        None => std::slice::from_ref(&g),
+                    };
+                    let ty = group_type[g];
+                    let tiles = &tiles_by_type_static[ty as usize];
+                    avail_buf.clear();
+                    if use_ctx_bitmask {
+                        let need_mask = match coloc_set_of[g] {
+                            Some(si) => coloc_need_mask[si],
+                            None => group_all_mask[g] | group_own_or_0_mask[g],
+                        };
+                        for &(r, c) in tiles {
+                            let mut occupied_mask = 0u128;
+                            for &gi in &occ_multi[r * cols + c] {
+                                if !coloc.contains(&gi) {
+                                    occupied_mask |= group_all_mask[gi];
+                                }
+                            }
+                            if (need_mask & occupied_mask) == 0 {
+                                avail_buf.push((r, c));
+                            }
+                        }
+                    } else {
+                        let coloc_all_ctxs: HashSet<usize> = coloc.iter()
+                            .flat_map(|&gi| {
+                                let gid = idx_to_id[gi];
+                                let mut v: Vec<usize> = Vec::new();
+                                if let Some(&c) = problem.group_context.get(&gid) { v.push(c); }
+                                if let Some(bc) = problem.blocked_contexts.get(&gid) { v.extend(bc); }
+                                v
+                            }).collect();
+                        for &(r, c) in tiles {
+                            let there: Vec<usize> = occ_multi[r * cols + c].iter()
+                                .filter(|&&gi| !coloc.contains(&gi))
+                                .map(|&gi| idx_to_id[gi])
+                                .collect();
+                            let occupied = all_blocked_ctxs_at(&there, &problem.group_context, &problem.blocked_contexts);
+                            if coloc_all_ctxs.iter().all(|ctx| !occupied.contains(ctx))
+                                && coloc.iter().all(|&gi| {
+                                    let ctx = problem.group_context.get(&idx_to_id[gi]).copied().unwrap_or(0);
+                                    !ctx_blocked_at(&there, ctx, &problem.group_context, &problem.blocked_contexts)
+                                })
+                            {
+                                avail_buf.push((r, c));
+                            }
+                        }
+                    }
+                    if avail_buf.is_empty() { continue; }
+                    let new_pos = avail_buf[rng.gen_range(0..avail_buf.len())];
+                    let old_pos = pos[g];
 
-                    let aff = affected_conns(&coloc, &conns_for_group);
-                    unroute_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
+                    collect_affected(coloc, &conns_for_group, &mut seen_gen, &mut gen_counter, &mut aff_buf);
+                    unroute_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
 
-                    for &gid in &coloc { state.place(gid, new_pos.0, new_pos.1); }
+                    for &gi in coloc { pos[gi] = new_pos; }
 
-                    route_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
+                    route_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
 
                     let new_cost = cost_from_clusters(&cmaps, &per_cluster_wl);
                     let delta = new_cost - current_cost;
 
                     if delta < 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
                         current_cost = new_cost;
-                        for &g in &coloc { group_wl.insert(g, 0); }
-                        for &ci in &aff {
-                            let conn = &problem.connections[ci];
-                            if let (Some(&(r1,c1)), Some(&(r2,c2))) = (state.pos.get(&conn.src), state.pos.get(&conn.dst)) {
-                                let d = manhattan(r1,c1,r2,c2) * conn.weight;
-                                *group_wl.entry(conn.src).or_insert(0) += d;
-                                *group_wl.entry(conn.dst).or_insert(0) += d;
+                        let old_cell = old_pos.0 * cols + old_pos.1;
+                        let new_cell = new_pos.0 * cols + new_pos.1;
+                        for &gi in coloc {
+                            occ_multi[old_cell].retain(|&x| x != gi);
+                            occ_multi[new_cell].push(gi);
+                            group_wl[gi] = 0;
+                            all_gs_bucket.dirty = true;
+                            if let Some(bi) = group_ctx_bucket[gi] { buckets_by_type_ctx[bi].dirty = true; }
+                        }
+                        for &ci in &aff_buf {
+                            if let Some((si, di, weight)) = conn_endpoints[ci] {
+                                let (r1, c1) = pos[si];
+                                let (r2, c2) = pos[di];
+                                let d = manhattan(r1, c1, r2, c2) * weight;
+                                group_wl[si] += d;
+                                group_wl[di] += d;
+                                all_gs_bucket.dirty = true;
+                                if let Some(bi) = group_ctx_bucket[si] { buckets_by_type_ctx[bi].dirty = true; }
+                                if let Some(bi) = group_ctx_bucket[di] { buckets_by_type_ctx[bi].dirty = true; }
                             }
                         }
                         accepted += 1;
                         outer_accepted += 1;
                     } else {
-                        unroute_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
-                        for &gid in &coloc { state.place(gid, old_pos.0, old_pos.1); }
-                        route_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
+                        unroute_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
+                        for &gi in coloc { pos[gi] = old_pos; }
+                        route_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
                         rejected += 1;
                     }
                 } else {
-                    // Single-context: original move-to-empty logic
-                    let empties = empty_tiles_by_type(&state, &fabric);
-                    let mut types_with_empties: Vec<TileType> = groups_by_type.iter()
-                        .filter(|(&ty, _)| empties.get(&ty).map_or(false, |e| !e.is_empty()))
-                        .map(|(&ty, _)| ty)
-                        .collect();
-                    types_with_empties.sort_by_key(|t| *t as usize);
+                    // Single-context: incremental move-to-empty
+                    let mut types_with_empties = [TileType::IO; 7];
+                    let mut n_types = 0usize;
+                    for &ty in &present_types {
+                        if !empties_by_type[ty as usize].is_empty() {
+                            types_with_empties[n_types] = ty;
+                            n_types += 1;
+                        }
+                    }
+                    if n_types == 0 { continue; }
 
-                    if types_with_empties.is_empty() { continue; }
-
-                    let ty = types_with_empties[rng.gen_range(0..types_with_empties.len())];
-                    let gs = &groups_by_type[&ty];
-                    let g = biased_pick_group(&group_wl, gs, &mut rng);
-                    let empty_list = &empties[&ty];
+                    let ty = types_with_empties[rng.gen_range(0..n_types)];
+                    let g = buckets_by_type[ty as usize].pick(&group_wl, &mut rng);
+                    let empty_list = &empties_by_type[ty as usize];
                     let new_pos = empty_list[rng.gen_range(0..empty_list.len())];
-                    let old_pos = state.pos[&g];
+                    let old_pos = pos[g];
 
                     let moved = [g];
-                    let aff = affected_conns(&moved, &conns_for_group);
+                    collect_affected(&moved, &conns_for_group, &mut seen_gen, &mut gen_counter, &mut aff_buf);
 
-                    unroute_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
+                    unroute_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
 
-                    state.place(g, new_pos.0, new_pos.1);
+                    pos[g] = new_pos;
 
-                    route_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
+                    route_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
 
                     let new_cost = cost_from_clusters(&cmaps, &per_cluster_wl);
                     let delta = new_cost - current_cost;
 
                     if delta < 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
                         current_cost = new_cost;
-                        for &g in &moved {
-                            group_wl.insert(g, 0);
-                        }
-                        for &ci in &aff {
-                            let conn = &problem.connections[ci];
-                            if let (Some(&(r1,c1)), Some(&(r2,c2))) = (state.pos.get(&conn.src), state.pos.get(&conn.dst)) {
-                                let d = manhattan(r1,c1,r2,c2) * conn.weight;
-                                *group_wl.entry(conn.src).or_insert(0) += d;
-                                *group_wl.entry(conn.dst).or_insert(0) += d;
+                        occ_single[old_pos.0 * cols + old_pos.1] = usize::MAX;
+                        occ_single[new_pos.0 * cols + new_pos.1] = g;
+                        remove_empty_sorted(&mut empties_by_type[ty as usize], new_pos);
+                        add_empty_sorted(&mut empties_by_type[ty as usize], old_pos);
+                        group_wl[g] = 0;
+                        buckets_by_type[ty as usize].dirty = true;
+                        for &ci in &aff_buf {
+                            if let Some((si, di, weight)) = conn_endpoints[ci] {
+                                let (r1, c1) = pos[si];
+                                let (r2, c2) = pos[di];
+                                let d = manhattan(r1, c1, r2, c2) * weight;
+                                group_wl[si] += d;
+                                group_wl[di] += d;
+                                buckets_by_type[group_type[si] as usize].dirty = true;
+                                buckets_by_type[group_type[di] as usize].dirty = true;
                             }
                         }
                         accepted += 1;
                         outer_accepted += 1;
                     } else {
-                        unroute_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
-                        state.place(g, old_pos.0, old_pos.1);
-                        route_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
+                        unroute_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
+                        pos[g] = old_pos;
+                        route_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
                         rejected += 1;
                     }
                 }
@@ -1940,18 +3346,24 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
 
             // Track best
             if current_cost < best_cost {
-                best_state = state.clone();
+                best_pos.copy_from_slice(&pos);
                 best_cost = current_cost;
-                best_fabric = fabric.clone();
-                _best_cmaps = cmaps.clone();
-                _best_wls = per_cluster_wl.clone();
+                if !config.fixed_fabric {
+                    best_fabric = fabric.clone();
+                }
             }
 
             // Periodic verification in debug builds
             #[cfg(debug_assertions)]
             if total_iters % 5000 == 0 {
+                let mut verify_state = PlacementState::new();
+                for (gi, &(r, c)) in pos.iter().enumerate() {
+                    if r < rows && c < cols {
+                        verify_state.place(idx_to_id[gi], r, c);
+                    }
+                }
                 local_problem.fabric = fabric.clone();
-                let (verify_cost, _) = compute_cost(&local_problem, &state);
+                let (verify_cost, _) = compute_cost(&local_problem, &verify_state);
                 assert!(
                     (verify_cost - current_cost).abs() < 1.0,
                     "Incremental cost drift: incremental={:.1}, full={:.1}, iter={}",
@@ -1976,6 +3388,14 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
         if outer > 200 && outer_accepted == 0 {
             println!("  Frozen at outer iteration {} (no accepts in inner loop)", outer);
             break;
+        }
+    }
+
+    // Reconstruct best PlacementState once
+    let mut best_state = PlacementState::new();
+    for (gi, &(r, c)) in best_pos.iter().enumerate() {
+        if r < rows && c < cols {
+            best_state.place(idx_to_id[gi], r, c);
         }
     }
 
@@ -2068,7 +3488,7 @@ pub fn anneal_co_optimize(
             placement: chiplet_placer::anneal(problem, config) };
     }
     let start_time = std::time::Instant::now();
-    let mut rng = placer_rng();
+    let mut rng = placer_std_rng();
 
     let initial_fabric = problem.fabric.clone();
     let mut fabric = problem.fabric.clone();
@@ -2076,6 +3496,37 @@ pub fn anneal_co_optimize(
 
     let mut state = initial_placement(&problem);
     let (mut current_cost, breakdown) = compute_cost(&problem, &state);
+
+    let mut conns_for_group: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (ci, conn) in problem.connections.iter().enumerate() {
+        conns_for_group.entry(conn.src).or_default().push(ci);
+        conns_for_group.entry(conn.dst).or_default().push(ci);
+    }
+    let nc = problem.num_clusters().max(1);
+    let conn_to_clusters: Vec<Vec<usize>> = problem.connections.iter().map(|conn| {
+        let src_c = problem.cluster_membership.get(&conn.src);
+        let dst_c = problem.cluster_membership.get(&conn.dst);
+        match (src_c, dst_c) {
+            (Some(sc), Some(dc)) => sc.iter().filter(|c| dc.contains(c)).copied().collect(),
+            _ => Vec::new(),
+        }
+    }).collect();
+    let mut cmaps: Vec<CongestionMap> = vec![CongestionMap::for_fabric(&problem.fabric); nc];
+    let mut per_cluster_wl: Vec<u32> = vec![0; nc];
+    route_conns_clustered(
+        &mut cmaps,
+        &mut per_cluster_wl,
+        &(0..problem.connections.len()).collect::<Vec<_>>(),
+        &conn_to_clusters,
+        &problem.connections,
+        &state,
+    );
+    let cost_from_clusters = |cmaps: &[CongestionMap], wls: &[u32]| -> f64 {
+        let total_wl: u32 = wls.iter().sum();
+        let total_cong: u32 = cmaps.iter().map(|c| c.total_congestion()).sum();
+        let max_cong: u32 = cmaps.iter().map(|c| c.max_congestion()).max().unwrap_or(0);
+        1000.0 * max_cong as f64 + 10.0 * total_cong as f64 + 5.0 * total_wl as f64
+    };
 
     let initial_state = state.clone();
     let initial_cost = current_cost;
@@ -2111,6 +3562,11 @@ pub fn anneal_co_optimize(
         for g in &problem.groups { m.entry(g.tile_type).or_default().push(g.id); }
         m
     };
+    let mut types_with_multiple: Vec<TileType> = groups_by_type.iter()
+        .filter(|(_, gs)| gs.len() >= 2)
+        .map(|(&ty, _)| ty)
+        .collect();
+    types_with_multiple.sort_by_key(|t| *t as usize);
 
     assert_placement_legal(&fabric, &state, &problem.groups);
 
@@ -2140,17 +3596,25 @@ pub fn anneal_co_optimize(
 
                 if ty_a == ty_b && g_a == g_b { continue; }
 
+                let mut moved = [0usize; 2];
+                let mut mlen = 0usize;
+                if let Some(ga) = g_a { moved[mlen] = ga; mlen += 1; }
+                if let Some(gb) = g_b { moved[mlen] = gb; mlen += 1; }
+                let aff = affected_conns(&moved[..mlen], &conns_for_group);
+
+                unroute_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
+
                 // Apply: clear both cells, then set swapped values
                 fabric.grid[ra][ca] = ty_b;
                 fabric.grid[rb][cb] = ty_a;
-                problem.fabric = fabric.clone();
 
                 if let Some(ga) = g_a { state.remove(ga); }
                 if let Some(gb) = g_b { state.remove(gb); }
                 if let Some(ga) = g_a { state.place(ga, rb, cb); }
                 if let Some(gb) = g_b { state.place(gb, ra, ca); }
 
-                let (new_cost, _) = compute_cost(&problem, &state);
+                route_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
+                let new_cost = cost_from_clusters(&cmaps, &per_cluster_wl);
                 let delta = new_cost - current_cost;
 
                 if delta < 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
@@ -2159,25 +3623,21 @@ pub fn anneal_co_optimize(
                     outer_accepted += 1;
                     full_swaps_accepted += 1;
                 } else {
-                    // Undo: restore tile types
+                    // Undo: restore tile types and routing
+                    unroute_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
                     fabric.grid[ra][ca] = ty_a;
                     fabric.grid[rb][cb] = ty_b;
-                    problem.fabric = fabric.clone();
 
                     if let Some(ga) = g_a { state.remove(ga); }
                     if let Some(gb) = g_b { state.remove(gb); }
                     if let Some(ga) = g_a { state.place(ga, ra, ca); }
                     if let Some(gb) = g_b { state.place(gb, rb, cb); }
+                    route_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
 
                     rejected += 1;
                 }
             } else {
                 // PLACEMENT SWAP: swap two groups of the same type (fabric unchanged)
-                let mut types_with_multiple: Vec<TileType> = groups_by_type.iter()
-                    .filter(|(_, gs)| gs.len() >= 2)
-                    .map(|(&ty, _)| ty)
-                    .collect();
-                    types_with_multiple.sort_by_key(|t| *t as usize);
                 if types_with_multiple.is_empty() { continue; }
 
                 let ty = types_with_multiple[rng.gen_range(0..types_with_multiple.len())];
@@ -2186,8 +3646,11 @@ pub fn anneal_co_optimize(
                 let j = rng.gen_range(0..gs.len());
                 if i == j { continue; }
 
+                let aff = affected_conns(&[gs[i], gs[j]], &conns_for_group);
+                unroute_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
                 state.swap(gs[i], gs[j]);
-                let (new_cost, _) = compute_cost(&problem, &state);
+                route_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
+                let new_cost = cost_from_clusters(&cmaps, &per_cluster_wl);
                 let delta = new_cost - current_cost;
 
                 if delta < 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
@@ -2196,7 +3659,9 @@ pub fn anneal_co_optimize(
                     outer_accepted += 1;
                     placement_swaps_accepted += 1;
                 } else {
+                    unroute_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
                     state.swap(gs[i], gs[j]);
+                    route_conns_clustered(&mut cmaps, &mut per_cluster_wl, &aff, &conn_to_clusters, &problem.connections, &state);
                     rejected += 1;
                 }
             }
@@ -2209,7 +3674,7 @@ pub fn anneal_co_optimize(
                         let tile_ty = fabric.grid[r][c];
                         if g.tile_type != tile_ty {
                             // Check if pos and occupied are consistent
-                            let occ = state.occupied.get(&(r, c));
+                            let occ = state.groups_at(r, c);
                             panic!(
                                 "ILLEGAL after iter {}, move_kind={}:\n  \
                                  group {} ({:?}) at ({},{}) on {:?} tile\n  \
@@ -2328,7 +3793,7 @@ pub fn multi_program_co_optimize(
                 (1, results.iter().map(|r| r.cost).sum())] };
     }
     let start_time = std::time::Instant::now();
-    let mut rng = placer_rng();
+    let mut rng = placer_std_rng();
 
     let initial_fabric = fabric.clone();
     let mut fabric = fabric.clone();
@@ -2365,6 +3830,60 @@ pub fn multi_program_co_optimize(
             m
         })
         .collect();
+    let types_multi_per_prog: Vec<Vec<TileType>> = groups_by_type.iter()
+        .map(|gbt| {
+            let mut v: Vec<TileType> = gbt.iter()
+                .filter(|(_, gs)| gs.len() >= 2)
+                .map(|(&ty, _)| ty)
+                .collect();
+            v.sort_by_key(|t| *t as usize);
+            v
+        })
+        .collect();
+    let conns_for_group_per_prog: Vec<HashMap<usize, Vec<usize>>> = problems.iter()
+        .map(|p| {
+            let mut m: HashMap<usize, Vec<usize>> = HashMap::new();
+            for (ci, conn) in p.connections.iter().enumerate() {
+                m.entry(conn.src).or_default().push(ci);
+                m.entry(conn.dst).or_default().push(ci);
+            }
+            m
+        })
+        .collect();
+    let conn_to_clusters_per_prog: Vec<Vec<Vec<usize>>> = problems.iter()
+        .map(|p| {
+            p.connections.iter().map(|conn| {
+                let src_c = p.cluster_membership.get(&conn.src);
+                let dst_c = p.cluster_membership.get(&conn.dst);
+                match (src_c, dst_c) {
+                    (Some(sc), Some(dc)) => sc.iter().filter(|c| dc.contains(c)).copied().collect(),
+                    _ => Vec::new(),
+                }
+            }).collect()
+        })
+        .collect();
+    let mut prog_cmaps: Vec<Vec<CongestionMap>> = problems.iter()
+        .map(|p| vec![CongestionMap::for_fabric(&p.fabric); p.num_clusters().max(1)])
+        .collect();
+    let mut prog_wls: Vec<Vec<u32>> = problems.iter()
+        .map(|p| vec![0; p.num_clusters().max(1)])
+        .collect();
+    for i in 0..n_progs {
+        route_conns_clustered(
+            &mut prog_cmaps[i],
+            &mut prog_wls[i],
+            &(0..problems[i].connections.len()).collect::<Vec<_>>(),
+            &conn_to_clusters_per_prog[i],
+            &problems[i].connections,
+            &states[i],
+        );
+    }
+    let cost_from_clusters = |cmaps: &[CongestionMap], wls: &[u32]| -> f64 {
+        let total_wl: u32 = wls.iter().sum();
+        let total_cong: u32 = cmaps.iter().map(|c| c.total_congestion()).sum();
+        let max_cong: u32 = cmaps.iter().map(|c| c.max_congestion()).max().unwrap_or(0);
+        1000.0 * max_cong as f64 + 10.0 * total_cong as f64 + 5.0 * total_wl as f64
+    };
 
     let mut cost_history: Vec<(usize, f64)> = vec![(0, current_total)];
     let mut total_iters: usize = 0;
@@ -2408,23 +3927,38 @@ pub fn multi_program_co_optimize(
                 fabric.grid[ra][ca] = ty_b;
                 fabric.grid[rb][cb] = ty_a;
 
-                // For each program, move occupants with their tile types
-                let mut old_occupants: Vec<(Option<usize>, Option<usize>)> = Vec::with_capacity(n_progs);
+                // For each program, move occupants and incrementally update cost
+                let mut old_occupants: Vec<(Option<usize>, Option<usize>, Vec<usize>)> = Vec::with_capacity(n_progs);
+                let mut new_costs: Vec<f64> = Vec::with_capacity(n_progs);
                 for i in 0..n_progs {
                     let g_a = states[i].group_at(ra, ca);
                     let g_b = states[i].group_at(rb, cb);
-                    old_occupants.push((g_a, g_b));
-
+                    if g_a.is_none() && g_b.is_none() {
+                        old_occupants.push((None, None, Vec::new()));
+                        new_costs.push(current_costs[i]);
+                        continue;
+                    }
+                    let mut moved = [0usize; 2];
+                    let mut mlen = 0usize;
+                    if let Some(ga) = g_a { moved[mlen] = ga; mlen += 1; }
+                    if let Some(gb) = g_b { moved[mlen] = gb; mlen += 1; }
+                    let aff = affected_conns(&moved[..mlen], &conns_for_group_per_prog[i]);
+                    unroute_conns_clustered(
+                        &mut prog_cmaps[i], &mut prog_wls[i], &aff,
+                        &conn_to_clusters_per_prog[i], &problems[i].connections, &states[i],
+                    );
                     if let Some(ga) = g_a { states[i].remove(ga); }
                     if let Some(gb) = g_b { states[i].remove(gb); }
                     if let Some(ga) = g_a { states[i].place(ga, rb, cb); }
                     if let Some(gb) = g_b { states[i].place(gb, ra, ca); }
-                    problems[i].fabric = fabric.clone();
+                    route_conns_clustered(
+                        &mut prog_cmaps[i], &mut prog_wls[i], &aff,
+                        &conn_to_clusters_per_prog[i], &problems[i].connections, &states[i],
+                    );
+                    new_costs.push(cost_from_clusters(&prog_cmaps[i], &prog_wls[i]));
+                    old_occupants.push((g_a, g_b, aff));
                 }
 
-                let new_costs: Vec<f64> = (0..n_progs)
-                    .map(|i| compute_cost(&problems[i], &states[i]).0)
-                    .collect();
                 let new_total: f64 = new_costs.iter().sum();
                 let delta = new_total - current_total;
 
@@ -2437,33 +3971,45 @@ pub fn multi_program_co_optimize(
                     fabric.grid[ra][ca] = ty_a;
                     fabric.grid[rb][cb] = ty_b;
                     for i in 0..n_progs {
-                        let (g_a, g_b) = old_occupants[i];
+                        let (g_a, g_b, ref aff) = old_occupants[i];
+                        if g_a.is_none() && g_b.is_none() { continue; }
+                        unroute_conns_clustered(
+                            &mut prog_cmaps[i], &mut prog_wls[i], aff,
+                            &conn_to_clusters_per_prog[i], &problems[i].connections, &states[i],
+                        );
                         if let Some(ga) = g_a { states[i].remove(ga); }
                         if let Some(gb) = g_b { states[i].remove(gb); }
                         if let Some(ga) = g_a { states[i].place(ga, ra, ca); }
                         if let Some(gb) = g_b { states[i].place(gb, rb, cb); }
-                        problems[i].fabric = fabric.clone();
+                        route_conns_clustered(
+                            &mut prog_cmaps[i], &mut prog_wls[i], aff,
+                            &conn_to_clusters_per_prog[i], &problems[i].connections, &states[i],
+                        );
                     }
                 }
             } else {
                 // PLACEMENT SWAP: pick one program, swap two same-type groups
                 let prog_idx = rng.gen_range(0..n_progs);
-                let gbt = &groups_by_type[prog_idx];
-                let mut types_multi: Vec<TileType> = gbt.iter()
-                    .filter(|(_, gs)| gs.len() >= 2)
-                    .map(|(&ty, _)| ty)
-                    .collect();
-                    types_multi.sort_by_key(|t| *t as usize);
+                let types_multi = &types_multi_per_prog[prog_idx];
                 if types_multi.is_empty() { continue; }
 
                 let ty = types_multi[rng.gen_range(0..types_multi.len())];
-                let gs = &gbt[&ty];
+                let gs = &groups_by_type[prog_idx][&ty];
                 let i = rng.gen_range(0..gs.len());
                 let j = rng.gen_range(0..gs.len());
                 if i == j { continue; }
 
+                let aff = affected_conns(&[gs[i], gs[j]], &conns_for_group_per_prog[prog_idx]);
+                unroute_conns_clustered(
+                    &mut prog_cmaps[prog_idx], &mut prog_wls[prog_idx], &aff,
+                    &conn_to_clusters_per_prog[prog_idx], &problems[prog_idx].connections, &states[prog_idx],
+                );
                 states[prog_idx].swap(gs[i], gs[j]);
-                let new_cost = compute_cost(&problems[prog_idx], &states[prog_idx]).0;
+                route_conns_clustered(
+                    &mut prog_cmaps[prog_idx], &mut prog_wls[prog_idx], &aff,
+                    &conn_to_clusters_per_prog[prog_idx], &problems[prog_idx].connections, &states[prog_idx],
+                );
+                let new_cost = cost_from_clusters(&prog_cmaps[prog_idx], &prog_wls[prog_idx]);
                 let delta = new_cost - current_costs[prog_idx];
 
                 if delta < 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
@@ -2471,7 +4017,15 @@ pub fn multi_program_co_optimize(
                     current_costs[prog_idx] = new_cost;
                     place_swaps += 1;
                 } else {
+                    unroute_conns_clustered(
+                        &mut prog_cmaps[prog_idx], &mut prog_wls[prog_idx], &aff,
+                        &conn_to_clusters_per_prog[prog_idx], &problems[prog_idx].connections, &states[prog_idx],
+                    );
                     states[prog_idx].swap(gs[i], gs[j]);
+                    route_conns_clustered(
+                        &mut prog_cmaps[prog_idx], &mut prog_wls[prog_idx], &aff,
+                        &conn_to_clusters_per_prog[prog_idx], &problems[prog_idx].connections, &states[prog_idx],
+                    );
                 }
             }
 
