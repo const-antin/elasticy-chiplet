@@ -31,6 +31,7 @@ env:
   CARGO_TARGET_DIR: /local/ssd/scratch/hossfeld/cargo-target
   CARGO_HOME: /local/ssd/scratch/hossfeld/cargo-home
   MPLCONFIGDIR: /local/ssd/scratch/hossfeld/tmp/mpl-cache
+  DAM_BUILD_CLASS_WORKERS: "2"
 
 jobs:
   pmu-throughput-sweep:
@@ -50,8 +51,9 @@ jobs:
         id: sweep
         continue-on-error: true
         run: |
-          mkdir -p "$TMPDIR" "$MPLCONFIGDIR" ci-out/pmu-plot
-          rm -rf ci-out/pmu-sweep ci-out/pmu-work
+          mkdir -p "$TMPDIR" "$MPLCONFIGDIR" ci-out/pmu-plot /local/ssd/scratch/hossfeld/ci-cache/dam-node-cache hardware/sim/dam/artifacts
+          rm -rf ci-out/pmu-sweep ci-out/pmu-work hardware/sim/dam/artifacts/node-cache
+          ln -sfn /local/ssd/scratch/hossfeld/ci-cache/dam-node-cache hardware/sim/dam/artifacts/node-cache
           python3 hardware/sim/dam/setup_dam.py
           ARGS=(
             --output "$PWD/ci-out/pmu-sweep"
