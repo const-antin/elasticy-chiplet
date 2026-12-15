@@ -9,6 +9,9 @@ use crate::compiler::fabric::CgraFabric;
 use rand::{Rng, SeedableRng};
 use std::collections::BTreeMap;
 
+#[path = "prepacker.rs"]
+mod prepacker;
+
 #[derive(Clone, Debug)]
 pub struct PackingConfig {
     pub seed: u64,
@@ -144,6 +147,7 @@ struct Problem<'a> {
     convex_scratch: std::cell::RefCell<ConvexScratch>,
     key_buf: Vec<usize>,
     token_buf: Vec<ChannelID>,
+    scan_budget: usize,
     // Keys use stable vector indices, never process-global node/channel IDs.
     layouts: HashMap<Vec<usize>, Vec<Group>>,
 }
@@ -379,6 +383,7 @@ impl<'a> Problem<'a> {
             convex_scratch: std::cell::RefCell::new(ConvexScratch::new(n_nodes)),
             key_buf: Vec::with_capacity(16),
             token_buf: Vec::new(),
+            scan_budget: 20_000,
             layouts: HashMap::new(),
         };
         problem.sync_templates();
@@ -635,7 +640,7 @@ impl<'a> Problem<'a> {
                     continue;
                 }
                 if self.template_is_scan[template] {
-                    if let Some(layout) = self.port_checker.scan_layout_fast(&topo, &[]) {
+                    if let Some(layout) = self.port_checker.scan_layout_fast_budget(&topo, &[], self.scan_budget) {
                         result.push(Group {
                             nodes: layout.slots.into_iter().flatten().collect(),
                             template,
@@ -1684,16 +1689,29 @@ pub fn pack(
     let replay=std::env::var("HWSIM_PACK_REPLAY_SNAPSHOT").ok();
     let assigned: HashSet<_> = groups.iter().flat_map(|g|g.nodes.iter().copied()).collect();
     let mut seed_usage=SeedUsage::new(&p,&groups);
-    for n in 0..if replay.is_some() { 0 } else { nodes.len() } {
-        if assigned.contains(&n) { continue; }
-        let candidates = p.layouts(vec![n]);
-        let Some(g) = candidates.into_iter().min_by_key(|g| seed_usage.key(&p, g)) else {
-            return Err(format!(
-                "operator {n} cannot fit any hardware template's slots and ports"
-            ));
-        };
-        seed_usage.append(&p, &g);
-        groups.push(g);
+    if replay.is_none() {
+        let use_prepack = std::env::var("HWSIM_NO_PREPACK").as_deref() != Ok("1");
+        if use_prepack {
+            prepacker::prepack_initial_groups(&mut p, &mut groups, &assigned, &mut seed_usage)?;
+            println!(
+                "Prepacking: {} nodes -> {} groups (from {} reserved)",
+                nodes.len(),
+                groups.len(),
+                reserved.len()
+            );
+        } else {
+            for n in 0..nodes.len() {
+                if assigned.contains(&n) { continue; }
+                let candidates = p.layouts(vec![n]);
+                let Some(g) = candidates.into_iter().min_by_key(|g| seed_usage.key(&p, g)) else {
+                    return Err(format!(
+                        "operator {n} cannot fit any hardware template's slots and ports"
+                    ));
+                };
+                seed_usage.append(&p, &g);
+                groups.push(g);
+            }
+        }
     }
     if let Some(path)=&replay {
         let value:serde_json::Value=serde_json::from_slice(&std::fs::read(path).map_err(|e|e.to_string())?).map_err(|e|e.to_string())?;

@@ -1988,7 +1988,7 @@ fn trial_cost(
     owner_of: &[Option<ChipletPlacement>],
     crossing_pmu_owner: &[Option<ChipletPlacement>],
     live: &[LiveEntry],
-    mmu_crossing: Option<usize>,
+    mmu_crossings: &HashSet<usize>,
 ) -> TrialCost {
     let mut global: HashMap<TileType, usize> = HashMap::new();
     let mut per_owner: HashMap<(ChipletPlacement, TileType), usize> = HashMap::new();
@@ -2021,7 +2021,7 @@ fn trial_cost(
             }
             match c.kind {
                 CrossingKind::NeedsPmu => {
-                    let ty = if mmu_crossing == Some(ci) { TileType::MMU } else { TileType::PMU };
+                    let ty = if mmu_crossings.contains(&ci) { TileType::MMU } else { TileType::PMU };
                     *global.entry(ty).or_insert(0) += 1;
                     if let Some(Some(owner)) = crossing_pmu_owner.get(ci) {
                         *per_owner.entry((*owner, ty)).or_insert(0) += 1;
@@ -2127,7 +2127,7 @@ fn close_window(
     reservations: &mut Vec<ReservedGroup>,
     splice_order: &mut Vec<usize>,
     next_new_gid: &mut usize,
-    mmu_crossing: Option<usize>,
+    mmu_crossings: &HashSet<usize>,
 ) {
     let push_or_extend_live = |live: &mut Vec<LiveEntry>, entry: LiveEntry| {
         if let Some(existing) = live.iter_mut().find(|e| e.gid == entry.gid) {
@@ -2172,7 +2172,7 @@ fn close_window(
                     }
                     (
                         gid,
-                        if mmu_crossing == Some(ci) { TileType::MMU } else { TileType::PMU },
+                        if mmu_crossings.contains(&ci) { TileType::MMU } else { TileType::PMU },
                         crossing_pmu_owner.get(ci).copied().flatten(),
                         false,
                     )
@@ -2265,7 +2265,7 @@ fn plan_phases_with_boundary_host(
     exact: bool,
     mmu_crossing: Option<usize>,
 ) -> Result<(Vec<PhaseSpec>, Vec<ReservedGroup>, Vec<usize>), String> {
-    plan_phases_with_chiplet_limits(
+    let (phases, reservations, splices, _) = plan_phases_with_chiplet_limits(
         bundles,
         crossings,
         upstream_splices,
@@ -2278,7 +2278,153 @@ fn plan_phases_with_boundary_host(
         None,
         exact,
         mmu_crossing,
-    )
+    )?;
+    Ok((phases, reservations, splices))
+}
+
+/// Select a subset of outgoing `NeedsPmu` crossings from `[s, end)` to host on
+/// spare `TileType::MMU` (`MATMUL_2BUF_1BUF`) tiles instead of `TileType::PMU`.
+///
+/// If `balance_only` is false, spills whenever PMU is overflowing in `[s, end)`
+/// (or when PMU utilization exceeds MMU utilization). Every candidate spill is
+/// checked against BOTH `[s, end)` and EVERY future bundle `end..=cons_bundle`
+/// so spilling can never make a downstream solo bundle infeasible on MMU.
+#[allow(clippy::too_many_arguments)]
+fn plan_mmu_boundary_spills(
+    s: usize,
+    end: usize,
+    cost: &mut TrialCost,
+    outgoing: &[Vec<usize>],
+    crossings: &[ContextCrossing],
+    bundle_of_ctx: &HashMap<usize, usize>,
+    native_demand: &[HashMap<TileType, usize>],
+    native_owner_demand: &[HashMap<(ChipletPlacement, TileType), usize>],
+    crossing_pmu_owner: &[Option<ChipletPlacement>],
+    live: &[LiveEntry],
+    fabric_capacity: &HashMap<TileType, usize>,
+    per_chiplet_capacity: Option<&HashMap<TileType, usize>>,
+    existing_mmu: &HashSet<usize>,
+    force_if_pmu_high: bool,
+) -> Vec<usize> {
+    let global_mmu_cap = fabric_capacity.get(&TileType::MMU).copied().unwrap_or(0);
+    let global_pmu_cap = fabric_capacity.get(&TileType::PMU).copied().unwrap_or(0);
+    if global_mmu_cap == 0 {
+        return Vec::new();
+    }
+    let chip_mmu_cap = per_chiplet_capacity
+        .and_then(|c| c.get(&TileType::MMU).copied())
+        .unwrap_or(0);
+    let chip_pmu_cap = per_chiplet_capacity
+        .and_then(|c| c.get(&TileType::PMU).copied())
+        .unwrap_or(0);
+
+    let mut extra_global: HashMap<usize, usize> = HashMap::new();
+    let mut extra_owner: HashMap<(usize, ChipletPlacement), usize> = HashMap::new();
+    let mut spilled = Vec::new();
+
+    for bi in s..end {
+        for &ci in &outgoing[bi] {
+            if existing_mmu.contains(&ci) {
+                continue;
+            }
+            let c = &crossings[ci];
+            if c.kind != CrossingKind::NeedsPmu {
+                continue;
+            }
+            let cons_bundle = bundle_of_ctx[&c.cons_ctx];
+            if cons_bundle < end {
+                continue;
+            }
+            let owner = crossing_pmu_owner.get(ci).copied().flatten();
+            let cur_g_pmu = cost.global.get(&TileType::PMU).copied().unwrap_or(0);
+            let cur_g_mmu = cost.global.get(&TileType::MMU).copied().unwrap_or(0);
+            if cur_g_mmu + 1 > global_mmu_cap {
+                continue;
+            }
+            let mut need_spill = cur_g_pmu > global_pmu_cap;
+            if let (Some(o), Some(_)) = (owner, per_chiplet_capacity) {
+                let cur_o_pmu = cost.per_owner.get(&(o, TileType::PMU)).copied().unwrap_or(0);
+                let cur_o_mmu = cost.per_owner.get(&(o, TileType::MMU)).copied().unwrap_or(0);
+                if cur_o_mmu + 1 > chip_mmu_cap {
+                    continue;
+                }
+                if cur_o_pmu > chip_pmu_cap {
+                    need_spill = true;
+                } else if force_if_pmu_high
+                    && cur_o_pmu * chip_mmu_cap > cur_o_mmu * chip_pmu_cap
+                    && cur_o_pmu * 2 >= chip_pmu_cap
+                {
+                    need_spill = true;
+                }
+            } else if force_if_pmu_high
+                && cur_g_pmu * global_mmu_cap > cur_g_mmu * global_pmu_cap
+                && cur_g_pmu * 2 >= global_pmu_cap
+            {
+                need_spill = true;
+            }
+            if !need_spill {
+                continue;
+            }
+
+            // Verify every future bundle b in end..=cons_bundle stays within MMU cap.
+            let mut future_ok = true;
+            for b in end..=cons_bundle {
+                let live_g = live
+                    .iter()
+                    .filter(|e| e.tile_type == TileType::MMU && e.until_bundle >= b)
+                    .count();
+                let nat_g = native_demand[b].get(&TileType::MMU).copied().unwrap_or(0);
+                let ext_g = extra_global.get(&b).copied().unwrap_or(0);
+                if live_g + nat_g + ext_g + 1 > global_mmu_cap {
+                    future_ok = false;
+                    break;
+                }
+                if let (Some(o), Some(_)) = (owner, per_chiplet_capacity) {
+                    let live_o = live
+                        .iter()
+                        .filter(|e| {
+                            e.tile_type == TileType::MMU
+                                && e.owner == Some(o)
+                                && e.until_bundle >= b
+                        })
+                        .count();
+                    let nat_o = native_owner_demand
+                        .get(b)
+                        .and_then(|m| m.get(&(o, TileType::MMU)))
+                        .copied()
+                        .unwrap_or(0);
+                    let ext_o = extra_owner.get(&(b, o)).copied().unwrap_or(0);
+                    if live_o + nat_o + ext_o + 1 > chip_mmu_cap {
+                        future_ok = false;
+                        break;
+                    }
+                }
+            }
+            if !future_ok {
+                continue;
+            }
+
+            // Commit spill into `cost` and future tracking.
+            if let Some(v) = cost.global.get_mut(&TileType::PMU) {
+                *v = v.saturating_sub(1);
+            }
+            *cost.global.entry(TileType::MMU).or_insert(0) += 1;
+            if let Some(o) = owner {
+                if let Some(v) = cost.per_owner.get_mut(&(o, TileType::PMU)) {
+                    *v = v.saturating_sub(1);
+                }
+                *cost.per_owner.entry((o, TileType::MMU)).or_insert(0) += 1;
+            }
+            for b in end..=cons_bundle {
+                *extra_global.entry(b).or_insert(0) += 1;
+                if let Some(o) = owner {
+                    *extra_owner.entry((b, o)).or_insert(0) += 1;
+                }
+            }
+            spilled.push(ci);
+        }
+    }
+    spilled
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2295,7 +2441,7 @@ fn plan_phases_with_chiplet_limits(
     per_chiplet_capacity: Option<&HashMap<TileType, usize>>,
     exact: bool,
     mmu_crossing: Option<usize>,
-) -> Result<(Vec<PhaseSpec>, Vec<ReservedGroup>, Vec<usize>), String> {
+) -> Result<(Vec<PhaseSpec>, Vec<ReservedGroup>, Vec<usize>, HashSet<usize>), String> {
     assert!(!bundles.is_empty(), "plan_phases called with no bundles");
 
     let bundle_of_ctx: HashMap<usize, usize> = bundles.iter().enumerate()
@@ -2314,24 +2460,39 @@ fn plan_phases_with_chiplet_limits(
     let mut reservations: Vec<ReservedGroup> = Vec::new();
     let mut splice_order: Vec<usize> = Vec::new();
     let mut next_new_gid = tile_type_of.len();
+    let mut mmu_crossings: HashSet<usize> = mmu_crossing.into_iter().collect();
+    let mut pending_spills: Vec<usize> = Vec::new();
+    let allow_mmu_spill = per_chiplet_capacity.is_some();
 
     for i in 0..bundles.len() {
         if exact && i > s {
+            for ci in pending_spills.drain(..) {
+                mmu_crossings.insert(ci);
+            }
             close_window(
                 s, i, final_phases.len(), &outgoing, crossings, upstream_splices,
                 &bundle_of_ctx, tile_type_of, owner_of, crossing_pmu_owner,
-                &mut live, &mut reservations, &mut splice_order, &mut next_new_gid, mmu_crossing,
+                &mut live, &mut reservations, &mut splice_order, &mut next_new_gid, &mmu_crossings,
             );
             final_phases.push(bundles[s].clone());
             s = i;
             window_end = i;
         }
-        let candidate = trial_cost(
+        let mut candidate = trial_cost(
             s, i + 1, native_demand, native_owner_demand, &outgoing, crossings,
-            &bundle_of_ctx, tile_type_of, owner_of, crossing_pmu_owner, &live, mmu_crossing,
+            &bundle_of_ctx, tile_type_of, owner_of, crossing_pmu_owner, &live, &mmu_crossings,
         );
+        let mut spills = Vec::new();
+        if !fits(&candidate, fabric_capacity, per_chiplet_capacity) && allow_mmu_spill {
+            spills = plan_mmu_boundary_spills(
+                s, i + 1, &mut candidate, &outgoing, crossings, &bundle_of_ctx,
+                native_demand, native_owner_demand, crossing_pmu_owner, &live,
+                fabric_capacity, per_chiplet_capacity, &mmu_crossings, false,
+            );
+        }
         if fits(&candidate, fabric_capacity, per_chiplet_capacity) {
             window_end = i + 1;
+            pending_spills = spills;
             continue;
         }
 
@@ -2341,38 +2502,65 @@ fn plan_phases_with_chiplet_limits(
             ));
         }
 
+        for ci in pending_spills.drain(..) {
+            mmu_crossings.insert(ci);
+        }
+        if allow_mmu_spill {
+            let mut close_cost = trial_cost(
+                s, window_end, native_demand, native_owner_demand, &outgoing, crossings,
+                &bundle_of_ctx, tile_type_of, owner_of, crossing_pmu_owner, &live, &mmu_crossings,
+            );
+            let extra = plan_mmu_boundary_spills(
+                s, window_end, &mut close_cost, &outgoing, crossings, &bundle_of_ctx,
+                native_demand, native_owner_demand, crossing_pmu_owner, &live,
+                fabric_capacity, per_chiplet_capacity, &mmu_crossings, true,
+            );
+            mmu_crossings.extend(extra);
+        }
         let phase_idx = final_phases.len();
         close_window(
             s, window_end, phase_idx, &outgoing, crossings, upstream_splices, &bundle_of_ctx,
             tile_type_of, owner_of, crossing_pmu_owner,
-            &mut live, &mut reservations, &mut splice_order, &mut next_new_gid, mmu_crossing,
+            &mut live, &mut reservations, &mut splice_order, &mut next_new_gid, &mmu_crossings,
         );
         final_phases.push(merged_phase_spec(s, window_end, bundles));
         s = window_end;
 
-        let solo = trial_cost(
+        let mut solo = trial_cost(
             s, i + 1, native_demand, native_owner_demand, &outgoing, crossings,
-            &bundle_of_ctx, tile_type_of, owner_of, crossing_pmu_owner, &live, mmu_crossing,
+            &bundle_of_ctx, tile_type_of, owner_of, crossing_pmu_owner, &live, &mmu_crossings,
         );
+        let mut solo_spills = Vec::new();
+        if !fits(&solo, fabric_capacity, per_chiplet_capacity) && allow_mmu_spill {
+            solo_spills = plan_mmu_boundary_spills(
+                s, i + 1, &mut solo, &outgoing, crossings, &bundle_of_ctx,
+                native_demand, native_owner_demand, crossing_pmu_owner, &live,
+                fabric_capacity, per_chiplet_capacity, &mmu_crossings, false,
+            );
+        }
         if !fits(&solo, fabric_capacity, per_chiplet_capacity) {
             return Err(format_capacity_error(
                 s, &bundles[s].group_ids, &solo, fabric_capacity, per_chiplet_capacity,
             ));
         }
         window_end = i + 1;
+        pending_spills = solo_spills;
     }
 
+    for ci in pending_spills.drain(..) {
+        mmu_crossings.insert(ci);
+    }
     let phase_idx = final_phases.len();
     close_window(
         s, window_end, phase_idx, &outgoing, crossings, upstream_splices, &bundle_of_ctx,
         tile_type_of, owner_of, crossing_pmu_owner,
-        &mut live, &mut reservations, &mut splice_order, &mut next_new_gid, mmu_crossing,
+        &mut live, &mut reservations, &mut splice_order, &mut next_new_gid, &mmu_crossings,
     );
     final_phases.push(if exact { bundles[s].clone() } else { merged_phase_spec(s, window_end, bundles) });
 
     debug_assert!(live.is_empty(), "internal: {} reservation(s) never resolved by the end of the bundle walk", live.len());
 
-    Ok((final_phases, reservations, splice_order))
+    Ok((final_phases, reservations, splice_order, mmu_crossings))
 }
 
 /// The loop that actually packs contexts into final phases. See the module
@@ -2519,7 +2707,7 @@ fn phase_concat_with_policy(
     // possibly exposed references). Select a stable source/consumer node pair.
     let mmu_crossing: Option<usize> = None;
 
-    let (final_phases, mut reservations, splice_order) = match plan_phases_with_chiplet_limits(
+    let (final_phases, mut reservations, splice_order, mmu_crossings) = match plan_phases_with_chiplet_limits(
         bundles,
         &crossings,
         &upstream_splices,
@@ -2654,7 +2842,7 @@ fn phase_concat_with_policy(
             &crossings[ci], upstream_splices.get(ci).and_then(|o| o.as_ref()),
         );
         boundary_groups.push(gid);
-        if mmu_crossing == Some(ci) {
+        if mmu_crossings.contains(&ci) {
             let template = hardware_groups().into_iter().find(|t| t.name == "MATMUL_2BUF_1BUF").unwrap();
             assert!(crate::compiler::passes::port_assignment::group_fits_ports(
                 &packed.all_nodes, &packed.safe_packed[gid].1, &template.types, 4));

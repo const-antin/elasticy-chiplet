@@ -430,17 +430,34 @@ impl<'a> CandidatePortChecker<'a> {
     }
 
     pub(crate) fn scan_layout_fast(&self, ids: &[usize], cuts: &[ChannelID]) -> Option<CommLayout> {
+        self.scan_layout_fast_budget(ids, cuts, 20_000)
+    }
+
+    pub(crate) fn scan_layout_fast_budget(&self, ids: &[usize], cuts: &[ChannelID], mut budget: usize) -> Option<CommLayout> {
         let types = super::rewrites::scan_pmu::pipeline_types();
         if ids.len() > types.len() { return None; }
         let mut sorted = ids.to_vec();
         sorted.sort_unstable();
         let mut pmu_count = 0usize;
+        let mut meta_count = 0usize;
+        let mut ew_count = 0usize;
         let mut sorted_types = Vec::with_capacity(sorted.len());
         for &n in &sorted {
             let ty = self.node_types[n];
-            if ty == NodeType::PMU {
-                pmu_count += 1;
-                if pmu_count > 1 { return None; }
+            match ty {
+                NodeType::PMU => {
+                    pmu_count += 1;
+                    if pmu_count > 1 { return None; }
+                }
+                NodeType::Meta => {
+                    meta_count += 1;
+                    if meta_count > 8 { return None; }
+                }
+                NodeType::ElementWise => {
+                    ew_count += 1;
+                    if ew_count > 6 { return None; }
+                }
+                _ => return None,
             }
             sorted_types.push(ty);
         }
@@ -456,6 +473,10 @@ impl<'a> CandidatePortChecker<'a> {
                 if !tokens.contains(&ch) && sources.insert(ch, n).is_some() { return None; }
             }
         }
+        let ext_in = sinks.keys().filter(|ch| !sources.contains_key(*ch) || cuts.contains(*ch)).count();
+        if ext_in > 4 { return None; }
+        let ext_out = sources.keys().filter(|ch| !sinks.contains_key(*ch) || cuts.contains(*ch)).count();
+        if ext_out > 4 { return None; }
         let mut pred_mask: Vec<u32> = vec![0; sorted.len()];
         for (idx, &n) in sorted.iter().enumerate() {
             for c in &self.raw_inputs[n] {
@@ -552,7 +573,7 @@ impl<'a> CandidatePortChecker<'a> {
             slots.pop();
             None
         }
-        place(&sorted, &sorted_types, &pred_mask, &types, &sources, &sinks, cuts, &mut Vec::with_capacity(types.len()), 0, &mut 20000)
+        place(&sorted, &sorted_types, &pred_mask, &types, &sources, &sinks, cuts, &mut Vec::with_capacity(types.len()), 0, &mut budget)
     }
 
     /// Populate `out` with the exact same channel set as `internal_pmu_token_channels(nodes, node_ids)`.
