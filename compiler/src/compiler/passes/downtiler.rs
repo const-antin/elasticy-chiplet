@@ -3177,7 +3177,8 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                         vec![a_in], vec![a_buf_tok_out], vec![a_buf_tok_rcv], vec![a_rpt_out],
                         1, vec![], false, None, next_id(), Downtiler::crop_shape(&a_shape),
                     );
-                    a_buf.size_hint = self.bufferize_size_hint(a_buf.rank, &a_tile);
+                    let a_buf_size_hint = self.bufferize_size_hint(a_buf.rank, &a_tile);
+                    a_buf.size_hint = a_buf_size_hint;
                     a_buf.evict_priority = Some(a_buf.rank as u8 + 2);
 
 
@@ -3291,6 +3292,28 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                             a_formatting_nodes = vec![Box::new(nodes::Promote::new_with_tile_size(
                                 a_in, a_rpt_out, 1, Downtiler::crop_shape(&a_shape),
                             ))];
+                        } else if a_buf_size_hint == Some(1) {
+                            if let SymTileDim::Static(n) = repeat_n {
+                                // K == 1: each row is a single tile (st >= 1). Replay via
+                                // Flatten(1) -> RepeatStatic(n) -> Promote(0) instead of a
+                                // 1-tile Bufferize(rank=1, repeat=n), matching pmu2's stop
+                                // tokens bit-for-bit without needing a PMU or hitting
+                                // BSV_PMU's size_hint==1 internal-repeat stop-token bug.
+                                let ch_flat = ChannelID::new();
+                                let ch_rep = ChannelID::new();
+                                let crop = Downtiler::crop_shape(&a_shape);
+                                a_formatting_nodes = vec![
+                                    Box::new(nodes::Flatten::new_with_tile_size(
+                                        a_in, ch_flat, vec![1], crop.clone(),
+                                    )),
+                                    Box::new(nodes::RepeatStatic::new_with_tile_size(
+                                        ch_flat, *n, ch_rep, crop.clone(),
+                                    )),
+                                    Box::new(nodes::Promote::new_with_tile_size(
+                                        ch_rep, a_rpt_out, 0, crop,
+                                    )),
+                                ];
+                            }
                         }
                         if matches!(repeat_m, SymTileDim::Static(1)) {
                             b_formatting_nodes = vec![Box::new(nodes::Promote::new_with_tile_size(
