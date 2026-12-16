@@ -3295,10 +3295,11 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                             ))];
                         } else if a_buf_size_hint == Some(1) {
                             if let SymTileDim::Static(n) = repeat_n {
-                                // K == 1: replay operand A via Flatten(1) -> RepeatStatic(n) -> Promote(1)
-                                // instead of a 1-tile Bufferize(rank=1, repeat=n), and take matmul output
-                                // stop tokens from operand B (pmu2, Bufferize(rank=2)), which preserves
-                                // both KDA (st=0 inner tiles) and standard (st=1 inner tiles) stop tokens.
+                                // K == 1: replay operand A via Flatten(1) -> RepeatStatic(n) -> Promote(0)
+                                // so every tile entering Accum(rank=1) has st >= 1 ([1,..,1,2]), and take
+                                // matmul output stop tokens from operand A (st_from_input = Some(0)) so
+                                // Accum(rank=1) always emits M*N tiles ([0,..,0,1]) even when KDA pmu2
+                                // carries st=0 inner tiles.
                                 let ch_flat = ChannelID::new();
                                 let ch_rep = ChannelID::new();
                                 let crop = Downtiler::crop_shape(&a_shape);
@@ -3310,7 +3311,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                                         ch_flat, *n, ch_rep, crop.clone(),
                                     )),
                                     Box::new(nodes::Promote::new_with_tile_size(
-                                        ch_rep, a_rpt_out, 1, crop,
+                                        ch_rep, a_rpt_out, 0, crop,
                                     )),
                                 ];
                                 k1_a_rewritten = true;
@@ -3328,7 +3329,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     matmul.tile_size = Some(cropped.clone());
                     matmul.inputs = vec![a_rpt_out, b_rpt];
                     if k1_a_rewritten && matmul.st_from_input.is_none() {
-                        matmul.st_from_input = Some(1);
+                        matmul.st_from_input = Some(0);
                     }
                     let out = matmul.output;
                     matmul.output = matmul_to_acc;
