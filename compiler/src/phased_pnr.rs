@@ -230,6 +230,100 @@ fn connection_first_active_phase(src: usize, dst: usize, native: &[usize],
     first(src).max(first(dst))
 }
 
+/// `StepParallelize.bsv` forwards `st` verbatim without promoting `st` on
+/// `switch_now` for non-final lanes, so non-final lanes carry a lower outer
+/// stop-token rank than the final lane (or a uniform `LinearOffChipLoad`).
+/// Set `st_from_input` (which emits `skip_stop_token_check: True` and selects
+/// the uniform operand's stop tokens when one exists) on any 2-input `Map`
+/// whose operand(s) descend from `StepParallelize`.
+pub fn fix_step_parallelize_binary_map_st(nodes: &mut Vec<Box<dyn Node>>) -> usize {
+    use crate::compiler::graph::nodes::{Map, StepParallelize};
+    use std::collections::VecDeque;
+
+    let n = nodes.len();
+    let mut ch_prod: HashMap<ChannelID, usize> = HashMap::with_capacity(n * 2);
+    for (i, node) in nodes.iter().enumerate() {
+        for ch in node.get_outputs() {
+            ch_prod.insert(ch, i);
+        }
+    }
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut indeg: Vec<usize> = vec![0; n];
+    for (i, node) in nodes.iter().enumerate() {
+        for ch in node.get_inputs() {
+            if let Some(&p) = ch_prod.get(&ch) {
+                if p != i {
+                    adj[p].push(i);
+                    indeg[i] += 1;
+                }
+            }
+        }
+    }
+    let mut q: VecDeque<usize> = (0..n).filter(|&i| indeg[i] == 0).collect();
+    let mut order: Vec<usize> = Vec::with_capacity(n);
+    while let Some(u) = q.pop_front() {
+        order.push(u);
+        for &v in &adj[u] {
+            indeg[v] -= 1;
+            if indeg[v] == 0 {
+                q.push_back(v);
+            }
+        }
+    }
+    if order.len() < n {
+        let mut seen = vec![false; n];
+        for &u in &order {
+            seen[u] = true;
+        }
+        for i in 0..n {
+            if !seen[i] {
+                order.push(i);
+            }
+        }
+    }
+
+    let mut from_sp = vec![false; n];
+    let mut fixed = 0usize;
+    for &i in &order {
+        if nodes[i].as_any().is::<StepParallelize>() {
+            from_sp[i] = true;
+            continue;
+        }
+        let ins = nodes[i].get_inputs();
+        if ins.len() == 2 && nodes[i].as_any().is::<Map>() {
+            let in0_sp = ch_prod.get(&ins[0]).is_some_and(|&p| from_sp[p]);
+            let in1_sp = ch_prod.get(&ins[1]).is_some_and(|&p| from_sp[p]);
+            let map = nodes[i].as_any_mut().downcast_mut::<Map>().unwrap();
+            if map.st_from_input.is_none() {
+                if in0_sp && !in1_sp {
+                    map.st_from_input = Some(1);
+                    fixed += 1;
+                    from_sp[i] = false;
+                } else if !in0_sp && in1_sp {
+                    map.st_from_input = Some(0);
+                    fixed += 1;
+                    from_sp[i] = false;
+                } else if in0_sp && in1_sp {
+                    map.st_from_input = Some(0);
+                    fixed += 1;
+                    from_sp[i] = true;
+                }
+            } else {
+                let k = map.st_from_input.unwrap();
+                from_sp[i] = if k == 1 { in1_sp } else { in0_sp };
+            }
+            continue;
+        }
+        from_sp[i] = ins
+            .iter()
+            .any(|ch| ch_prod.get(ch).is_some_and(|&p| from_sp[p]));
+    }
+    if fixed > 0 {
+        println!("[pnr] StepParallelize BinaryMap st_from_input fix applied to {fixed} node(s)");
+    }
+    fixed
+}
+
 /// Each packed group's context: the `meta.context` of its first node that
 /// has one (a group is only ever built from same-context nodes, so any
 /// node's context would do).
