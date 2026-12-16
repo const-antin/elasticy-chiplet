@@ -35,7 +35,8 @@ use compiler::phased_pnr::{
     PackedPhaseGraph, PhaseSpec, apply_protobuf_colors, compute_group_ctxs,
     derive_phases_from_color_dag, fix_step_parallelize_binary_map_st, phase_concat,
     phase_declared, place_packed_phases, propagate_contexts,
-    push_straddling_broadcast_to_consumer, validate_declared_phases,
+    push_straddling_broadcast_to_consumer, rewrite_singleton_repeat_bufferize,
+    validate_declared_phases,
 };
 use compiler::step_perf_parser::{
     load_graph_before_downtile_with_groups_phases_and_options, GraphLoadOptions,
@@ -148,6 +149,7 @@ fn run_pipeline(
         // Broadcast fan-out) and before packing, so a singleton Broadcast
         // never occupies a group slot. See the pass's own module doc.
         nodes = EliminateSingletonBroadcastPass::run(nodes);
+        rewrite_singleton_repeat_bufferize(&mut nodes);
         fix_step_parallelize_binary_map_st(&mut nodes);
 
         propagate_contexts(&mut nodes);

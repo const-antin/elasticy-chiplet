@@ -230,6 +230,125 @@ fn connection_first_active_phase(src: usize, dst: usize, native: &[usize],
     first(src).max(first(dst))
 }
 
+/// Replace any closed-loop singleton-chunk repeating `Bufferize` (`size_hint == Some(1)`,
+/// `self_loop_repeat > 1`, non-accum, non-parallel, non-passthrough) with an exact
+/// Meta-only chain: `rank` × `Flatten(1)` -> `RepeatStatic(count)` -> `rank` × `Promote(0)`.
+///
+/// Since `size_hint == Some(1)`, every rank-`r` chunk is a single tile with `st >= r`:
+/// - `r` × `Flatten(1)` maps `st -> st - r`
+/// - `RepeatStatic(count)` emits `0` on repeats `0..count-2` and `(st - r) + 1` on `count-1`
+/// - `r` × `Promote(0)` maps `0 -> r` and `(st - r + 1) -> st + 1`
+/// This matches `Bufferize(rank=r, repeat=count, promotes=True)` stop tokens bit-for-bit,
+/// frees a PMU slot, and avoids `BSV_PMU`'s `size_hint==1` internal-repeat stop-token bug.
+pub fn rewrite_singleton_repeat_bufferize(nodes: &mut Vec<Box<dyn Node>>) -> usize {
+    use crate::compiler::graph::nodes::{Bufferize, Flatten, Promote, RepeatStatic};
+
+    let mut readers: HashMap<ChannelID, usize> = HashMap::with_capacity(nodes.len() * 2);
+    let mut next_id = 0usize;
+    for node in nodes.iter() {
+        next_id = next_id.max(node.get_id());
+        for ch in node.get_inputs() {
+            *readers.entry(ch).or_insert(0) += 1;
+        }
+    }
+    next_id += 1;
+
+    let old_nodes = std::mem::take(nodes);
+    let mut new_nodes: Vec<Box<dyn Node>> = Vec::with_capacity(old_nodes.len());
+    let mut rewritten = 0usize;
+
+    for node in old_nodes {
+        let eligible = node
+            .as_any()
+            .downcast_ref::<Bufferize>()
+            .map(|b| {
+                b.size_hint == Some(1)
+                    && b.self_loop_repeat > 1
+                    && !b.passthrough
+                    && b.accum_rank.is_none()
+                    && b.accum_fn.is_none()
+                    && b.retile.is_none()
+                    && b.parallel_reorder.is_none()
+                    && b.retile_tile_dims.is_none()
+                    && !b.transpose
+                    && b.permute.is_empty()
+                    && b.data_inputs.len() == 1
+                    && b.data_outputs.len() == 1
+                    && b.token_outputs.len() == 1
+                    && b.token_requests == b.token_outputs
+                    && readers.get(&b.token_outputs[0]).copied().unwrap_or(0) <= 1
+                    && (1..=4).contains(&b.rank)
+            })
+            .unwrap_or(false);
+
+        if !eligible {
+            new_nodes.push(node);
+            continue;
+        }
+
+        let b = node.as_any().downcast_ref::<Bufferize>().unwrap();
+        let rank = b.rank;
+        let count = b.self_loop_repeat as usize;
+        let in_ch = b.data_inputs[0];
+        let out_ch = b.data_outputs[0];
+        let tile_size = b.tile_size.clone();
+        let final_meta = b.meta.clone();
+        let mut mid_meta = b.meta.clone();
+        mid_meta.out_shape = None;
+
+        let mut cur = in_ch;
+        for _ in 0..rank {
+            let nxt = ChannelID::new();
+            new_nodes.push(Box::new(Flatten {
+                input: cur,
+                output: nxt,
+                ranks: vec![1],
+                id: next_id,
+                meta: mid_meta.clone(),
+                tile_size: tile_size.clone(),
+            }));
+            next_id += 1;
+            cur = nxt;
+        }
+
+        let rep_out = ChannelID::new();
+        new_nodes.push(Box::new(RepeatStatic {
+            input: cur,
+            count,
+            output: rep_out,
+            id: next_id,
+            meta: mid_meta.clone(),
+            tile_size: tile_size.clone(),
+        }));
+        next_id += 1;
+        cur = rep_out;
+
+        for step in 0..rank {
+            let is_last = step + 1 == rank;
+            let nxt = if is_last { out_ch } else { ChannelID::new() };
+            new_nodes.push(Box::new(Promote {
+                input: cur,
+                output: nxt,
+                rank: 0,
+                id: next_id,
+                meta: if is_last { final_meta.clone() } else { mid_meta.clone() },
+                tile_size: tile_size.clone(),
+            }));
+            next_id += 1;
+            cur = nxt;
+        }
+        rewritten += 1;
+    }
+
+    *nodes = new_nodes;
+    if rewritten > 0 {
+        println!(
+            "[pnr] Rewrote {rewritten} singleton-repeat Bufferize(size_hint=1, repeat>1) node(s) to Flatten->RepeatStatic->Promote"
+        );
+    }
+    rewritten
+}
+
 /// `StepParallelize.bsv` forwards `st` verbatim without promoting `st` on
 /// `switch_now` for non-final lanes, so non-final lanes carry a lower outer
 /// stop-token rank than the final lane (or a uniform `LinearOffChipLoad`).
