@@ -688,6 +688,34 @@ impl<'a> CandidatePortChecker<'a> {
         if n == 0 {
             return true;
         }
+        // Reject fusing IO + non-passthrough Bufferize(repeat > 1) into IO_3META_PMU:
+        // in placed DAM, ReconfigurableIO_3META_PMU fifo_context replay mis-stamps
+        // stop tokens on repeated Bufferize chunks (e.g. st=4 instead of st=2 on
+        // repeat 0). Keeping the Bufferize on a standalone PMU tile avoids the bug
+        // without rebuilding node.so.
+        if order.iter().any(|&nid| self.node_types[nid] == NodeType::IO) {
+            for &nid in order {
+                if self.node_types[nid] != NodeType::PMU {
+                    continue;
+                }
+                if let Some(b) = self.nodes[nid]
+                    .as_any()
+                    .downcast_ref::<crate::compiler::graph::nodes::Bufferize>()
+                {
+                    if !b.passthrough {
+                        let has_repeat_gt1 = b.self_loop_repeat > 1
+                            || matches!(
+                                &self.token_loops[nid],
+                                Some(TokenLoopInfo::Loop { repeat_partners, .. })
+                                if repeat_partners.iter().any(|&(rs_nid, cnt)| cnt > 1 && order.contains(&rs_nid))
+                            );
+                        if has_repeat_gt1 {
+                            return false;
+                        }
+                    }
+                }
+            }
+        }
         self.internal_tokens_into(order, tokens);
         let entry = 0usize;
         let exit = n + 1;
