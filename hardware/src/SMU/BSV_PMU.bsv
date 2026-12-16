@@ -7506,9 +7506,9 @@ module mkBSV_PMU#(
     Reg#(UInt#(6)) rt_slots_used[3] <- mkCReg(3, 0);
     Reg#(UInt#(5)) rt_write_row <- mkReg(0);
     Reg#(UInt#(5)) rt_read_row <- mkReg(0);
-    Vector#(RETILE_BUF_SLOTS, Reg#(StopToken)) rt_slot_st <- replicateM(mkReg(0));
-    Vector#(RETILE_BUF_SLOTS, Reg#(TileSt)) rt_slot_lt <- replicateM(mkReg(0));
-    Vector#(RETILE_BUF_SLOTS, Reg#(UInt#(5))) rt_slot_rows <- replicateM(mkReg(0));
+    RegFile#(RetileSlotIdx, StopToken) rt_slot_st <- mkRegFileFull;
+    RegFile#(RetileSlotIdx, TileSt) rt_slot_lt <- mkRegFileFull;
+    RegFile#(RetileSlotIdx, UInt#(5)) rt_slot_rows <- mkRegFileFull;
     Reg#(Bool) rt_end_seen <- mkConfigReg(False);
     Reg#(Bool) rt_end_sent <- mkReg(False);
     Reg#(GlobalPortID) rt_last_id <- mkConfigReg(unpack(0));
@@ -7767,7 +7767,7 @@ module mkBSV_PMU#(
     rule rt_write_slot_mode (!rt_reconfiguring &&& rg_rt_cfg matches tagged Valid .rt
         &&& !rt_is_block_mode &&& !rt_is_accum2d &&& !rt_is_split2d
         &&& rt_fifo_in_flight[0] > 0
-        &&& rt_slots_used[0] < fromInteger(valueOf(RETILE_BUF_SLOTS)));
+        &&& rt_slots_used[1] < fromInteger(valueOf(RETILE_BUF_SLOTS)));
         Bool is_oc = rt_rd_is_oc.first;
         rt_rd_is_oc.deq;
         PMUTaggedTile ptt;
@@ -7793,12 +7793,12 @@ module mkBSV_PMU#(
         Bool flush = (next_row >= slot_cap) || (ptt.st >= rt.rank);
         if (flush) begin
             StopToken out_st = (rt.mode == Retile_SplitRows || rt.mode == Retile_SplitCols) ? ptt.st : ((ptt.st >= rt.rank) ? (ptt.st - rt.rank) : 0);
-            rt_slot_st[rt_write_slot] <= out_st;
-            rt_slot_lt[rt_write_slot] <= ptt.t_st;
-            rt_slot_rows[rt_write_slot] <= min(next_row, slot_cap);
+            rt_slot_st.upd(rt_write_slot, out_st);
+            rt_slot_lt.upd(rt_write_slot, ptt.t_st);
+            rt_slot_rows.upd(rt_write_slot, min(next_row, slot_cap));
             rt_write_slot <= rt_write_slot + 1;
             rt_write_row <= 0;
-            rt_slots_used[0] <= rt_slots_used[0] + 1;
+            rt_slots_used[1] <= rt_slots_used[1] + 1;
         end else begin
             rt_write_row <= next_row;
         end
@@ -7834,21 +7834,21 @@ module mkBSV_PMU#(
         &&& !rt_is_block_mode &&& !rt_is_accum2d &&& !rt_is_split2d
         &&& rt_end_seen && rt_fifo_count[1] == 0 && rt_fifo_in_flight[1] == 0
         &&& rt_write_row != 0
-        &&& rt_slots_used[0] < fromInteger(valueOf(RETILE_BUF_SLOTS)));
-        rt_slot_st[rt_write_slot] <= 0;
-        rt_slot_lt[rt_write_slot] <= 0;
-        rt_slot_rows[rt_write_slot] <= rt_write_row;
+        &&& rt_slots_used[1] < fromInteger(valueOf(RETILE_BUF_SLOTS)));
+        rt_slot_st.upd(rt_write_slot, 0);
+        rt_slot_lt.upd(rt_write_slot, 0);
+        rt_slot_rows.upd(rt_write_slot, rt_write_row);
         rt_write_slot <= rt_write_slot + 1;
         rt_write_row <= 0;
-        rt_slots_used[0] <= rt_slots_used[0] + 1;
+        rt_slots_used[1] <= rt_slots_used[1] + 1;
     endrule
 
     rule rt_read_slot_mode (!rt_reconfiguring &&& rg_rt_cfg matches tagged Valid .rt
         &&& !rt_is_block_mode
-        &&& rt_slots_used[1] > 0 && rt_out_q.notFull);
+        &&& rt_slots_used[0] > 0 && rt_out_q.notFull);
         if (rt.mode == Retile_SplitRows || rt.mode == Retile_SplitCols) begin
             UInt#(5) g_out = rt.out_granularity == 0 ? 1 : rt.out_granularity;
-            UInt#(5) total_rows = rt_slot_rows[rt_read_slot];
+            UInt#(5) total_rows = rt_slot_rows.sub(rt_read_slot);
             Tile out_tile = 0;
             for (Integer b = 0; b < valueOf(TILE_SIZE); b = b + 1) begin
                 RetileVec val = rt_banks[b].sub(rt_read_slot);
@@ -7860,11 +7860,11 @@ module mkBSV_PMU#(
             end
             UInt#(5) next_row = rt_read_row + g_out;
             Bool last_slice = (next_row >= total_rows);
-            StopToken raw_st = rt_slot_st[rt_read_slot];
+            StopToken raw_st = rt_slot_st.sub(rt_read_slot);
             StopToken out_st = (rt.mode == Retile_SplitCols)
                 ? (last_slice ? ((raw_st < 2) ? 2 : raw_st) : 2)
                 : (last_slice ? raw_st : 0);
-            TileSt out_lt = last_slice ? rt_slot_lt[rt_read_slot] : 0;
+            TileSt out_lt = last_slice ? rt_slot_lt.sub(rt_read_slot) : 0;
             rt_out_q.enq(ChannelMessage {
                 id: rt_last_id,
                 body: tagged Tag_Data tuple3(tagged Tag_Tile out_tile, out_st, out_lt)
@@ -7872,12 +7872,12 @@ module mkBSV_PMU#(
             if (last_slice) begin
                 rt_read_slot <= rt_read_slot + 1;
                 rt_read_row <= 0;
-                rt_slots_used[1] <= rt_slots_used[1] - 1;
+                rt_slots_used[0] <= rt_slots_used[0] - 1;
             end else begin
                 rt_read_row <= next_row;
             end
         end else begin
-            UInt#(5) rows = rt_slot_rows[rt_read_slot];
+            UInt#(5) rows = rt_slot_rows.sub(rt_read_slot);
             Tile out_tile = 0;
             for (Integer b = 0; b < valueOf(TILE_SIZE); b = b + 1) begin
                 RetileVec val = rt_banks[b].sub(rt_read_slot);
@@ -7888,17 +7888,17 @@ module mkBSV_PMU#(
             if (rt.mode == Retile_AccumCols) out_tile = rtTransposeTile(out_tile);
             rt_out_q.enq(ChannelMessage {
                 id: rt_last_id,
-                body: tagged Tag_Data tuple3(tagged Tag_Tile out_tile, rt_slot_st[rt_read_slot], rt_slot_lt[rt_read_slot])
+                body: tagged Tag_Data tuple3(tagged Tag_Tile out_tile, rt_slot_st.sub(rt_read_slot), rt_slot_lt.sub(rt_read_slot))
             });
             rt_read_slot <= rt_read_slot + 1;
-            rt_slots_used[1] <= rt_slots_used[1] - 1;
+            rt_slots_used[0] <= rt_slots_used[0] - 1;
         end
     endrule
 
     rule rt_write_block_mode (!rt_reconfiguring &&& rg_rt_cfg matches tagged Valid .rt
         &&& rt_is_block_mode &&& !rt_use_mem_stage
         &&& rt_fifo_in_flight[0] > 0
-        &&& rt_slots_used[0] < fromInteger(valueOf(RETILE_BUF_SLOTS)));
+        &&& rt_slots_used[1] < fromInteger(valueOf(RETILE_BUF_SLOTS)));
         Bool is_oc = rt_rd_is_oc.first;
         rt_rd_is_oc.deq;
         PMUTaggedTile ptt;
@@ -7915,19 +7915,18 @@ module mkBSV_PMU#(
             RetileVecIdx r = fromInteger(b) - truncate(rt_write_slot);
             rt_banks[b].upd(rt_write_slot, rtExtractVec(ptt.t, zeroExtend(r)));
         end
-        rt_slot_st[rt_write_slot] <= ptt.st;
-        rt_slot_lt[rt_write_slot] <= ptt.t_st;
-        rt_slot_rows[rt_write_slot] <= fromInteger(valueOf(TILE_SIZE));
+        rt_slot_st.upd(rt_write_slot, ptt.st);
+        rt_slot_lt.upd(rt_write_slot, ptt.t_st);
+        rt_slot_rows.upd(rt_write_slot, fromInteger(valueOf(TILE_SIZE)));
         rt_write_slot <= rt_write_slot + 1;
-        rt_slots_used[0] <= rt_slots_used[0] + 1;
+        rt_slots_used[1] <= rt_slots_used[1] + 1;
     endrule
 
     rule rt_mem_write (!rt_reconfiguring &&& rg_rt_cfg matches tagged Valid .rt
         &&& rt_use_mem_stage
         &&& (!rt_is_accum2d || rt_mem_wr_b == 0)
         &&& !rt_accum_rmw_pend
-        &&& rt_mem_batch_q.notFull
-        &&& rt_mem_used[0] < 16384
+        &&& rt_mem_used[1] < 16384
         &&& rtPageReady(rt_cur_wr_vaddr, rt_pg_free_ptr, rt_pg_alloc_count[0])
         &&& (!tpl_1(rt_wr_pg_entry) || oc_wr_grant_w)
         &&& w_rt_data_in matches tagged Valid .cm
@@ -7957,7 +7956,7 @@ module mkBSV_PMU#(
                 oc_bram.portA.request.put(BRAMRequest { write: True, responseOnWrite: False, address: ocAddr(sid, fr), datain: ptt });
                 pw_oc_wr_store.send();
             end
-            rt_mem_used[0] <= rt_mem_used[0] + 1;
+            rt_mem_used[1] <= rt_mem_used[1] + 1;
             if (inner_last) rt_mem_cur_tokens <= rt_mem_wr_t + 1;
             if (batch_last) begin
                 UInt#(15) entries = zeroExtend(rt_mem_wr_t + 1);
@@ -7977,7 +7976,7 @@ module mkBSV_PMU#(
                 oc_bram.portA.request.put(BRAMRequest { write: True, responseOnWrite: False, address: ocAddr(sid, fr), datain: ptt });
                 pw_oc_wr_store.send();
             end
-            rt_mem_used[0] <= rt_mem_used[0] + 1;
+            rt_mem_used[1] <= rt_mem_used[1] + 1;
             UInt#(5) g_in = rt.in_granularity == 0 ? fromInteger(valueOf(TILE_SIZE)) : rt.in_granularity;
             Bool inner_last = (st >= 1);
             Bool is_unblock = (rt.mode == Retile_Unblock);
@@ -8145,7 +8144,7 @@ module mkBSV_PMU#(
         &&& !rt_accum_rmw_pend
         &&& !w_non_rt_portb_busy
         &&& rt_mem_batch_q.notEmpty
-        &&& (rt_slots_used[1] + rt_mem_in_flight[1] < fromInteger(valueOf(RETILE_BUF_SLOTS)))
+        &&& (rt_slots_used[2] + rt_mem_in_flight[1] < fromInteger(valueOf(RETILE_BUF_SLOTS)))
         &&& (tpl_1(rtMemRdInfo(rt_mem_batch_q.first, rt.mode == Retile_Unblock))
              || !tpl_1(rt_pg_table.sub(pack(tpl_2(rtMemRdInfo(rt_mem_batch_q.first, rt.mode == Retile_Unblock)))[13:3]))
              || oc_rd_grant_w));
@@ -8177,7 +8176,7 @@ module mkBSV_PMU#(
         if (t_last && b_last) begin
             if (rep_last) begin
                 rt_mem_batch_q.deq;
-                rt_mem_used[1] <= rt_mem_used[1] - batch_entries;
+                rt_mem_used[0] <= rt_mem_used[0] - batch_entries;
                 rt_rd_tail_addr[0] <= rt_rd_tail_addr[0] + truncate(batch_entries);
                 rt_mem_rep_idx <= 0;
             end else begin
@@ -8196,7 +8195,7 @@ module mkBSV_PMU#(
     rule rt_mem_read_resp (!rt_reconfiguring &&& rg_rt_cfg matches tagged Valid .rt
         &&& rt_use_mem_stage
         &&& !rt_accum_rmw_pend
-        &&& rt_slots_used[0] < fromInteger(valueOf(RETILE_BUF_SLOTS)));
+        &&& rt_slots_used[1] < fromInteger(valueOf(RETILE_BUF_SLOTS)));
         match {.t_last, .batch_last, .rep_last, .n_tok, .oob} = rt_mem_resp_meta.first;
         rt_mem_resp_meta.deq;
         PMUTaggedTile ptt = PMUTaggedTile { t: 0, st: 0, t_st: 0, et: 0 };
@@ -8217,11 +8216,11 @@ module mkBSV_PMU#(
                 RetileVecIdx r = fromInteger(b) - truncate(rt_write_slot);
                 rt_banks[b].upd(rt_write_slot, rtExtractVec(ptt.t, zeroExtend(r)));
             end
-            rt_slot_st[rt_write_slot] <= t_last ? ptt.st : 0;
-            rt_slot_lt[rt_write_slot] <= t_last ? ptt.t_st : 0;
-            rt_slot_rows[rt_write_slot] <= g_out;
+            rt_slot_st.upd(rt_write_slot, t_last ? ptt.st : 0);
+            rt_slot_lt.upd(rt_write_slot, t_last ? ptt.t_st : 0);
+            rt_slot_rows.upd(rt_write_slot, g_out);
             rt_write_slot <= rt_write_slot + 1;
-            rt_slots_used[0] <= rt_slots_used[0] + 1;
+            rt_slots_used[1] <= rt_slots_used[1] + 1;
         end else if (rt_is_split2d) begin
             for (Integer b = 0; b < valueOf(TILE_SIZE); b = b + 1) begin
                 RetileVecIdx r = fromInteger(b) - truncate(rt_write_slot);
@@ -8229,22 +8228,22 @@ module mkBSV_PMU#(
                 rt_banks[b].upd(rt_write_slot, v);
             end
             StopToken row_st = (ptt.st >= 2) ? 2 : ptt.st;
-            rt_slot_st[rt_write_slot] <= t_last ? (batch_last ? ptt.st : row_st) : 0;
-            rt_slot_lt[rt_write_slot] <= (t_last && batch_last) ? ptt.t_st : 0;
-            rt_slot_rows[rt_write_slot] <= 1;
+            rt_slot_st.upd(rt_write_slot, t_last ? (batch_last ? ptt.st : row_st) : 0);
+            rt_slot_lt.upd(rt_write_slot, (t_last && batch_last) ? ptt.t_st : 0);
+            rt_slot_rows.upd(rt_write_slot, 1);
             rt_write_slot <= rt_write_slot + 1;
-            rt_slots_used[0] <= rt_slots_used[0] + 1;
+            rt_slots_used[1] <= rt_slots_used[1] + 1;
         end else begin
             for (Integer b = 0; b < valueOf(TILE_SIZE); b = b + 1) begin
                 RetileVecIdx r = fromInteger(b) - truncate(rt_write_slot);
                 rt_banks[b].upd(rt_write_slot, rtExtractVec(ptt.t, zeroExtend(r)));
             end
             StopToken blk_st = batch_last ? (rep_last ? ptt.st : ((ptt.st > 0) ? ptt.st : 1)) : (t_last ? 1 : 0);
-            rt_slot_st[rt_write_slot] <= blk_st;
-            rt_slot_lt[rt_write_slot] <= ptt.t_st;
-            rt_slot_rows[rt_write_slot] <= fromInteger(valueOf(TILE_SIZE));
+            rt_slot_st.upd(rt_write_slot, blk_st);
+            rt_slot_lt.upd(rt_write_slot, ptt.t_st);
+            rt_slot_rows.upd(rt_write_slot, fromInteger(valueOf(TILE_SIZE)));
             rt_write_slot <= rt_write_slot + 1;
-            rt_slots_used[0] <= rt_slots_used[0] + 1;
+            rt_slots_used[1] <= rt_slots_used[1] + 1;
             if (t_last) rt_blk_len_q.enq(truncate(n_tok));
         end
     endrule
@@ -8254,18 +8253,18 @@ module mkBSV_PMU#(
         rt_default_blk = rt2.block_tiles;
 
     Bool rt_blk_ready = rt_use_mem_stage
-        ? (rt_blk_len_q.notEmpty && rt_slots_used[1] >= zeroExtend(rt_blk_len_q.first))
-        : ((rt_slots_used[1] >= zeroExtend(rt_default_blk))
-           || (rt_end_seen && rt_fifo_count[1] == 0 && rt_fifo_in_flight[1] == 0 && rt_slots_used[1] > 0));
+        ? (rt_blk_len_q.notEmpty && rt_slots_used[0] >= zeroExtend(rt_blk_len_q.first))
+        : ((rt_slots_used[0] >= zeroExtend(rt_default_blk))
+           || (rt_end_seen && rt_fifo_count[0] == 0 && rt_fifo_in_flight[0] == 0 && rt_slots_used[0] > 0));
 
-    rule rt_read_block_mode (!rt_reconfiguring &&& rg_rt_cfg matches tagged Valid .rt
+    rule rt_read_block_mode (rg_rt_cfg matches tagged Valid .rt
         &&& rt_is_block_mode
         &&& rt_out_q.notFull
         &&& rt_blk_ready);
         UInt#(5) blk = rt_use_mem_stage
             ? rt_blk_len_q.first
             : (rt.block_tiles == 0 ? fromInteger(valueOf(TILE_SIZE)) : rt.block_tiles);
-        UInt#(6) cur_blk = min(zeroExtend(blk), rt_slots_used[1]);
+        UInt#(6) cur_blk = min(zeroExtend(blk), rt_slots_used[0]);
         UInt#(5) g_in = rt.in_granularity == 0 ? fromInteger(valueOf(TILE_SIZE)) : rt.in_granularity;
         UInt#(5) g_out = rt.out_granularity == 0 ? fromInteger(valueOf(TILE_SIZE)) : rt.out_granularity;
         Tile out_tile = 0;
@@ -8280,9 +8279,9 @@ module mkBSV_PMU#(
         UInt#(16) r_cnt = (rt_use_mem_stage || rt.repeat_count == 0) ? 1 : rt.repeat_count;
         Bool rep_last = (rt_blk_rep_idx + 1 == r_cnt);
         RetileSlotIdx last_slot_in_blk = rt_read_slot + truncate(cur_blk - 1);
-        StopToken raw_st = rt_slot_st[last_slot_in_blk];
+        StopToken raw_st = rt_slot_st.sub(last_slot_in_blk);
         StopToken out_st = block_done ? (rep_last ? raw_st : ((raw_st > 0) ? raw_st : 1)) : 0;
-        TileSt out_lt = block_done ? rt_slot_lt[last_slot_in_blk] : 0;
+        TileSt out_lt = block_done ? rt_slot_lt.sub(last_slot_in_blk) : 0;
         rt_out_q.enq(ChannelMessage {
             id: rt_last_id,
             body: tagged Tag_Data tuple3(tagged Tag_Tile out_tile, out_st, out_lt)
@@ -8291,7 +8290,7 @@ module mkBSV_PMU#(
             rt_read_row <= 0;
             if (rep_last) begin
                 rt_read_slot <= rt_read_slot + truncate(cur_blk);
-                rt_slots_used[1] <= rt_slots_used[1] - cur_blk;
+                rt_slots_used[0] <= rt_slots_used[0] - cur_blk;
                 rt_blk_rep_idx <= 0;
                 if (rt_use_mem_stage) rt_blk_len_q.deq;
             end else begin
@@ -8308,7 +8307,7 @@ module mkBSV_PMU#(
         rt_end_sent <= True;
     endrule
 
-    rule rt_pop_out (!rt_reconfiguring && isValid(rg_rt_cfg) && rt_output_ack && rt_out_q.notEmpty);
+    rule rt_pop_out (isValid(rg_rt_cfg) && rt_output_ack && rt_out_q.notEmpty);
         rt_out_q.deq;
     endrule
 
