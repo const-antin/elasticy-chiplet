@@ -3285,6 +3285,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     // operation without allocating a PMU. Both extents must be
                     // static: a dynamic peer consumes this buffer's reference
                     // stream to drive RepeatRef and cannot lose that stream.
+                    let mut k1_a_rewritten = false;
                     if std::env::var_os("HWSIM_MATMUL_KEEP_SINGLETON_BUFFERS").is_none()
                         && matches!((repeat_m, repeat_n),
                         (SymTileDim::Static(_), SymTileDim::Static(_))) {
@@ -3294,11 +3295,10 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                             ))];
                         } else if a_buf_size_hint == Some(1) {
                             if let SymTileDim::Static(n) = repeat_n {
-                                // K == 1: each row is a single tile (st >= 1). Replay via
-                                // Flatten(1) -> RepeatStatic(n) -> Promote(0) instead of a
-                                // 1-tile Bufferize(rank=1, repeat=n), matching pmu2's stop
-                                // tokens bit-for-bit without needing a PMU or hitting
-                                // BSV_PMU's size_hint==1 internal-repeat stop-token bug.
+                                // K == 1: replay operand A via Flatten(1) -> RepeatStatic(n) -> Promote(1)
+                                // instead of a 1-tile Bufferize(rank=1, repeat=n), and take matmul output
+                                // stop tokens from operand B (pmu2, Bufferize(rank=2)), which preserves
+                                // both KDA (st=0 inner tiles) and standard (st=1 inner tiles) stop tokens.
                                 let ch_flat = ChannelID::new();
                                 let ch_rep = ChannelID::new();
                                 let crop = Downtiler::crop_shape(&a_shape);
@@ -3310,9 +3310,10 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                                         ch_flat, *n, ch_rep, crop.clone(),
                                     )),
                                     Box::new(nodes::Promote::new_with_tile_size(
-                                        ch_rep, a_rpt_out, 0, crop,
+                                        ch_rep, a_rpt_out, 1, crop,
                                     )),
                                 ];
+                                k1_a_rewritten = true;
                             }
                         }
                         if matches!(repeat_m, SymTileDim::Static(1)) {
@@ -3326,6 +3327,9 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                     let mut matmul = par_node.clone();
                     matmul.tile_size = Some(cropped.clone());
                     matmul.inputs = vec![a_rpt_out, b_rpt];
+                    if k1_a_rewritten && matmul.st_from_input.is_none() {
+                        matmul.st_from_input = Some(1);
+                    }
                     let out = matmul.output;
                     matmul.output = matmul_to_acc;
 
