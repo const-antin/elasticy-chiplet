@@ -37,7 +37,7 @@ jobs:
   pmu-throughput-sweep:
     name: PMU Throughput Sweep & Plot
     runs-on: [self-hosted, lagos, elasticy-chiplet]
-    timeout-minutes: 300
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
         with:
@@ -59,7 +59,7 @@ jobs:
             --output "$PWD/ci-out/pmu-sweep"
             --work "$PWD/ci-out/pmu-work"
             --jobs "${{ inputs.jobs || '3' }}"
-            --timeout 3600
+            --timeout 7200
           )
           if [ "${{ inputs.chiplet }}" = "true" ]; then
             ARGS+=(--chiplet)

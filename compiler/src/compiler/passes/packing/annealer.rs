@@ -244,6 +244,8 @@ struct Problem<'a> {
     phase_owner_reservations: HashMap<(usize, u32, TileType), usize>,
     replay_anchors: HashSet<usize>,
     is_replay_anchor: Vec<bool>,
+    is_step_parallelize: Vec<bool>,
+    is_step_deparallelize: Vec<bool>,
     template_tile_type: Vec<TileType>,
     template_tile_idx: Vec<usize>,
     template_is_comm: Vec<bool>,
@@ -502,6 +504,14 @@ impl<'a> Problem<'a> {
             phase_owner_reservations: HashMap::new(),
             replay_anchors: HashSet::new(),
             is_replay_anchor: vec![false; n_nodes],
+            is_step_parallelize: nodes
+                .iter()
+                .map(|n| n.as_any().is::<crate::compiler::graph::nodes::StepParallelize>())
+                .collect(),
+            is_step_deparallelize: nodes
+                .iter()
+                .map(|n| n.as_any().is::<crate::compiler::graph::nodes::StepDeparallelize>())
+                .collect(),
             shared_placement_groups,
             node_shared_pg,
             shared_pg_members,
@@ -749,6 +759,8 @@ impl<'a> Problem<'a> {
             return;
         }
         let mut anchors = 0usize;
+        let mut has_step_par = false;
+        let mut has_step_depar = false;
         let mut counts = [0u8; 6];
         for &i in raw_ids {
             if self.is_replay_anchor[i] {
@@ -756,6 +768,18 @@ impl<'a> Problem<'a> {
                 if anchors > 1 {
                     return;
                 }
+            }
+            if self.is_step_parallelize[i] {
+                has_step_par = true;
+            }
+            if self.is_step_deparallelize[i] {
+                has_step_depar = true;
+            }
+            if has_step_par && has_step_depar {
+                // Reconfigurable_PMU_3META_COMPUTE internal_fifos are depth-1 mkPipelineFIFOFs,
+                // which deadlock when StepParallelize and StepDeparallelize reorder/cross lanes
+                // (e.g. RoPE rotate_half) inside a single tile without interconnect buffering.
+                return;
             }
             counts[self.node_type_idx[i] as usize] += 1;
         }
@@ -876,6 +900,8 @@ impl<'a> Problem<'a> {
             return &[];
         }
         let mut anchors = 0usize;
+        let mut has_step_par = false;
+        let mut has_step_depar = false;
         let mut counts = [0u8; 6];
         for &i in raw_ids {
             if self.is_replay_anchor[i] {
@@ -883,6 +909,15 @@ impl<'a> Problem<'a> {
                 if anchors > 1 {
                     return &[];
                 }
+            }
+            if self.is_step_parallelize[i] {
+                has_step_par = true;
+            }
+            if self.is_step_deparallelize[i] {
+                has_step_depar = true;
+            }
+            if has_step_par && has_step_depar {
+                return &[];
             }
             counts[self.node_type_idx[i] as usize] += 1;
         }
