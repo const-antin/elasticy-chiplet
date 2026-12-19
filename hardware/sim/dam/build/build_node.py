@@ -519,8 +519,11 @@ def main():
     if pipeline_alus == '1':
         common += ['-D', 'PIPELINE_ALUS']
     if args.transport_mode == 'hybrid':
-        extra_slots = (1 if args.boundary_pipeline_latency == 1 else 2*args.boundary_pipeline_latency) if streaming_setup == '1' else 2*args.boundary_pipeline_latency
-        common += ['-D', 'HYBRID_VC', '-D', f'HYBRID_BOUNDARY_EXTRA_SLOTS={extra_slots}']
+        common += ['-D', 'HYBRID_VC']
+        if args.boundary_pipeline_latency > 1:
+            extra_slots = (2 * args.boundary_pipeline_latency if streaming_setup == '1'
+                           else 2 * args.boundary_pipeline_latency + 1)
+            common += ['-D', f'HYBRID_BOUNDARY_EXTRA_SLOTS={extra_slots}']
     if args.composed_service:
         name='DamUpperNode' if args.composed_service=='upper' else 'DamMemoryNode'
         source=ROOT/(name+'.bsv');top='mk'+name

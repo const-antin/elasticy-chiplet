@@ -26,21 +26,73 @@ use crate::compiler::{
 /// means nothing -- this is what killed the FlashAttention decode layer at
 /// its `o_proj` matmul.
 pub(crate) fn descends_from_take_last(nodes: &[Box<dyn Node>], edge: ChannelID) -> bool {
+    let mut producer_of: HashMap<ChannelID, usize> = HashMap::new();
+    for (idx, n) in nodes.iter().enumerate() {
+        for out in n.get_outputs() {
+            producer_of.insert(out, idx);
+        }
+    }
     let mut seen: HashSet<ChannelID> = HashSet::new();
     let mut stack = vec![edge];
     while let Some(e) = stack.pop() {
         if !seen.insert(e) {
             continue;
         }
-        let Some(producer) = nodes.iter().find(|n| n.get_outputs().contains(&e)) else {
+        let Some(&prod_idx) = producer_of.get(&e) else {
             continue;
         };
+        let producer = &nodes[prod_idx];
         if producer.as_any().downcast_ref::<nodes::TakeLast>().is_some() {
             return true;
         }
         stack.extend(producer.get_inputs());
     }
     false
+}
+
+/// Precompute the set of all edges reachable downstream from any `TakeLast`
+/// node in a single O(V + E) forward pass.
+fn edges_descending_from_take_last(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
+    let mut reachable: HashSet<ChannelID> = HashSet::new();
+    let mut stack: Vec<ChannelID> = Vec::new();
+    for n in nodes {
+        if n.as_any().downcast_ref::<nodes::TakeLast>().is_some() {
+            for out in n.get_outputs() {
+                if reachable.insert(out) {
+                    stack.push(out);
+                }
+            }
+        }
+    }
+    if stack.is_empty() {
+        return reachable;
+    }
+
+    let mut consumers_of: HashMap<ChannelID, Vec<usize>> = HashMap::new();
+    for (idx, n) in nodes.iter().enumerate() {
+        for inp in n.get_inputs() {
+            consumers_of.entry(inp).or_default().push(idx);
+        }
+    }
+
+    let mut visited_nodes: Vec<bool> = vec![false; nodes.len()];
+    while let Some(e) = stack.pop() {
+        let Some(consumers) = consumers_of.get(&e) else {
+            continue;
+        };
+        for &cons_idx in consumers {
+            if visited_nodes[cons_idx] {
+                continue;
+            }
+            visited_nodes[cons_idx] = true;
+            for out in nodes[cons_idx].get_outputs() {
+                if reachable.insert(out) {
+                    stack.push(out);
+                }
+            }
+        }
+    }
+    reachable
 }
 
 #[cfg(test)]
@@ -428,9 +480,15 @@ pub(crate) enum ScanTap {
 /// matters). `None` means the edge does not originate at a `Scan` at all,
 /// i.e. it is a real per-step source (a reader, a matmul, ...) carrying the
 /// genuine stop-token structure of the stream.
-pub(crate) fn traces_to_scan_tap(nodes: &[Box<dyn Node>], mut edge: ChannelID) -> Option<ScanTap> {
-    loop {
-        let producer = nodes.iter().find(|n| n.get_outputs().contains(&edge))?;
+fn traces_to_scan_tap_with_map(
+    nodes: &[Box<dyn Node>],
+    producer_of: &HashMap<ChannelID, usize>,
+    mut edge: ChannelID,
+) -> Option<ScanTap> {
+    let mut seen: HashSet<ChannelID> = HashSet::new();
+    while seen.insert(edge) {
+        let &prod_idx = producer_of.get(&edge)?;
+        let producer = &nodes[prod_idx];
         if let Some(bc) = producer.as_any().downcast_ref::<nodes::Broadcast>() {
             edge = bc.input;
             continue;
@@ -446,6 +504,17 @@ pub(crate) fn traces_to_scan_tap(nodes: &[Box<dyn Node>], mut edge: ChannelID) -
         }
         return None;
     }
+    None
+}
+
+pub(crate) fn traces_to_scan_tap(nodes: &[Box<dyn Node>], edge: ChannelID) -> Option<ScanTap> {
+    let mut producer_of: HashMap<ChannelID, usize> = HashMap::new();
+    for (idx, n) in nodes.iter().enumerate() {
+        for out in n.get_outputs() {
+            producer_of.insert(out, idx);
+        }
+    }
+    traces_to_scan_tap_with_map(nodes, &producer_of, edge)
 }
 
 /// Indices (into the PRE-downtile graph) of `TakeLast` taps whose producer
@@ -458,16 +527,27 @@ pub(crate) fn traces_to_scan_tap(nodes: &[Box<dyn Node>], mut edge: ChannelID) -
 /// indices through the downtiler's node `mapping`, because the visitor
 /// rewires channel IDs even at parallel factor 1.
 pub(crate) fn chunked_takelast_indices(nodes: &[Box<dyn Node>]) -> Vec<usize> {
+    if !nodes.iter().any(|n| n.as_any().downcast_ref::<nodes::TakeLast>().is_some()) {
+        return Vec::new();
+    }
+    let mut producer_of: HashMap<ChannelID, usize> = HashMap::new();
+    for (idx, n) in nodes.iter().enumerate() {
+        for out in n.get_outputs() {
+            producer_of.insert(out, idx);
+        }
+    }
     let mut idxs = Vec::new();
     for (i, n) in nodes.iter().enumerate() {
         let Some(tl) = n.as_any().downcast_ref::<nodes::TakeLast>() else {
             continue;
         };
         let mut edge = tl.input;
-        loop {
-            let Some(producer) = nodes.iter().find(|p| p.get_outputs().contains(&edge)) else {
+        let mut seen: HashSet<ChannelID> = HashSet::new();
+        while seen.insert(edge) {
+            let Some(&prod_idx) = producer_of.get(&edge) else {
                 break;
             };
+            let producer = &nodes[prod_idx];
             if let Some(bc) = producer.as_any().downcast_ref::<nodes::Broadcast>() {
                 edge = bc.input;
                 continue;
@@ -497,6 +577,15 @@ pub(crate) fn chunked_takelast_indices(nodes: &[Box<dyn Node>]) -> Vec<usize> {
 /// with two different chunk factors feeding it would need per-Accum tracking
 /// instead of this single value.
 pub(crate) fn chunked_finals_chunk_factor(nodes: &[Box<dyn Node>], tap_idxs: &[usize]) -> usize {
+    if tap_idxs.is_empty() {
+        return 1;
+    }
+    let mut producer_of: HashMap<ChannelID, usize> = HashMap::with_capacity(nodes.len());
+    for (idx, n) in nodes.iter().enumerate() {
+        for out in n.get_outputs() {
+            producer_of.insert(out, idx);
+        }
+    }
     let mut found: Option<usize> = None;
     for &i in tap_idxs {
         let Some(tl) = nodes[i].as_any().downcast_ref::<nodes::TakeLast>() else {
@@ -504,9 +593,10 @@ pub(crate) fn chunked_finals_chunk_factor(nodes: &[Box<dyn Node>], tap_idxs: &[u
         };
         let mut edge = tl.input;
         loop {
-            let Some(producer) = nodes.iter().find(|p| p.get_outputs().contains(&edge)) else {
+            let Some(&prod_idx) = producer_of.get(&edge) else {
                 break;
             };
+            let producer = &nodes[prod_idx];
             if let Some(bc) = producer.as_any().downcast_ref::<nodes::Broadcast>() {
                 edge = bc.input;
                 continue;
@@ -872,6 +962,14 @@ pub(crate) fn derive_chunked_finals_bufferize_ranks(
 /// every pre-FlashAttention fixture -- are therefore untouched by
 /// construction.
 pub fn resolve_binarymap_st_provenance(nodes: &mut [Box<dyn Node>]) {
+    let mut producer_of: HashMap<ChannelID, usize> = HashMap::with_capacity(nodes.len());
+    for (idx, n) in nodes.iter().enumerate() {
+        for out in n.get_outputs() {
+            producer_of.insert(out, idx);
+        }
+    }
+    let take_last_reachable = edges_descending_from_take_last(nodes);
+
     let mut updates: Vec<(usize, usize)> = Vec::new();
     for (i, n) in nodes.iter().enumerate() {
         let Some(m) = n.as_any().downcast_ref::<nodes::Map>() else { continue };
@@ -879,8 +977,8 @@ pub fn resolve_binarymap_st_provenance(nodes: &mut [Box<dyn Node>]) {
             continue;
         }
         let trusted = match (
-            traces_to_scan_tap(nodes, m.inputs[0]),
-            traces_to_scan_tap(nodes, m.inputs[1]),
+            traces_to_scan_tap_with_map(nodes, &producer_of, m.inputs[0]),
+            traces_to_scan_tap_with_map(nodes, &producer_of, m.inputs[1]),
         ) {
             // Exactly one operand is a `prior` tap -- trust the other, which
             // sits at the real current position.
@@ -911,8 +1009,8 @@ pub fn resolve_binarymap_st_provenance(nodes: &mut [Box<dyn Node>]) {
             // starved the MLP path (1-2 tiles where 16 were due).
             (None, None) if crate::compiler::passes::config_gen::config::map_is_matmul(m) => {
                 match (
-                    descends_from_take_last(nodes, m.inputs[0]),
-                    descends_from_take_last(nodes, m.inputs[1]),
+                    take_last_reachable.contains(&m.inputs[0]),
+                    take_last_reachable.contains(&m.inputs[1]),
                 ) {
                     (true, false) => Some(1),
                     (false, true) => Some(0),
@@ -1016,17 +1114,23 @@ impl VisitContext {
 ///   `output`.  The ref/count input type does NOT propagate.
 /// - All other nodes: any reference input propagates to all outputs.
 pub fn compute_token_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
-    let mut ch_to_consumer: HashMap<ChannelID, usize> = HashMap::new();
+    let mut ch_to_consumer: HashMap<ChannelID, usize> = HashMap::with_capacity(nodes.len());
     for (i, n) in nodes.iter().enumerate() {
         for ch in n.get_inputs() {
             ch_to_consumer.insert(ch, i);
         }
     }
+    compute_token_channels_with_consumers(nodes, &ch_to_consumer)
+}
 
+fn compute_token_channels_with_consumers(
+    nodes: &[Box<dyn Node>],
+    ch_to_consumer: &HashMap<ChannelID, usize>,
+) -> HashSet<ChannelID> {
     let mut ref_chs: HashSet<ChannelID> = HashSet::new();
     let mut queue: Vec<ChannelID> = Vec::new();
 
-    // Seed: every Bufferize token_output is a reference channel.
+    // Seed: every Bufferize token_output and EagerMerge index_output is a reference channel.
     for n in nodes.iter() {
         if let Some(b) = n.as_any().downcast_ref::<Bufferize>() {
             for ch in &b.token_outputs {
@@ -1034,13 +1138,7 @@ pub fn compute_token_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
                     queue.push(*ch);
                 }
             }
-        }
-    }
-
-    // Seed: EagerMerge index_output (protobuf stream 1) carries token-type
-    // pulses for downstream dynamic readers — same ref rank space as tokens.
-    for n in nodes.iter() {
-        if let Some(em) = n.as_any().downcast_ref::<EagerMerge>() {
+        } else if let Some(em) = n.as_any().downcast_ref::<EagerMerge>() {
             if ref_chs.insert(em.index_output) {
                 queue.push(em.index_output);
             }
@@ -1217,12 +1315,19 @@ pub fn compute_scan_invocations(
 /// streams retain their logical ranks through scalar-only operators until a
 /// tensor consumer or an explicit scalar-to-physical boundary consumes them.
 pub fn compute_select_channels(nodes: &[Box<dyn Node>]) -> HashSet<ChannelID> {
-    let mut ch_to_consumer: HashMap<ChannelID, usize> = HashMap::new();
+    let mut ch_to_consumer: HashMap<ChannelID, usize> = HashMap::with_capacity(nodes.len());
     for (i, n) in nodes.iter().enumerate() {
         for ch in n.get_inputs() {
             ch_to_consumer.insert(ch, i);
         }
     }
+    compute_select_channels_with_consumers(nodes, &ch_to_consumer)
+}
+
+fn compute_select_channels_with_consumers(
+    nodes: &[Box<dyn Node>],
+    ch_to_consumer: &HashMap<ChannelID, usize>,
+) -> HashSet<ChannelID> {
 
     let mut sel_chs: HashSet<ChannelID> = HashSet::new();
     let mut queue: Vec<ChannelID> = Vec::new();
@@ -1336,8 +1441,23 @@ impl<'a> Downtiler<'a> {
         physical_tile_size: usize,
         nodes: &'a Vec<Box<dyn Node>>,
     ) -> Self {
-        let token_channels = compute_token_channels(nodes);
-        let select_channels = compute_select_channels(nodes);
+        let chunked_taps = chunked_takelast_indices(nodes);
+        Self::new_with_taps(physical_tile_size, nodes, &chunked_taps)
+    }
+
+    fn new_with_taps(
+        physical_tile_size: usize,
+        nodes: &'a Vec<Box<dyn Node>>,
+        chunked_taps: &[usize],
+    ) -> Self {
+        let mut ch_to_consumer: HashMap<ChannelID, usize> = HashMap::with_capacity(nodes.len());
+        for (i, n) in nodes.iter().enumerate() {
+            for ch in n.get_inputs() {
+                ch_to_consumer.insert(ch, i);
+            }
+        }
+        let token_channels = compute_token_channels_with_consumers(nodes, &ch_to_consumer);
+        let select_channels = compute_select_channels_with_consumers(nodes, &ch_to_consumer);
         let scan_invocations = compute_scan_invocations(nodes, physical_tile_size);
         let literal_outputs = nodes
             .iter()
@@ -1346,14 +1466,13 @@ impl<'a> Downtiler<'a> {
             .collect();
         // Computed here (pre-downtile) because the walk needs the intact
         // `TakeLast -> ... -> Accum` chain; `visit_accum` consults it.
-        let chunked_taps = chunked_takelast_indices(nodes);
-        let chunked_finals_accums = chunked_finals_accum_ids(nodes, &chunked_taps);
+        let chunked_finals_accums = chunked_finals_accum_ids(nodes, chunked_taps);
         if std::env::var("HWSIM_CHUNKED_WALK_TRACE").is_ok() {
             use crate::compiler::graph::nodes as N;
             println!("[walk] chunked taps: {} -> node ids {:?}", chunked_taps.len(),
                      chunked_taps.iter().map(|&i| nodes[i].get_id()).collect::<Vec<_>>());
             println!("[walk] chunked chunk_factor: {}",
-                     chunked_finals_chunk_factor(nodes, &chunked_taps));
+                     chunked_finals_chunk_factor(nodes, chunked_taps));
             println!("[walk] chunked_finals_accums: {:?}", {
                 let mut v: Vec<_> = chunked_finals_accums.iter().copied().collect();
                 v.sort(); v
@@ -1371,15 +1490,15 @@ impl<'a> Downtiler<'a> {
                 }
             }
         }
-        let chunked_chunk_factor = chunked_finals_chunk_factor(nodes, &chunked_taps);
-        let chunked_finals_repeats = chunked_finals_repeat_ids(nodes, &chunked_taps);
+        let chunked_chunk_factor = chunked_finals_chunk_factor(nodes, chunked_taps);
+        let chunked_finals_repeats = chunked_finals_repeat_ids(nodes, chunked_taps);
 
         Self {
             physical_tile_size,
             nodes,
-            channel_map: HashMap::new(),
-            channel_par: HashMap::new(),
-            original_tile_sizes: HashMap::new(),
+            channel_map: HashMap::with_capacity(nodes.len()),
+            channel_par: HashMap::with_capacity(nodes.len()),
+            original_tile_sizes: HashMap::with_capacity(nodes.len()),
             token_channels,
             select_channels,
             scan_invocations,
@@ -1447,7 +1566,7 @@ impl<'a> Downtiler<'a> {
         // Chunked-finals taps must be found BEFORE lowering: the walk needs
         // the intact `TakeLast -> Broadcast -> Scan` chain.
         let chunked_tl_idxs = chunked_takelast_indices(&graph);
-        let mut downtiler = Downtiler::new(physical_tile_size, &graph);
+        let mut downtiler = Downtiler::new_with_taps(physical_tile_size, &graph, &chunked_tl_idxs);
 
         for node in graph.iter() {
             if let Some(tile_size) = node.get_tile_size() {
@@ -2205,6 +2324,76 @@ impl<'a> Downtiler<'a> {
             nodes.push(Box::new(buffer));
             nodes.push(Box::new(repeat));
             nodes.push(Box::new(flatten));
+            nodes.push(Box::new(map));
+        } else if (lhs_shape[1] == SymTileDim::Static(1)
+            && rhs_shape[0] == SymTileDim::Static(1)
+            && lhs_shape[0] != SymTileDim::Static(1)
+            && rhs_shape[1] != SymTileDim::Static(1))
+            || (rhs_shape[1] == SymTileDim::Static(1)
+                && lhs_shape[0] == SymTileDim::Static(1)
+                && rhs_shape[0] != SymTileDim::Static(1)
+                && lhs_shape[1] != SymTileDim::Static(1))
+        {
+            // Outer-product broadcast: [M, 1] x [1, N] or [1, N] x [M, 1] -> [M, N].
+            let lhs_is_col = lhs_shape[1] == SymTileDim::Static(1);
+            let (col_edge, col_shape, row_edge, row_shape) = if lhs_is_col {
+                (lhs, lhs_shape, rhs, rhs_shape)
+            } else {
+                (rhs, rhs_shape, lhs, lhs_shape)
+            };
+            let full_shape = [col_shape[0].clone(), row_shape[1].clone()];
+            let scaled = self.scale_shape(&full_shape);
+            let row_tiles = match scaled[0] {
+                SymTileDim::Static(n) => n,
+                SymTileDim::Dynamic(_) => todo!("dynamic outer-product row broadcast"),
+            };
+            let col_tiles = match scaled[1] {
+                SymTileDim::Static(n) => n,
+                SymTileDim::Dynamic(_) => todo!("dynamic outer-product col broadcast"),
+            };
+            let tile = Downtiler::crop_shape(&scaled);
+            let col_tile = Downtiler::crop_shape(&self.scale_shape(&col_shape));
+
+            let col_in = if col_tiles > 1 {
+                let repeated = ChannelID::new();
+                let flattened = ChannelID::new();
+                nodes.push(Box::new(nodes::RepeatStatic::new_with_tile_size(
+                    col_edge, col_tiles, repeated, col_tile.clone(),
+                )));
+                nodes.push(Box::new(nodes::Flatten::new_with_tile_size(
+                    repeated, flattened, vec![1], col_tile,
+                )));
+                flattened
+            } else {
+                col_edge
+            };
+
+            let row_in = if row_tiles > 1 {
+                let token = ChannelID::new();
+                let request = ChannelID::new();
+                let replayed = ChannelID::new();
+                let expanded = ChannelID::new();
+                let mut buffer = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+                    vec![row_edge], vec![token], vec![request], vec![replayed],
+                    1, vec![], false, None, next_id(), tile.clone(),
+                );
+                buffer.size_hint = self.bufferize_size_hint(1, &full_shape);
+                buffer.evict_priority = Some(3);
+                nodes.push(Box::new(buffer));
+                nodes.push(Box::new(nodes::RepeatStatic::new_with_tile_size(
+                    token, row_tiles, request, tile.clone(),
+                )));
+                nodes.push(Box::new(nodes::Flatten::new_with_tile_size(
+                    replayed, expanded, vec![2], tile.clone(),
+                )));
+                expanded
+            } else {
+                row_edge
+            };
+
+            let mut map = node.clone();
+            map.inputs = if lhs_is_col { vec![col_in, row_in] } else { vec![row_in, col_in] };
+            map.tile_size = Some(tile);
             nodes.push(Box::new(map));
         } else {
             panic!(

@@ -288,10 +288,11 @@ function MetaDecision metaComplexControl(MetaInstruction c, MetaState s,
             end
             d.idle_state = w; d.next_state = w;
             // A stale feedback discard and the next initial emission use
-            // disjoint inputs. Retire both in one cycle; never forward the
-            // same feedback head which was just discarded.
-            if ((!awaiting_discard || discarded) && w.contexts[outc] == 0) begin
-                Bool initial_step = s.r[0] == 0;
+            // disjoint inputs. Allow initial_step to issue while an earlier
+            // context awaits discard (outc != fbc since w.contexts[outc] == 0),
+            // retiring both in one cycle when feedback arrives (II=1).
+            Bool initial_step = s.r[0] == 0;
+            if ((initial_step || !awaiting_discard || discarded) && w.contexts[outc] == 0) begin
                 Bool ready = initial_step ? (h[0].valid && h[0].data_token && h[2].valid && h[2].data_token && h[2].tile_payload)
                                          : (!discarded && fbc == outc && h[1].valid && h[1].data_token);
                 if (ready) begin
