@@ -6,7 +6,8 @@ typedef UInt#(64) HybridCounter;
 typedef UInt#(4) HybridGeneration;
 typedef UInt#(4) HybridAttempt;
 typedef UInt#(1) HybridMode;
-typedef UInt#(2) HybridCredit;
+typedef 24 HybridMaxE2ECredits;
+typedef UInt#(5) HybridCredit;
 typedef enum { HClosed, HOpening, HE2E, HPrivate, HFence, HClosing }
     HybridSourceState deriving (Bits, Eq, FShow);
 
@@ -48,11 +49,11 @@ module mkHybridSource(HybridSource);
     rule update_credits;
         if (opened) credits <= 0;
         else begin
-            UInt#(3) balance = zeroExtend(credits);
+            UInt#(6) balance = zeroExtend(credits);
             if (credit_spent) balance = balance - 1;
             if (grant_received.wget matches tagged Valid .n)
                 balance = balance + zeroExtend(n);
-            if (balance > 2) begin
+            if (balance > fromInteger(valueOf(HybridMaxE2ECredits))) begin
                 $display("FATAL hybrid credit balance overflow/duplicate return"); $finish(1);
             end else credits <= truncate(balance);
         end
@@ -89,7 +90,7 @@ module mkHybridSource(HybridSource);
     method Action grant(HybridGeneration g, HybridMode e, HybridCredit n);
         if (g == gen && e == mode_epoch &&
             (state == HOpening || state == HE2E || state == HFence)) begin
-            if (n == 0 || n > 2) begin
+            if (n == 0 || n > fromInteger(valueOf(HybridMaxE2ECredits))) begin
                 $display("FATAL hybrid invalid credit return"); $finish(1);
             end else grant_received.wset(n);
         end
@@ -265,7 +266,7 @@ module mkHybridDestination(HybridDestination#(key_t, capacity))
             next_r = next_r + extra;
         end
         UInt#(64) used_total = zeroExtend(next_q) + zeroExtend(next_r);
-        if (pending > 2 || used_total > fromInteger(valueOf(capacity))) begin
+        if (pending > fromInteger(valueOf(HybridMaxE2ECredits)) || used_total > fromInteger(valueOf(capacity))) begin
             $display("FATAL hybrid destination credit/occupancy overflow"); $finish(1);
         end
         fence_seen <= next_fence_seen;
@@ -281,8 +282,8 @@ module mkHybridDestination(HybridDestination#(key_t, capacity))
     method Action open(key_t k, Bool p,
         UInt#(TLog#(TAdd#(capacity, 1))) w) if (!live && q == 0);
         UInt#(64) wide_window = zeroExtend(w);
-        if (w > fromInteger(valueOf(capacity)) || wide_window > 2) begin
-            $display("FATAL hybrid destination window exceeds two-slot credit bound"); $finish(1);
+        if (w > fromInteger(valueOf(capacity)) || wide_window > fromInteger(valueOf(HybridMaxE2ECredits))) begin
+            $display("FATAL hybrid destination window exceeds credit bound"); $finish(1);
         end else begin
             live <= True;
             active_key <= k;
