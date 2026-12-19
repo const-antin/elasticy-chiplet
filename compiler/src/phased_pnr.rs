@@ -3564,13 +3564,18 @@ pub fn place_packed_phases(
                     .unwrap_or((0, 0));
                 *need_by_chip_ty.entry((chip, groups[gid].tile_type)).or_insert(0) += 1;
             }
-            let mut full_sites: Vec<(usize, usize)> = tile_slot_count
+            // Balance across phases: once a site reaches `stream_slot_cap - 2`
+            // (14) slots, retire it in sparse phases (`free > need`) so it
+            // keeps headroom for any later full-chiplet phase (`free == need`).
+            let retire_threshold = stream_slot_cap.saturating_sub(2).max(1);
+            let mut full_sites: Vec<(usize, usize, usize)> = tile_slot_count
                 .iter()
-                .filter(|(_, &cnt)| cnt >= stream_slot_cap)
-                .map(|(&pos, _)| pos)
+                .filter(|(_, &cnt)| cnt >= retire_threshold)
+                .map(|(&pos, &cnt)| (cnt, pos.0, pos.1))
                 .collect();
-            full_sites.sort_unstable();
-            for (r, c) in full_sites {
+            // Retire highest-count sites first.
+            full_sites.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| (a.1, a.2).cmp(&(b.1, b.2))));
+            for (_cnt, r, c) in full_sites {
                 let ty = phase_fabric.grid[r][c];
                 if ty == TileType::Reserved || ty == TileType::Collective {
                     continue;
