@@ -188,6 +188,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     // Shared off-chip credits: sample IO+PMU wants each cycle; arbiter debits pools and drives grants.
     Vector#(OFFCHIP_HUB_MAX_CLIENTS, Reg#(Bool)) oc_rd_want <- replicateM(mkConfigReg(False));
     Vector#(OFFCHIP_HUB_MAX_CLIENTS, Reg#(Bool)) oc_wr_want <- replicateM(mkConfigReg(False));
+    Vector#(OFFCHIP_HUB_MAX_CLIENTS, Reg#(Bit#(2))) oc_rd_tier <- replicateM(mkConfigReg(0));
 
     function Bool fnOcReadWant(UInt#(8) j);
         Bool b = False;
@@ -195,6 +196,13 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
             if (j == fromInteger(x))
                 b = readReg(oc_rd_want[x]);
         return b;
+    endfunction
+    function Bit#(2) fnOcReadTier(UInt#(8) j);
+        Bit#(2) t = 0;
+        for (Integer x = 0; x < valueOf(OFFCHIP_HUB_MAX_CLIENTS); x = x + 1)
+            if (j == fromInteger(x))
+                t = readReg(oc_rd_tier[x]);
+        return t;
     endfunction
     function Bool fnOcWriteWant(UInt#(8) j);
         Bool wb = False;
@@ -220,7 +228,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     function Bool ocReadGranted(Integer j) = readReg(ext_rd_grant[j]);
     function Bool ocWriteGranted(Integer j) = readReg(ext_wr_grant[j]);
 `else
-    OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiArbiter(
+    OffChipCreditHubIfc oc_hub <- mkOffChipCreditTieredMultiArbiter(
         n_oci,
         fromInteger(valueOf(OFFCHIP_READ_REFILL_PER_CYCLE)),
         fromInteger(valueOf(OFFCHIP_WRITE_REFILL_PER_CYCLE)),
@@ -228,6 +236,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         fromInteger(valueOf(OFFCHIP_WRITE_BUCKET_MAX)),
         fnOcReadWant,
         fnOcReadCost,
+        fnOcReadTier,
         fnOcWriteWant,
         fnOcWriteCost
     );
@@ -1453,6 +1462,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
 `endif
     Vector#(OFFCHIP_HUB_MAX_CLIENTS, Reg#(Bool)) oc_rd_want <- replicateM(mkConfigReg(False));
     Vector#(OFFCHIP_HUB_MAX_CLIENTS, Reg#(Bool)) oc_wr_want <- replicateM(mkConfigReg(False));
+    Vector#(OFFCHIP_HUB_MAX_CLIENTS, Reg#(Bit#(2))) oc_rd_tier <- replicateM(mkConfigReg(0));
 
     function Bool fnOcReadWant(UInt#(8) j);
         Bool b = False;
@@ -1460,6 +1470,13 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
             if (j == fromInteger(x))
                 b = readReg(oc_rd_want[x]);
         return b;
+    endfunction
+    function Bit#(2) fnOcReadTier(UInt#(8) j);
+        Bit#(2) t = 0;
+        for (Integer x = 0; x < valueOf(OFFCHIP_HUB_MAX_CLIENTS); x = x + 1)
+            if (j == fromInteger(x))
+                t = readReg(oc_rd_tier[x]);
+        return t;
     endfunction
     function Bool fnOcWriteWant(UInt#(8) j);
         Bool wb = False;
@@ -1485,7 +1502,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     function Bool ocReadGranted(Integer j) = readReg(ext_rd_grant[j]);
     function Bool ocWriteGranted(Integer j) = readReg(ext_wr_grant[j]);
 `else
-    OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiArbiter(
+    OffChipCreditHubIfc oc_hub <- mkOffChipCreditTieredMultiArbiter(
         n_oci,
         fromInteger(valueOf(OFFCHIP_READ_REFILL_PER_CYCLE)),
         fromInteger(valueOf(OFFCHIP_WRITE_REFILL_PER_CYCLE)),
@@ -1493,6 +1510,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         fromInteger(valueOf(OFFCHIP_WRITE_BUCKET_MAX)),
         fnOcReadWant,
         fnOcReadCost,
+        fnOcReadTier,
         fnOcWriteWant,
         fnOcWriteCost
     );
@@ -1763,6 +1781,9 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     for (Integer j = 0; j < n_io; j = j + 1) begin
         rule oc_sample_io_offchip_want;
             oc_rd_want[j] <= io_units[j].offchip_read_credit_wanted();
+`ifdef CHIPLET_IO_PMU
+            oc_rd_tier[j] <= io_units[j].offchip_read_occ_tier();
+`endif
 `ifdef DAM_PHASED_READS
             oc_rd_phase[j] <= io_units[j].offchip_read_phase;
 `endif

@@ -422,6 +422,7 @@ typedef struct {
 `ifdef RAMULATOR_IO
     Int#(32) file_id;
     Bool scalar_metadata;
+    Bit#(2) occ_tier;
 `endif
 } AddressRequest deriving (Bits, Eq, FShow);
 
@@ -862,7 +863,7 @@ module mkAddressStreamWithWindow#(Bool compact)(AddressStream);
             end
             return AddressRequest {address: truncate(address), bits: cfg.bits_per_beat, data: data, write: !addressStreamReads(cfg)
 `ifdef RAMULATOR_IO
-                ,file_id: cfg.file_path_id, scalar_metadata: cfg.scalar_metadata
+                ,file_id: cfg.file_path_id, scalar_metadata: cfg.scalar_metadata, occ_tier: 0
 `endif
             };
         endmethod

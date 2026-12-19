@@ -38,6 +38,7 @@ interface OrdinaryIOTile;
  method Bool is_finished;
  method Bool reconfig_applied;
  method Bool offchip_read_credit_wanted;
+ method Bit#(2) offchip_read_occ_tier;
 `ifdef DAM_PHASED_READS
  method Bit#(8) offchip_read_phase;
  method Action offchip_read_grant_phase(Bit#(8) phase);
@@ -95,6 +96,7 @@ module mkOrdinaryIOTile#(Location here, Location memory_location, Bit#(4) flags)
  method is_finished=unit.is_finished;
  method reconfig_applied=unit.reconfig_applied;
  method offchip_read_credit_wanted=unit.offchip_read_credit_wanted;
+ method offchip_read_occ_tier=unit.offchip_read_occ_tier;
 `ifdef DAM_PHASED_READS
  method offchip_read_phase=unit.offchip_read_phase;
  method offchip_read_grant_phase=unit.offchip_read_grant_phase;
