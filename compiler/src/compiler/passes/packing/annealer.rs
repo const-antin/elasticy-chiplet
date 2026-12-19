@@ -2553,11 +2553,68 @@ pub fn pack(
         for n in 0..nodes.len() {
             if n==anchor || comm_used.contains(&n) || !nodes[n].as_any().is::<crate::compiler::graph::nodes::Broadcast>() {continue;}
             if nodes[n].get_meta().chiplet_placement!=nodes[anchor].get_meta().chiplet_placement
-                || nodes[n].get_meta().context!=nodes[anchor].get_meta().context {continue;}
+                || p.phase[n]!=p.phase[anchor] {continue;}
             let mut ids=group.nodes.clone(); ids.push(n);
             if let Some(candidate)=p.layouts(ids).into_iter().find(|g|p.templates[g.template].name=="COMM") {group=candidate;}
         }
         comm_used.extend(group.nodes.iter().copied()); groups.push(group);
+    }
+    // Pack cross-chiplet ElementWise reductions (rem_edges > loc_edges) into the
+    // 2 ElementWise slots of each (chiplet, context) COMM tile. Pure-EW COMM groups
+    // created here are safely spilled back to COMPUTE_DIRECT by `plan_comm_ew_spills`
+    // if they ever conflict during phase-merge.
+    let mut ew_by_key: BTreeMap<(u32, u32, Option<usize>), (ChipletPlacement, Vec<(usize, usize, usize)>)> = BTreeMap::new();
+    for n in 0..nodes.len() {
+        if comm_used.contains(&n) || p.ctx.node_types[n] != NodeType::ElementWise { continue; }
+        let Some(owner) = p.node_owner[n] else { continue; };
+        let mut rem = 0usize;
+        let mut loc = 0usize;
+        for &(d, _) in &p.out_edges[n] {
+            if p.node_owner[d].is_some() && p.node_owner[d] != Some(owner) { rem += 1; } else { loc += 1; }
+        }
+        for &(s, _) in &p.in_edges[n] {
+            if p.node_owner[s].is_some() && p.node_owner[s] != Some(owner) { rem += 1; } else { loc += 1; }
+        }
+        if rem > loc {
+            ew_by_key
+                .entry((owner.domain, owner.shard, p.node_context[n]))
+                .or_insert_with(|| (owner, Vec::new()))
+                .1
+                .push((rem - loc, rem, n));
+        }
+    }
+    for ((_, _, ctx), (owner, mut cands)) in ew_by_key {
+        cands.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| a.2.cmp(&b.2)));
+        let existing_idx = groups.iter().position(|g| {
+            p.templates[g.template].name == "COMM"
+                && p.node_owner[g.nodes[0]] == Some(owner)
+                && p.node_context[g.nodes[0]] == ctx
+        });
+        if let Some(gi) = existing_idx {
+            for &(_, _, n) in &cands {
+                if comm_used.contains(&n) { continue; }
+                let mut ids = groups[gi].nodes.clone();
+                ids.push(n);
+                if let Some(candidate) = p.layouts(ids).into_iter().find(|g| p.templates[g.template].name == "COMM") {
+                    groups[gi] = candidate;
+                    comm_used.insert(n);
+                }
+            }
+        } else {
+            let mut cur: Option<Group> = None;
+            for &(_, _, n) in &cands {
+                if comm_used.contains(&n) { continue; }
+                let mut ids = cur.as_ref().map(|g| g.nodes.clone()).unwrap_or_default();
+                ids.push(n);
+                if let Some(candidate) = p.layouts(ids).into_iter().find(|g| p.templates[g.template].name == "COMM") {
+                    cur = Some(candidate);
+                    comm_used.insert(n);
+                }
+            }
+            if let Some(g) = cur {
+                groups.push(g);
+            }
+        }
     }
     let atomic = groups.clone();
     let reserved: HashSet<_> = groups.iter().flat_map(|g|g.nodes.iter().copied()).collect();
