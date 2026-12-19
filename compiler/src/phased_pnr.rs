@@ -3483,6 +3483,11 @@ pub fn place_packed_phases(
 
     let mut fabric = placer::default_fabric();
     let mut placed_positions: HashMap<usize, (usize, usize)> = HashMap::new();
+    let mut tile_slot_count: HashMap<(usize, usize), usize> = HashMap::new();
+    let stream_slot_cap: usize = std::env::var("HWSIM_MAX_STREAM_IDS_PER_TYPE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(16);
     let mut placement_files = Vec::new();
 
     for (phase_idx, ph) in phases.iter().enumerate() {
@@ -3535,6 +3540,48 @@ pub fn place_packed_phases(
             if orig_ty != TileType::Reserved {
                 phase_fabric.grid[r][c] = TileType::Reserved;
                 reserved_positions.push((r, c, orig_ty));
+            }
+        }
+        // Retire tiles that have already reached `stream_slot_cap` (default 16)
+        // in earlier phases so multi-phase placement spreads across free sites
+        // of the same type on that chiplet instead of overflowing stream IDs.
+        {
+            let mut free_by_chip_ty: HashMap<((usize, usize), TileType), usize> = HashMap::new();
+            for r in 0..phase_fabric.rows() {
+                for c in 0..phase_fabric.cols() {
+                    let ty = phase_fabric.grid[r][c];
+                    if ty != TileType::Reserved {
+                        *free_by_chip_ty.entry((phase_fabric.chiplet_at((r, c)), ty)).or_insert(0) += 1;
+                    }
+                }
+            }
+            let mut need_by_chip_ty: HashMap<((usize, usize), TileType), usize> = HashMap::new();
+            for &gid in &annealer_indices {
+                let chip = fabric
+                    .chiplets
+                    .as_ref()
+                    .and_then(|t| groups[gid].chiplet_placement.and_then(|o| t.bindings.get(&o).copied()))
+                    .unwrap_or((0, 0));
+                *need_by_chip_ty.entry((chip, groups[gid].tile_type)).or_insert(0) += 1;
+            }
+            let mut full_sites: Vec<(usize, usize)> = tile_slot_count
+                .iter()
+                .filter(|(_, &cnt)| cnt >= stream_slot_cap)
+                .map(|(&pos, _)| pos)
+                .collect();
+            full_sites.sort_unstable();
+            for (r, c) in full_sites {
+                let ty = phase_fabric.grid[r][c];
+                if ty == TileType::Reserved || ty == TileType::Collective {
+                    continue;
+                }
+                let chip = phase_fabric.chiplet_at((r, c));
+                let free = free_by_chip_ty.get(&(chip, ty)).copied().unwrap_or(0);
+                let need = need_by_chip_ty.get(&(chip, ty)).copied().unwrap_or(0);
+                if free > need {
+                    phase_fabric.grid[r][c] = TileType::Reserved;
+                    *free_by_chip_ty.get_mut(&(chip, ty)).unwrap() -= 1;
+                }
             }
         }
 
@@ -3692,6 +3739,7 @@ pub fn place_packed_phases(
             let new_id = old_to_new[&old_id];
             if let Some(&pos) = result.state.pos.get(&new_id) {
                 placed_positions.insert(old_id, pos);
+                *tile_slot_count.entry(pos).or_insert(0) += 1;
                 if let (Some(topology), Some(owner)) = (fabric.chiplets.as_mut(), groups[old_id].chiplet_placement) {
                     let chip = (pos.0 / topology.local_height, pos.1 / topology.local_width);
                     let old = topology.bindings.insert(owner, chip);
