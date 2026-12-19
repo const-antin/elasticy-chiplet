@@ -290,7 +290,7 @@ module mkPrivateLinkPerfTest(Empty);
 
     rule do_open (phase == 0 && cur_case < 4);
         let snode = getNode(c.src_chip, c.src_lx, c.src_ly);
-        snode.sources[0].open(dst_loc, cur_id, 1, zeroExtend(cur_case));
+        snode.sources[0].open(dst_loc, cur_id, 1, zeroExtend(cur_case), False);
         open_cc <= cycle;
         sent <= 0;
         received <= 0;

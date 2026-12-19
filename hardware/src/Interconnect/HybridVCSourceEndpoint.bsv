@@ -157,6 +157,7 @@ module mkHybridSourceEndpoint#(Location initial_location, PortID source_port)(Hy
     FIFOF#(Tuple3#(GlobalPortID,Location,PortID)) responses <- mkSizedFIFOF(2);
     Reg#(HybridConnectionKey) key <- mkRegU;
     Reg#(UInt#(8)) ctr <- mkReg(0);
+    Reg#(HybridContextID) context_id <- mkReg(0);
     Reg#(HybridAttempt) attempt <- mkReg(0);
     Reg#(Bool) active_attempt <- mkReg(False);
     Reg#(Bool) retry_pending <- mkReg(False);
@@ -177,7 +178,7 @@ module mkHybridSourceEndpoint#(Location initial_location, PortID source_port)(Hy
         HybridControl c = emptyHybridControl;
         c.tag=tag; c.key=key; c.setup_id=attempt; c.mode_epoch=life.epoch;
         c.vc=first_vc; c.target=key.target; c.target_upper=hybridUpper(key.target);
-        c.waiter_upper=hybridUpper(here); c.request_ctr=ctr;
+        c.waiter_upper=hybridUpper(here); c.request_ctr=ctr; c.context_id=context_id;
         c.private_possible=life.is_private;
         return c;
     endfunction
@@ -314,22 +315,22 @@ module mkHybridSourceEndpoint#(Location initial_location, PortID source_port)(Hy
         if (!isValid(relocated) && life.idle && life.generation==0 && !outgoing.notEmpty && !commands.notEmpty);
         relocated <= tagged Valid location;
     endmethod
-    // request_age is retained only in the application interface during migration;
-    // no age is stored, transmitted, or used to select waiting work.
+    // request_age carries the route's context_id (default 0 for flat/unconfigured callers).
     method Action open(Location target, GlobalPortID target_port, UInt#(8) request_ctr, HybridCounter request_age, Bool route_yx)
         if (life.idle && !stage.notEmpty && !responses.notEmpty && !isValid(mode_pending) &&
             !arm_pending && !isValid(waiter) && !commands.notEmpty && !events.notEmpty &&
             !incoming.notEmpty && !outgoing.notEmpty && !retry_pending && deferred==0);
         HybridGeneration generation=life.generation+1;
+        HybridContextID ctx=truncate(request_age);
         HybridConnectionKey k=HybridConnectionKey {source:here,source_port:source_port,
             target:target,target_port:target_port,generation:generation,route_yx:route_yx};
         HybridControl c=emptyHybridControl;
-        c.tag=HSetup; c.key=k; c.setup_id=attempt+1; c.target=here;
+        c.tag=HSetup; c.key=k; c.setup_id=attempt+1; c.target=here; c.context_id=ctx;
         c.target_upper=hybridUpper(here); c.waiter_upper=hybridUpper(here);
         commands.enq(c);
         c.tag=HEndpointRequest; c.target=target; c.target_upper=hybridUpper(target); c.request_ctr=request_ctr; outgoing.enq(c);
         life.open(generation);
-        key<=k; ctr<=request_ctr; attempt<=attempt+1;
+        key<=k; ctr<=request_ctr; context_id<=ctx; attempt<=attempt+1;
         active_attempt<=True; retry_pending<=False; deferred<=0;
         endpoint_seen<=False; fence_sent<=False; close_sent<=False;
         close_done<=False; cancel_sent<=False; waiter_cancel_sent<=False;
