@@ -2530,11 +2530,12 @@ fn plan_phases_with_boundary_host(
     exact: bool,
     mmu_crossing: Option<usize>,
 ) -> Result<(Vec<PhaseSpec>, Vec<ReservedGroup>, Vec<usize>), String> {
-    let (phases, reservations, splices, _) = plan_phases_with_chiplet_limits(
+    let (phases, reservations, splices, _, _) = plan_phases_with_chiplet_limits(
         bundles,
         crossings,
         upstream_splices,
         native_demand,
+        &[],
         &[],
         tile_type_of,
         &[],
@@ -2699,6 +2700,72 @@ fn plan_mmu_boundary_spills(
     spilled
 }
 
+/// Per-bundle pure-ElementWise COMM groups that can be spilled back to
+/// `COMPUTE_DIRECT` (`TileType::CU`) if two merged contexts both claim the
+/// single `TileType::Collective` (`COMM`) tile on the same chiplet.
+type BundleCommEwSpill = HashMap<ChipletPlacement, Vec<usize>>;
+
+/// Spill excess pure-ElementWise COMM groups to spare `TileType::CU` tiles in
+/// candidate window `[s, end)` whenever a chiplet has `> 1` COMM groups.
+/// Returns the list of group IDs spilled for this candidate.
+fn plan_comm_ew_spills(
+    s: usize,
+    end: usize,
+    cost: &mut TrialCost,
+    bundle_comm_ew: &[BundleCommEwSpill],
+    fabric_capacity: &HashMap<TileType, usize>,
+    per_chiplet_capacity: Option<&HashMap<TileType, usize>>,
+) -> Vec<usize> {
+    if bundle_comm_ew.is_empty() {
+        return Vec::new();
+    }
+    let chip_comm_cap = per_chiplet_capacity
+        .and_then(|c| c.get(&TileType::Collective).copied())
+        .unwrap_or(1);
+    let chip_cu_cap = per_chiplet_capacity
+        .and_then(|c| c.get(&TileType::CU).copied())
+        .unwrap_or(usize::MAX);
+    let global_cu_cap = fabric_capacity.get(&TileType::CU).copied().unwrap_or(usize::MAX);
+
+    let mut spilled = Vec::new();
+    let owners: Vec<ChipletPlacement> = cost
+        .per_owner
+        .iter()
+        .filter_map(|(&(o, ty), &need)| (ty == TileType::Collective && need > chip_comm_cap).then_some(o))
+        .collect();
+    for owner in owners {
+        let mut need = cost.per_owner.get(&(owner, TileType::Collective)).copied().unwrap_or(0);
+        if need <= chip_comm_cap {
+            continue;
+        }
+        for bi in s..end {
+            if need <= chip_comm_cap {
+                break;
+            }
+            let Some(gids) = bundle_comm_ew.get(bi).and_then(|m| m.get(&owner)) else {
+                continue;
+            };
+            for &gid in gids {
+                if need <= chip_comm_cap {
+                    break;
+                }
+                let cur_o_cu = cost.per_owner.get(&(owner, TileType::CU)).copied().unwrap_or(0);
+                let cur_g_cu = cost.global.get(&TileType::CU).copied().unwrap_or(0);
+                if cur_o_cu + 1 > chip_cu_cap || cur_g_cu + 1 > global_cu_cap {
+                    break;
+                }
+                *cost.per_owner.entry((owner, TileType::Collective)).or_insert(0) -= 1;
+                *cost.global.entry(TileType::Collective).or_insert(0) -= 1;
+                *cost.per_owner.entry((owner, TileType::CU)).or_insert(0) += 1;
+                *cost.global.entry(TileType::CU).or_insert(0) += 1;
+                need -= 1;
+                spilled.push(gid);
+            }
+        }
+    }
+    spilled
+}
+
 #[allow(clippy::too_many_arguments)]
 fn plan_phases_with_chiplet_limits(
     bundles: &[PhaseSpec],
@@ -2706,6 +2773,7 @@ fn plan_phases_with_chiplet_limits(
     upstream_splices: &[Option<UpstreamSplice>],
     native_demand: &[HashMap<TileType, usize>],
     native_owner_demand: &[HashMap<(ChipletPlacement, TileType), usize>],
+    bundle_comm_ew: &[BundleCommEwSpill],
     tile_type_of: &[TileType],
     owner_of: &[Option<ChipletPlacement>],
     crossing_pmu_owner: &[Option<ChipletPlacement>],
@@ -2713,7 +2781,7 @@ fn plan_phases_with_chiplet_limits(
     per_chiplet_capacity: Option<&HashMap<TileType, usize>>,
     exact: bool,
     mmu_crossing: Option<usize>,
-) -> Result<(Vec<PhaseSpec>, Vec<ReservedGroup>, Vec<usize>, HashSet<usize>), String> {
+) -> Result<(Vec<PhaseSpec>, Vec<ReservedGroup>, Vec<usize>, HashSet<usize>, HashSet<usize>), String> {
     assert!(!bundles.is_empty(), "plan_phases called with no bundles");
 
     let bundle_of_ctx: HashMap<usize, usize> = bundles.iter().enumerate()
@@ -2734,12 +2802,17 @@ fn plan_phases_with_chiplet_limits(
     let mut next_new_gid = tile_type_of.len();
     let mut mmu_crossings: HashSet<usize> = mmu_crossing.into_iter().collect();
     let mut pending_spills: Vec<usize> = Vec::new();
+    let mut comm_ew_spilled: HashSet<usize> = HashSet::new();
+    let mut pending_comm_spills: Vec<usize> = Vec::new();
     let allow_mmu_spill = per_chiplet_capacity.is_some();
 
     for i in 0..bundles.len() {
         if exact && i > s {
             for ci in pending_spills.drain(..) {
                 mmu_crossings.insert(ci);
+            }
+            for gid in pending_comm_spills.drain(..) {
+                comm_ew_spilled.insert(gid);
             }
             close_window(
                 s, i, final_phases.len(), &outgoing, crossings, upstream_splices,
@@ -2755,16 +2828,23 @@ fn plan_phases_with_chiplet_limits(
             &bundle_of_ctx, tile_type_of, owner_of, crossing_pmu_owner, &live, &mmu_crossings,
         );
         let mut spills = Vec::new();
+        let mut c_spills = Vec::new();
         if !fits(&candidate, fabric_capacity, per_chiplet_capacity) && allow_mmu_spill {
-            spills = plan_mmu_boundary_spills(
-                s, i + 1, &mut candidate, &outgoing, crossings, &bundle_of_ctx,
-                native_demand, native_owner_demand, crossing_pmu_owner, &live,
-                fabric_capacity, per_chiplet_capacity, &mmu_crossings, false,
+            c_spills = plan_comm_ew_spills(
+                s, i + 1, &mut candidate, bundle_comm_ew, fabric_capacity, per_chiplet_capacity,
             );
+            if !fits(&candidate, fabric_capacity, per_chiplet_capacity) {
+                spills = plan_mmu_boundary_spills(
+                    s, i + 1, &mut candidate, &outgoing, crossings, &bundle_of_ctx,
+                    native_demand, native_owner_demand, crossing_pmu_owner, &live,
+                    fabric_capacity, per_chiplet_capacity, &mmu_crossings, false,
+                );
+            }
         }
         if fits(&candidate, fabric_capacity, per_chiplet_capacity) {
             window_end = i + 1;
             pending_spills = spills;
+            pending_comm_spills = c_spills;
             continue;
         }
 
@@ -2776,6 +2856,9 @@ fn plan_phases_with_chiplet_limits(
 
         for ci in pending_spills.drain(..) {
             mmu_crossings.insert(ci);
+        }
+        for gid in pending_comm_spills.drain(..) {
+            comm_ew_spilled.insert(gid);
         }
         if allow_mmu_spill {
             let mut close_cost = trial_cost(
@@ -2803,12 +2886,18 @@ fn plan_phases_with_chiplet_limits(
             &bundle_of_ctx, tile_type_of, owner_of, crossing_pmu_owner, &live, &mmu_crossings,
         );
         let mut solo_spills = Vec::new();
+        let mut solo_c_spills = Vec::new();
         if !fits(&solo, fabric_capacity, per_chiplet_capacity) && allow_mmu_spill {
-            solo_spills = plan_mmu_boundary_spills(
-                s, i + 1, &mut solo, &outgoing, crossings, &bundle_of_ctx,
-                native_demand, native_owner_demand, crossing_pmu_owner, &live,
-                fabric_capacity, per_chiplet_capacity, &mmu_crossings, false,
+            solo_c_spills = plan_comm_ew_spills(
+                s, i + 1, &mut solo, bundle_comm_ew, fabric_capacity, per_chiplet_capacity,
             );
+            if !fits(&solo, fabric_capacity, per_chiplet_capacity) {
+                solo_spills = plan_mmu_boundary_spills(
+                    s, i + 1, &mut solo, &outgoing, crossings, &bundle_of_ctx,
+                    native_demand, native_owner_demand, crossing_pmu_owner, &live,
+                    fabric_capacity, per_chiplet_capacity, &mmu_crossings, false,
+                );
+            }
         }
         if !fits(&solo, fabric_capacity, per_chiplet_capacity) {
             return Err(format_capacity_error(
@@ -2817,10 +2906,14 @@ fn plan_phases_with_chiplet_limits(
         }
         window_end = i + 1;
         pending_spills = solo_spills;
+        pending_comm_spills = solo_c_spills;
     }
 
     for ci in pending_spills.drain(..) {
         mmu_crossings.insert(ci);
+    }
+    for gid in pending_comm_spills.drain(..) {
+        comm_ew_spilled.insert(gid);
     }
     let phase_idx = final_phases.len();
     close_window(
@@ -2832,7 +2925,7 @@ fn plan_phases_with_chiplet_limits(
 
     debug_assert!(live.is_empty(), "internal: {} reservation(s) never resolved by the end of the bundle walk", live.len());
 
-    Ok((final_phases, reservations, splice_order, mmu_crossings))
+    Ok((final_phases, reservations, splice_order, mmu_crossings, comm_ew_spilled))
 }
 
 /// The loop that actually packs contexts into final phases. See the module
@@ -2975,16 +3068,49 @@ fn phase_concat_with_policy(
         })
         .collect();
 
+    let bundle_comm_ew: Vec<BundleCommEwSpill> = bundles
+        .iter()
+        .map(|b| {
+            let mut m: BundleCommEwSpill = HashMap::new();
+            for &ctx in &b.group_ids {
+                for &gid in ctx_to_gids.get(&(ctx as usize)).into_iter().flatten() {
+                    if tile_type_of[gid] == TileType::Collective {
+                        let nids = &packed.safe_packed[gid].1;
+                        let mut n_coll = 0usize;
+                        let mut n_ew = 0usize;
+                        let mut n_meta = 0usize;
+                        let mut other = false;
+                        for &nid in nids {
+                            match node_to_nodetype(&packed.all_nodes[nid]) {
+                                NodeType::Collective => n_coll += 1,
+                                NodeType::ElementWise => n_ew += 1,
+                                NodeType::Meta => n_meta += 1,
+                                _ => other = true,
+                            }
+                        }
+                        if !other && n_coll == 0 && !nids.is_empty() && n_ew <= 2 && n_meta <= 1 {
+                            if let Some(owner) = owner_of[gid] {
+                                m.entry(owner).or_default().push(gid);
+                            }
+                        }
+                    }
+                }
+            }
+            m
+        })
+        .collect();
+
     // Explicitly target one closed, inserted boundary (not an existing PMU's
     // possibly exposed references). Select a stable source/consumer node pair.
     let mmu_crossing: Option<usize> = None;
 
-    let (final_phases, mut reservations, splice_order, mmu_crossings) = match plan_phases_with_chiplet_limits(
+    let (final_phases, mut reservations, splice_order, mmu_crossings, comm_ew_spilled) = match plan_phases_with_chiplet_limits(
         bundles,
         &crossings,
         &upstream_splices,
         &native_demand,
         &native_owner_demand,
+        &bundle_comm_ew,
         &tile_type_of,
         &owner_of,
         &crossing_pmu_owner,
@@ -2999,6 +3125,17 @@ fn phase_concat_with_policy(
             std::process::exit(1);
         }
     };
+
+    if !comm_ew_spilled.is_empty() {
+        for &gid in &comm_ew_spilled {
+            packed.safe_packed[gid].0 = "COMPUTE_DIRECT".to_string();
+            packed.safe_packed[gid].2 = vec![NodeType::ElementWise, NodeType::ElementWise, NodeType::Meta];
+        }
+        eprintln!(
+            "[phase-merge] Spilled {} pure-ElementWise COMM group(s) back to COMPUTE_DIRECT to preserve phase merges",
+            comm_ew_spilled.len()
+        );
+    }
 
     // [T1] Diagnostic: is each spliced barrier actually crossing a FINAL phase
     // boundary? Crossings are computed over the 11 raw contexts, but phases are

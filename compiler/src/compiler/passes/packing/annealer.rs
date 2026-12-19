@@ -817,7 +817,9 @@ impl<'a> Problem<'a> {
             }
             if let Some(ordered) = layout_on_template(&self.ctx, &topo, &self.templates[template]) {
                 if self.template_is_comm[template] {
-                    let comm_ew_ok = ordered.iter().all(|&u| {
+                    let has_coll = ordered.iter().any(|&u| self.ctx.node_types[u] == NodeType::Collective);
+                    let pure_ew = ordered.iter().all(|&u| self.ctx.node_types[u] == NodeType::ElementWise);
+                    let comm_ew_ok = (has_coll || pure_ew) && ordered.iter().all(|&u| {
                         self.ctx.node_types[u] != NodeType::ElementWise || {
                             let mut rem = 0usize;
                             let mut loc = 0usize;
