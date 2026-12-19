@@ -110,7 +110,7 @@ module mkHybridUpperSetupNodeWithPending#(Location initial_location,
             end else begin
                 c.target = upperHybridStep(here, c.key.target, c.key.route_yx);
 `ifdef HYBRID_HIERARCHICAL
-                c.target_upper = (hybridUpperRoute(here, c.key.target, c.key.route_yx) == HGateway);
+                c.target_upper = (hybridUpperRoute(here, c.key.target, c.key.route_yx) != HGateway);
 `else
                 c.target_upper = False;
 `endif
@@ -164,7 +164,7 @@ module mkHybridUpperSetupNodeWithPending#(Location initial_location,
                 end else begin
                     c.target = upperHybridStep(here, c.key.target, c.key.route_yx);
 `ifdef HYBRID_HIERARCHICAL
-                    c.target_upper = (hybridUpperRoute(here, c.key.target, c.key.route_yx) == HGateway);
+                    c.target_upper = (hybridUpperRoute(here, c.key.target, c.key.route_yx) != HGateway);
 `else
                     c.target_upper = False;
 `endif
@@ -220,7 +220,7 @@ module mkHybridUpperSetupNodeWithPending#(Location initial_location,
             else begin
                 c.target = upperHybridStep(here, c.key.target, c.key.route_yx);
 `ifdef HYBRID_HIERARCHICAL
-                c.target_upper = (hybridUpperRoute(here, c.key.target, c.key.route_yx) == HGateway);
+                c.target_upper = (hybridUpperRoute(here, c.key.target, c.key.route_yx) != HGateway);
 `else
                 c.target_upper = False;
 `endif
