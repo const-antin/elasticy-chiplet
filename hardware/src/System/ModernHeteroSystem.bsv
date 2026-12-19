@@ -1188,6 +1188,7 @@ endmodule
 `define DAM_GATEWAY_EDGE
 `endif
 `ifdef HYBRID_PSG_TILES
+`ifdef HYBRID_HIERARCHICAL
 `ifndef DAM_SPLIT_LOWER
 `ifndef DAM_PARTITION_LOCAL
 `define DAM_LOCAL_GATEWAY
@@ -1196,6 +1197,7 @@ endmodule
 `endif
 `elsif DAM_SPLIT_GATEWAY
 `define DAM_LOCAL_GATEWAY
+`endif
 `endif
 `endif
 `ifdef HYBRID_PSG_TILES
@@ -1989,25 +1991,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     Vector#(HETERO_IC_HEIGHT,HybridMeshEdge) packed_right=newVector;
     Vector#(HETERO_IC_WIDTH,HybridMeshEdge) packed_top=newVector;
     Vector#(HETERO_IC_WIDTH,HybridMeshEdge) packed_bottom=newVector;
-`ifdef DAM_SPLIT_LOWER
-    for(Integer y=0;y<valueOf(HETERO_IC_HEIGHT);y=y+1) begin
-        packed_left[y]=physical[y][0].west;
-        packed_right[y]=physical[y][valueOf(HybridLocalWidth)-1].east;
-    end
-    for(Integer x=0;x<valueOf(HETERO_IC_WIDTH);x=x+1) begin
-        packed_top[x]=physical[0][x].north;
-        packed_bottom[x]=physical[valueOf(HETERO_IC_HEIGHT)-1][x].south;
-    end
-`elsif DAM_PARTITION_LOCAL
-    for(Integer y=0;y<valueOf(HETERO_IC_HEIGHT);y=y+1) begin
-        packed_left[y]=physical[y][0].west;
-        packed_right[y]=physical[y][valueOf(HybridLocalWidth)-1].east;
-    end
-    for(Integer x=0;x<valueOf(HETERO_IC_WIDTH);x=x+1) begin
-        packed_top[x]=physical[0][x].north;
-        packed_bottom[x]=physical[valueOf(HETERO_IC_HEIGHT)-1][x].south;
-    end
-`else
+`ifdef DAM_LOCAL_UPPER
     packed_left[0]=comm_unit.links.west;packed_right[0]=comm_unit.links.east;
     packed_top[0]=comm_unit.links.north;packed_bottom[0]=comm_unit.links.south;
     for(Integer y=1;y<valueOf(HETERO_IC_HEIGHT);y=y+1) begin
@@ -2015,6 +1999,15 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     end
     for(Integer x=1;x<valueOf(HETERO_IC_WIDTH);x=x+1) begin
         packed_top[x]=physical[0][x-1].north;packed_bottom[x]=physical[valueOf(HETERO_IC_HEIGHT)-1][x-1].south;
+    end
+`else
+    for(Integer y=0;y<valueOf(HETERO_IC_HEIGHT);y=y+1) begin
+        packed_left[y]=physical[y][0].west;
+        packed_right[y]=physical[y][valueOf(HybridLocalWidth)-1].east;
+    end
+    for(Integer x=0;x<valueOf(HETERO_IC_WIDTH);x=x+1) begin
+        packed_top[x]=physical[0][x].north;
+        packed_bottom[x]=physical[valueOf(HETERO_IC_HEIGHT)-1][x].south;
     end
 `endif
     rule packed_progress;
