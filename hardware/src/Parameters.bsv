@@ -244,6 +244,7 @@ typedef struct {
     GlobalPortID gpid;
     Location location;
     Bool route_yx;
+    UInt#(5) context_id;
 } TargetLoc deriving (Bits, Eq, FShow);
 
 `ifdef CHIPLET_SYSTEM

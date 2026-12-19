@@ -1287,8 +1287,11 @@ import OffChipCredit::*;
 import AddressStream::*;
 `ifdef HYBRID_VC
 import HybridSystemFabric::*;
+import HybridVCTypes::*;
+import HybridVCNode::*;
 `ifdef DAM_LOCAL_UPPER
 import Reconfigurable_COMM::*;
+import HybridUpperVCNode::*;
 import HybridUpperVCTransportNode::*;
 `endif
 import HybridVCMesh::*;
@@ -2130,6 +2133,101 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
                 changed=changed || hybrid_progress[y][x];
         if(changed) rg_act_inject<=True;
     endrule
+`ifndef SYNTHESIS
+    // Optional per-link context demand sidecar emitted by run_flow / DAM from
+    // PackedConfigs.bsv (see hardware/res/hybrid_ctx_demand.py). Absent or
+    // empty files load 0 entries, keeping legacy/flat behavior unchanged.
+    Reg#(Bool) ctx_demand_opened <- mkReg(False);
+    Reg#(Bool) ctx_demand_loaded <- mkReg(False);
+    Reg#(File) ctx_demand_file <- mkReg(InvalidFile);
+
+    function Bit#(4) hexNibble(Int#(32) ch);
+        if (ch >= 48 && ch <= 57) return truncate(pack(ch - 48));
+        else if (ch >= 65 && ch <= 70) return truncate(pack(ch - 55));
+        else if (ch >= 97 && ch <= 102) return truncate(pack(ch - 87));
+        else return 0;
+    endfunction
+
+    function Bool isHexChar(Int#(32) ch);
+        return (ch >= 48 && ch <= 57) || (ch >= 65 && ch <= 70) || (ch >= 97 && ch <= 102);
+    endfunction
+
+    function Maybe#(HybridDirection) decodeHybridDir(Bit#(3) d);
+        case (d)
+            3'd0: return tagged Valid HNorth;
+            3'd1: return tagged Valid HSouth;
+            3'd2: return tagged Valid HWest;
+            3'd3: return tagged Valid HEast;
+`ifdef HYBRID_HIERARCHICAL
+            3'd4: return tagged Valid HGateway;
+`endif
+            default: return tagged Invalid;
+        endcase
+    endfunction
+
+    rule open_ctx_demand (location_set && !ctx_demand_opened && !ctx_demand_loaded);
+        File f <- $fopen("hybrid_ctx_demand.hex", "r");
+        ctx_demand_opened <= True;
+        if (f == InvalidFile) begin
+            ctx_demand_loaded <= True;
+        end else begin
+            ctx_demand_file <= f;
+        end
+    endrule
+
+    rule load_ctx_demand (location_set && ctx_demand_opened && !ctx_demand_loaded);
+        Int#(32) c0 <- $fgetc(ctx_demand_file);
+        if (c0 == -1) begin
+            $fclose(ctx_demand_file);
+            ctx_demand_loaded <= True;
+        end else if (isHexChar(c0)) begin
+            Bit#(32) word = zeroExtend(hexNibble(c0));
+            Bool ok = True;
+            for (Integer k = 1; k < 8; k = k + 1) begin
+                Int#(32) ck <- $fgetc(ctx_demand_file);
+                if (isHexChar(ck)) begin
+                    word = (word << 4) | zeroExtend(hexNibble(ck));
+                end else begin
+                    ok = False;
+                end
+            end
+            if (!ok) begin
+                $fclose(ctx_demand_file);
+                ctx_demand_loaded <= True;
+            end else begin
+                Int#(32) eol <- $fgetc(ctx_demand_file);
+                if (eol == -1) begin
+                    $fclose(ctx_demand_file);
+                    ctx_demand_loaded <= True;
+                end
+                UInt#(8) rx = unpack(word[31:24]);
+                UInt#(8) ry = unpack(word[23:16]);
+                Bool is_upper = (word[15] == 1'b1);
+                Bit#(3) dir_code = word[14:12];
+                HybridContextID ctx = unpack(word[11:7]);
+                HybridContextRemaining cnt = unpack(word[6:1]);
+                Location base = fromMaybe(Location { x: truncate(x_off), y: truncate(y_off) }, runtime_location);
+                UInt#(8) bx = zeroExtend(base.x);
+                UInt#(8) by = zeroExtend(base.y);
+                if (decodeHybridDir(dir_code) matches tagged Valid .inc) begin
+                    if (is_upper) begin
+`ifdef DAM_LOCAL_UPPER
+                        if (rx == bx && ry == by)
+                            hybrid_interconnect.collective.fabric.set_ctx_demand(inc, ctx, cnt);
+`endif
+                    end else if (rx >= bx && ry >= by) begin
+                        UInt#(8) lx = rx - bx;
+                        UInt#(8) ly = ry - by;
+                        for (Integer y = 0; y < valueOf(HETERO_IC_HEIGHT); y = y + 1)
+                            for (Integer x = 0; x < valueOf(HETERO_IC_WIDTH); x = x + 1)
+                                if (ly == fromInteger(y) && lx == fromInteger(x))
+                                    hybrid_interconnect.nodes[y][x].fabric.set_ctx_demand(inc, ctx, cnt);
+                    end
+                end
+            end
+        end
+    endrule
+`endif
 `endif
 `else
     Vector#(NUM_IO, Vector#(NUM_PORTS, HandshakeFabricBridge)) io_bridges = newVector;
@@ -2459,6 +2557,20 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         return bits;
     endmethod
 `endif
+`ifdef HYBRID_VC
+`ifndef HYBRID_PSG_TILES
+`ifndef SYNTHESIS
+    Bool ctx_demand_ready = ctx_demand_loaded;
+`else
+    Bool ctx_demand_ready = True;
+`endif
+`else
+    Bool ctx_demand_ready = True;
+`endif
+`else
+    Bool ctx_demand_ready = True;
+`endif
+
     interface decoder = instruction_decoder;
 
     method Action set_location(UInt#(32) x, UInt#(32) y) if (!location_set);
@@ -2500,7 +2612,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         endcase
     endmethod
 
-    method Action start() if (location_set);
+    method Action start() if (location_set && ctx_demand_ready);
 `ifdef DAM_LOCAL_UPPER
         comm_unit.start();
 `endif
