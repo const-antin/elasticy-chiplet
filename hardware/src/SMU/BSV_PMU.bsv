@@ -7072,9 +7072,16 @@ module mkBSV_PMU#(
     // 1-cycle local BRAM latency at 1.00 tile/cc without overrunning port A),
     // while remote neighbor reads pipeline up to 24 slots across 1..3 hop RTT.
     Integer sharedLocalReadSlots = 4;
-    Integer sharedReadSlots = 24;
-    FIFOF#(PMUTaggedTile) shared_response <- mkSizedFIFOF(sharedReadSlots);
+    Integer sharedReadSlots = 16;
+    Reg#(Bit#(16)) shared_rob_exp_v[2] <- mkCReg(2, 0);
+    Vector#(16, Reg#(VPStorageLoc)) shared_rob_loc <- replicateM(mkReg(unpack(0)));
+    Reg#(Bit#(16)) shared_rob_ready[2] <- mkCReg(2, 0);
+    RegFile#(Bit#(4), PMUTaggedTile) shared_rob_data <- mkRegFileFull;
+    FIFOF#(Bit#(4)) shared_local_inflight <- mkSizedFIFOF(sharedLocalReadSlots);
     Reg#(SharedSeq) shared_captured <- mkReg(0);
+    Bit#(4) shared_head_slot = truncate(pack(shared_release[0]));
+    Bool shared_head_ready = shared_rob_ready[0][shared_head_slot] == 1;
+    PMUTaggedTile shared_head_tile = shared_rob_data.sub(shared_head_slot);
     Reg#(UInt#(32)) shared_live <- mkReg(0);
     PulseWire shared_allocated <- mkPulseWire;
     PulseWire shared_freed <- mkPulseWire;
@@ -7096,7 +7103,6 @@ module mkBSV_PMU#(
     Reg#(Bool) shared_alloc_remote <- mkReg(False);
     Reg#(Bit#(SharedPageBits)) shared_alloc_page <- mkReg(0);
     Reg#(Bit#(2)) shared_alloc_dir <- mkReg(0);
-    FIFOF#(VPStorageLoc) shared_expected <- mkSizedFIFOF(sharedReadSlots);
     function VPStorageLoc sharedRemoteAddress(SharedSeq cursor);
         return vpRefToLoc(shared_remote_pages.sub(pageOf(cursor)),
             truncate(cursor % fromInteger(valueOf(FRAMES_PER_SET))));
@@ -7151,19 +7157,24 @@ module mkBSV_PMU#(
     // Use the beginning-of-cycle release frontier. Reading the bypassed
     // frontier would order read after output ack, but write before that ack
     // and read before write: a scheduling cycle that halves dual-port throughput.
-    rule shared_read (shared_remote[pageOf(shared_issue)]==0 && !shared_expected.notEmpty
+    rule shared_read (shared_remote[pageOf(shared_issue)]==0
         && shared_issue != shared_write
-        && shared_issue - shared_release[0] < fromInteger(sharedLocalReadSlots)
+        && shared_issue - shared_release[0] < fromInteger(sharedReadSlots)
         && (!shared_ends.notEmpty || shared_issue != shared_ends.first));
         // Legacy reads return on B. Use A for ring reads and B for ring writes
         // so neither client can consume the other's synchronous response.
+        Bit#(4) slot = truncate(pack(shared_issue));
         mem_bram.portA.request.put(BRAMRequest {write: False,
             responseOnWrite: False, address: sharedAddress(shared_issue), datain: ?});
+        shared_local_inflight.enq(slot);
         shared_issue <= shared_issue + 1;
     endrule
-    rule shared_capture (!shared_expected.notEmpty && shared_captured != shared_issue);
+    rule shared_capture (shared_local_inflight.notEmpty);
         let raw <- mem_bram.portA.response.get;
-        shared_response.enq(unpack(raw));
+        Bit#(4) slot = shared_local_inflight.first;
+        shared_local_inflight.deq;
+        shared_rob_data.upd(slot, unpack(raw));
+        shared_rob_ready[1] <= shared_rob_ready[1] | (16'd1 << slot);
         shared_captured <= shared_captured + 1;
     endrule
 
@@ -7792,8 +7803,8 @@ module mkBSV_PMU#(
     rule present_fifo_replay (replay_allowed && fifo_replay &&& fifo_output_owner matches tagged Valid .owner);
         if(shared_ends.notEmpty && shared_release[0]==shared_ends.first)
             w_data_in_msg<=tagged Valid ChannelMessage{id:owner,body:tagged Tag_EndToken};
-        else if(shared_response.notEmpty) begin
-            let t=shared_response.first;
+        else if(shared_head_ready) begin
+            let t=shared_head_tile;
             w_data_in_msg<=tagged Valid ChannelMessage{id:owner,body:tagged Tag_Data tuple3(tagged Tag_Tile t.t,t.st,t.t_st)};
         end
     endrule
@@ -7803,14 +7814,14 @@ module mkBSV_PMU#(
     rule accept_fifo_replay_end (fifo_replay && isValid(fifo_output_owner) && w_data_in_accept && fifo_at_end);
         shared_ends.deq;fifo_output_owner<=tagged Invalid;
     endrule
-    rule accept_fifo_replay_data (fifo_replay && isValid(fifo_output_owner) && w_data_in_accept && !fifo_at_end);
-        shared_response.deq;shared_release[0]<=shared_release[0]+1;shared_freed.send();
+    rule accept_fifo_replay_data (fifo_replay && isValid(fifo_output_owner) && w_data_in_accept && !fifo_at_end && shared_head_ready);
+        shared_rob_ready[0]<=shared_rob_ready[0] & ~(16'd1 << shared_head_slot);shared_release[0]<=shared_release[0]+1;shared_freed.send();
     endrule
     rule accept_fifo_output_end (!fifo_replay && isValid(fifo_output_owner) && fifo_output_ack && fifo_at_end);
         shared_ends.deq;fifo_output_owner<=tagged Invalid;
     endrule
-    rule accept_fifo_output_data (!fifo_replay && isValid(fifo_output_owner) && fifo_output_ack && !fifo_at_end);
-        shared_response.deq;shared_release[0]<=shared_release[0]+1;shared_freed.send();
+    rule accept_fifo_output_data (!fifo_replay && isValid(fifo_output_owner) && fifo_output_ack && !fifo_at_end && shared_head_ready);
+        shared_rob_ready[0]<=shared_rob_ready[0] & ~(16'd1 << shared_head_slot);shared_release[0]<=shared_release[0]+1;shared_freed.send();
     endrule
 
     function Bool isBusyStoring();
@@ -10959,11 +10970,17 @@ module mkBSV_PMU#(
         return m.hdr.target_x == px && m.hdr.target_y == py && m.operation == NocData && !m.is_load;
     endfunction
 
-    function Bool fifoResponse();
+    function Maybe#(Bit#(4)) fifoResponseSlot();
         PMUNocMsg m=unpack(noc_in_fifo.first);
-        Bool matched=False;
-        if(shared_expected.notEmpty) matched=m.body.loc==shared_expected.first;
-        return matched;
+        Maybe#(Bit#(4)) hit=tagged Invalid;
+        for(Integer i=0;i<sharedReadSlots;i=i+1) begin
+            if(!isValid(hit) && shared_rob_exp_v[0][i]==1 && shared_rob_loc[i]==m.body.loc)
+                hit=tagged Valid fromInteger(i);
+        end
+        return hit;
+    endfunction
+    function Bool fifoResponse();
+        return isValid(fifoResponseSlot());
     endfunction
     function Bool nocHeadIsLocalLoad();
         PMUNocMsg m = unpack(noc_in_fifo.first);
@@ -11040,27 +11057,28 @@ module mkBSV_PMU#(
     // ================================================================
     // Do not let an unrelated arrival consume a local BRAM read's reserved slot.
 
-    rule shared_remote_capture (nocHeadIsLocalLoad() && fifoResponse());
+    rule shared_remote_capture (nocHeadIsLocalLoad() &&& fifoResponseSlot() matches tagged Valid .slot);
         PMUNocMsg m=unpack(noc_in_fifo.first);noc_in_fifo.deq;
-        shared_expected.deq;shared_response.enq(m.body.data);
+        shared_rob_exp_v[0]<=shared_rob_exp_v[0] & ~(16'd1 << slot);
+        shared_rob_data.upd(slot,m.body.data);
+        shared_rob_ready[1]<=shared_rob_ready[1] | (16'd1 << slot);
         shared_captured<=shared_captured+1;
         cnt_tiles_loaded<=cnt_tiles_loaded+1;
     endrule
     rule shared_remote_read (shared_remote[pageOf(shared_issue)]==1
         && shared_issue!=shared_write
-        && shared_issue-shared_release[0]<fromInteger(sharedReadSlots)
-        && (!shared_ends.notEmpty || shared_issue!=shared_ends.first)
-        && ((shared_issue==shared_captured && !shared_expected.notEmpty)
-            || (shared_expected.notEmpty
-                && sharedRemoteAddress(shared_issue).x==shared_expected.first.x
-                && sharedRemoteAddress(shared_issue).y==shared_expected.first.y)));
+        && shared_issue-shared_release[1]<fromInteger(sharedReadSlots)
+        && (!shared_ends.notEmpty || shared_issue!=shared_ends.first));
         let loc=sharedRemoteAddress(shared_issue);
         let dir=routingDirection(px,py,loc.x,loc.y);
         if(dir matches tagged Valid .d) begin
+            Bit#(4) slot=truncate(pack(shared_issue));
             PMUReqDataMsg req=msgReqLoad(px,py,loc,loc.x,loc.y);
             req.body.frame_limit=1;req.body.discard_successor=True;
             fifo_out_req_data[pack(d)].enq(pack(req));
-            shared_expected.enq(loc);shared_issue<=shared_issue+1;
+            shared_rob_loc[slot]<=loc;
+            shared_rob_exp_v[1]<=shared_rob_exp_v[1] | (16'd1 << slot);
+            shared_issue<=shared_issue+1;
         end
     endrule
     rule stage_noc_load (nocHeadIsLocalLoad() && !fifoResponse());
@@ -12723,7 +12741,7 @@ module mkBSV_PMU#(
         Maybe#(Tuple2#(Bool,StopToken)) result=tagged Invalid;
         if(fifo_replay && isValid(fifo_output_owner)) begin
             if(fifo_at_end) result=tagged Valid tuple2(False,0);
-            else if(shared_response.notEmpty) result=tagged Valid tuple2(True,shared_response.first.st);
+            else if(shared_head_ready) result=tagged Valid tuple2(True,shared_head_tile.st);
         end
         return result;
     endmethod
@@ -12785,8 +12803,8 @@ module mkBSV_PMU#(
                 result=tagged Invalid;
                 if(shared_ends.notEmpty && shared_release[0]==shared_ends.first)
                     result=tagged Valid pack(ChannelMessage{id:owner,body:tagged Tag_EndToken});
-                else if(shared_response.notEmpty) begin
-                    let t=shared_response.first;
+                else if(shared_head_ready) begin
+                    let t=shared_head_tile;
                     result=tagged Valid pack(ChannelMessage{id:owner,body:tagged Tag_Data tuple3(tagged Tag_Tile t.t,t.st,t.t_st)});
                 end
             end
