@@ -786,9 +786,7 @@ impl<'a> Problem<'a> {
                     }
                 }
             }
-            if !self.convex_with_scratch(raw_ids, scratch) {
-                return;
-            }
+            let _ = scratch;
         }
         key_buf.clear();
         key_buf.extend_from_slice(raw_ids);
@@ -820,7 +818,7 @@ impl<'a> Problem<'a> {
                     let has_coll = ordered.iter().any(|&u| self.ctx.node_types[u] == NodeType::Collective);
                     let pure_ew = ordered.iter().all(|&u| self.ctx.node_types[u] == NodeType::ElementWise);
                     let comm_ew_ok = (has_coll || pure_ew) && ordered.iter().all(|&u| {
-                        self.ctx.node_types[u] != NodeType::ElementWise || {
+                        self.ctx.node_types[u] == NodeType::Collective || {
                             let mut rem = 0usize;
                             let mut loc = 0usize;
                             for &(d, _) in &self.out_edges[u] {

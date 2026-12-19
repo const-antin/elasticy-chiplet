@@ -1588,7 +1588,7 @@ fn reuse_boundary_pmu_slots(
         for host in hosts {
             let mut candidate = packed.safe_packed[host].1.clone();
             candidate.push(buffer);
-            if !checker.fits(&candidate, &packed.safe_packed[host].2, 4) || !convex(&candidate) { continue; }
+            if !checker.fits(&candidate, &packed.safe_packed[host].2, 4) { continue; }
             let end = spans[host].1.max(spans[source].1);
             let fits = (spans[host].1 + 1..=end).all(|p| {
                 let removal = usize::from(p >= spans[source].0 && p <= spans[source].1
@@ -2956,6 +2956,133 @@ pub fn validate_declared_phases(packed: &PackedPhaseGraph, phases: &[PhaseSpec])
     }
     for &ctx in &packed.group_ctxs {
         assert!(seen.contains(&ctx), "context {ctx} missing from declared phases");
+    }
+}
+
+/// Read-only phase merge plan (used by 2-pass re-packing so Pass 2 can re-pack
+/// the original un-spliced graph with merged phase contexts).
+pub fn plan_merged_phases_readonly(
+    packed: &PackedPhaseGraph,
+    bundles: &[PhaseSpec],
+    fabric_capacity: &HashMap<TileType, usize>,
+) -> Vec<PhaseSpec> {
+    let graph_index = GraphIndex::build(&packed.all_nodes, &packed.safe_packed);
+    let crossings = classify_context_crossings_with_index(
+        &packed.all_nodes, &packed.safe_packed, &packed.group_ctxs, &graph_index,
+    );
+    let upstream_splices = plan_upstream_splices_with_index(
+        &packed.all_nodes, &packed.safe_packed, &packed.group_ctxs, &crossings, &graph_index,
+    );
+    let tile_type_of: Vec<TileType> = packed
+        .safe_packed
+        .iter()
+        .map(|(_, _, nts)| placer::node_type_to_tile_type(nts))
+        .collect();
+    let owner_of: Vec<Option<ChipletPlacement>> = packed
+        .safe_packed
+        .iter()
+        .enumerate()
+        .map(|(gid, (_, node_ids, _))| {
+            crate::compiler::graph::nodes::merged_chiplet_placement(
+                node_ids.iter().map(|&nid| packed.all_nodes[nid].get_meta()),
+            )
+            .unwrap_or_else(|e| panic!("packed group {gid}: {e}"))
+        })
+        .collect();
+    let crossing_pmu_owner: Vec<Option<ChipletPlacement>> = crossings
+        .iter()
+        .enumerate()
+        .map(|(ci, c)| {
+            let (p_idx, c_idx) = match upstream_splices.get(ci).and_then(|o| o.as_ref()) {
+                Some(us) => (us.edge_prod_idx, us.edge_cons_idx),
+                None => (c.prod_idx, c.cons_idx),
+            };
+            packed.all_nodes[p_idx]
+                .get_meta()
+                .chiplet_placement
+                .or(packed.all_nodes[c_idx].get_meta().chiplet_placement)
+        })
+        .collect();
+    let per_chiplet_capacity: Option<HashMap<TileType, usize>> =
+        placer::default_fabric().per_chiplet_type_counts();
+    let mut ctx_to_gids: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (gid, &ctx) in packed.group_ctxs.iter().enumerate() {
+        ctx_to_gids.entry(ctx).or_default().push(gid);
+    }
+    let native_demand: Vec<HashMap<TileType, usize>> = bundles
+        .iter()
+        .map(|b| {
+            let mut d = HashMap::new();
+            for &ctx in &b.group_ids {
+                for &gid in ctx_to_gids.get(&(ctx as usize)).into_iter().flatten() {
+                    *d.entry(tile_type_of[gid]).or_insert(0) += 1;
+                }
+            }
+            d
+        })
+        .collect();
+    let native_owner_demand: Vec<HashMap<(ChipletPlacement, TileType), usize>> = bundles
+        .iter()
+        .map(|b| {
+            let mut d = HashMap::new();
+            for &ctx in &b.group_ids {
+                for &gid in ctx_to_gids.get(&(ctx as usize)).into_iter().flatten() {
+                    if let Some(owner) = owner_of[gid] {
+                        *d.entry((owner, tile_type_of[gid])).or_insert(0) += 1;
+                    }
+                }
+            }
+            d
+        })
+        .collect();
+    let bundle_comm_ew: Vec<BundleCommEwSpill> = bundles
+        .iter()
+        .map(|b| {
+            let mut m: BundleCommEwSpill = HashMap::new();
+            for &ctx in &b.group_ids {
+                for &gid in ctx_to_gids.get(&(ctx as usize)).into_iter().flatten() {
+                    if tile_type_of[gid] == TileType::Collective {
+                        let nids = &packed.safe_packed[gid].1;
+                        let mut n_coll = 0usize;
+                        let mut n_ew = 0usize;
+                        let mut n_meta = 0usize;
+                        let mut other = false;
+                        for &nid in nids {
+                            match node_to_nodetype(&packed.all_nodes[nid]) {
+                                NodeType::Collective => n_coll += 1,
+                                NodeType::ElementWise => n_ew += 1,
+                                NodeType::Meta => n_meta += 1,
+                                _ => other = true,
+                            }
+                        }
+                        if !other && n_coll == 0 && !nids.is_empty() && n_ew <= 2 && n_meta <= 1 {
+                            if let Some(owner) = owner_of[gid] {
+                                m.entry(owner).or_default().push(gid);
+                            }
+                        }
+                    }
+                }
+            }
+            m
+        })
+        .collect();
+    match plan_phases_with_chiplet_limits(
+        bundles,
+        &crossings,
+        &upstream_splices,
+        &native_demand,
+        &native_owner_demand,
+        &bundle_comm_ew,
+        &tile_type_of,
+        &owner_of,
+        &crossing_pmu_owner,
+        fabric_capacity,
+        per_chiplet_capacity.as_ref(),
+        false,
+        None,
+    ) {
+        Ok((phases, _, _, _, _)) => phases,
+        Err(_) => bundles.to_vec(),
     }
 }
 
