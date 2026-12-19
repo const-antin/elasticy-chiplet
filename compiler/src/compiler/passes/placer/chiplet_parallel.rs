@@ -73,7 +73,41 @@ fn search(p:&PlacementProblem,s:&PlacementState,chip:(usize,usize),budget:usize,
         && fixed.iter().all(|(g,pos)|candidate.pos.get(g)==Some(pos));
     let obj=PhysicalObjective::new(&q);let mut state=initial;
     let mut cache=IncrementalCost::new(&q,&state);let mut current=obj.evaluate(&cache);
-    let mut best=current;let mut best_state=state.clone();let mut deltas=Vec::new();
+    let mut best=current;let mut best_state=state.clone();
+    let sched_mode = std::env::var("HWSIM_CHIPLET_SCHEDULE").unwrap_or_else(|_| "vtr8".to_string());
+    let use_vpr = sched_mode == "vpr";
+    let use_vtr8 = sched_mode == "vtr8";
+    let smooth_energy = |c: &IncrementalCost| -> f64 {
+        let mut pk: u64 = 0;
+        let mut cube: u64 = 0;
+        let mut quad: u64 = 0;
+        let mut pf: u64 = 0;
+        let mut lin: u64 = 0;
+        for m in &c.maps {
+            pk = pk.max(m.max_congestion() as u64);
+            cube += m.usage.cube_congestion;
+            quad += m.usage.quad_congestion;
+            pf += m.usage.pf_congestion;
+            lin += m.usage.total_congestion as u64;
+        }
+        let wl: u64 = c.wl.iter().map(|&w| w as u64).sum();
+        4096.0 * (pk * pk) as f64 + 128.0 * cube as f64 + 32.0 * (quad + pf) as f64 + 8.0 * lin as f64 + wl as f64
+    };
+    let mut current_e = if use_vtr8 { smooth_energy(&cache) } else { obj.score(current) };
+    // Precompute per-movable-group neighbor lists (zero alloc in hot loop) for VTR-8 median-directed moves.
+    let id_to_idx: HashMap<usize, usize> = ids.iter().enumerate().map(|(i, &g)| (g, i)).collect();
+    let mut neighbors: Vec<Vec<(usize, u32)>> = vec![Vec::new(); ids.len()];
+    if use_vtr8 {
+        for e in &q.connections {
+            if let Some(&i) = id_to_idx.get(&e.src) {
+                neighbors[i].push((e.dst, e.weight.max(1)));
+            }
+            if let Some(&j) = id_to_idx.get(&e.dst) {
+                neighbors[j].push((e.src, e.weight.max(1)));
+            }
+        }
+    }
+    let mut deltas=Vec::new();
     for _ in 0..if budget>0 {64}else{0} {
         let Some(&g)=ids.choose(&mut rng) else {continue;};
         let a=state.pos[&g];
@@ -82,9 +116,12 @@ fn search(p:&PlacementProblem,s:&PlacementState,chip:(usize,usize),budget:usize,
         if a==b {continue;}
         if fixed_tiles.contains(&a) || fixed_tiles.contains(&b) {continue;}
         cache.apply_same_chiplet_swap(&q,&mut state,a,b);
-        let v=obj.evaluate(&cache);
+        let d = if use_vtr8 {
+            smooth_energy(&cache) - current_e
+        } else {
+            obj.score(obj.evaluate(&cache)) - obj.score(current)
+        };
         cache.undo_last_same_chiplet_swap(&q,&mut state,a,b);
-        let d=obj.score(v)-obj.score(current);
         if d>0. {deltas.push(d);}
     }
     let hot=if deltas.is_empty(){10.}else{deltas.iter().sum::<f64>()/deltas.len() as f64/-0.8f64.ln()};
@@ -96,22 +133,120 @@ fn search(p:&PlacementProblem,s:&PlacementState,chip:(usize,usize),budget:usize,
             "scope":"local directed links including fixed anchors and COMM stubs; upper links fixed"}));
     };
     trace("stage_start",0,0,hot,current,best);let mut epoch=0;let mut temperature=hot;
+    let vpr_window = (budget / 250).clamp(50, 400);
+    let mut win_proposed: usize = 0;
+    let mut win_accepted: usize = 0;
+    let max_dim = (t.local_height + t.local_width) as f64;
+    let mut rlim: f64 = max_dim;
+    let pf_r1 = (budget * 40) / 100;
+    let pf_r2 = (budget * 75) / 100;
     for step in 0..budget {
-        let (ep,temp)=reheat_schedule(step as f64/budget as f64,hot,tmin);temperature=temp;
-        if ep!=epoch {epoch=ep;state=best_state.clone();current=best;cache.reset_state(&q,&state);trace("reheat",step,epoch,temp,current,best);}
-        if step%100==0 {trace("sample",step,epoch,temp,current,best);}
-        let Some(&g)=ids.choose(&mut rng) else {continue;};
+        if use_vtr8 {
+            if step == pf_r1 || step == pf_r2 {
+                epoch += 1;
+                state = best_state.clone();
+                current = best;
+                cache.reset_state(&q, &state);
+                for m in &mut cache.maps { m.usage.update_pf_history(); }
+                current_e = smooth_energy(&cache);
+                // Gentle reheat to ~15% / 7% of initial smooth scale (escapes local congestion barriers without melting).
+                temperature = (hot * if step == pf_r1 { 0.15 } else { 0.07 }).max(tmin);
+                rlim = (max_dim * 0.6).max(2.0);
+                win_proposed = 0;
+                win_accepted = 0;
+                trace("reheat",step,epoch,temperature,current,best);
+            } else if win_proposed >= vpr_window {
+                let r_acc = win_accepted as f64 / win_proposed as f64;
+                let alpha = if r_acc > 0.96 { 0.50 } else if r_acc > 0.80 { 0.88 } else if r_acc > 0.15 { 0.94 } else { 0.78 };
+                temperature = (temperature * alpha).max(tmin);
+                rlim = (rlim * (1.0 - 0.44 + r_acc)).clamp(2.0, max_dim);
+                win_proposed = 0;
+                win_accepted = 0;
+            }
+        } else if use_vpr {
+            if win_proposed >= vpr_window {
+                let r_acc = win_accepted as f64 / win_proposed as f64;
+                let alpha = if r_acc > 0.96 { 0.50 } else if r_acc > 0.80 { 0.90 } else if r_acc > 0.15 { 0.95 } else { 0.80 };
+                temperature = (temperature * alpha).max(tmin);
+                win_proposed = 0;
+                win_accepted = 0;
+            }
+        } else {
+            let (ep,temp)=reheat_schedule(step as f64/budget as f64,hot,tmin);temperature=temp;
+            if ep!=epoch {epoch=ep;state=best_state.clone();current=best;cache.reset_state(&q,&state);trace("reheat",step,epoch,temp,current,best);}
+        }
+        if step%100==0 {trace("sample",step,epoch,temperature,current,best);}
+        if ids.is_empty() {continue;}
+        let g_idx = rng.gen_range(0..ids.len());
+        let g = ids[g_idx];
         let a=state.pos[&g];
         let sites=&local_sites[&q.fabric.tile_type_at(a.0,a.1)];
-        let Some(&b)=sites.choose(&mut rng) else {continue;};
+        let b = if use_vtr8 {
+            let rlim_i = rlim.ceil() as usize;
+            if !neighbors[g_idx].is_empty() && rng.gen_bool(0.5) {
+                // Directed median/centroid move toward neighbor center of gravity (with small jitter).
+                let mut sr: f64 = 0.0;
+                let mut sc: f64 = 0.0;
+                let mut sw: f64 = 0.0;
+                for &(nb, w) in &neighbors[g_idx] {
+                    if let Some(&(nr, nc)) = state.pos.get(&nb) {
+                        let wf = w as f64;
+                        sr += nr as f64 * wf;
+                        sc += nc as f64 * wf;
+                        sw += wf;
+                    }
+                }
+                if sw > 0.0 {
+                    let tr = (sr / sw) + rng.gen_range(-1.5..=1.5);
+                    let tc = (sc / sw) + rng.gen_range(-1.5..=1.5);
+                    let mut best_site = a;
+                    let mut best_dist = f64::INFINITY;
+                    for &cand in sites {
+                        if cand == a || fixed_tiles.contains(&cand) { continue; }
+                        let d = (cand.0 as f64 - tr).abs() + (cand.1 as f64 - tc).abs();
+                        if d < best_dist { best_dist = d; best_site = cand; }
+                    }
+                    best_site
+                } else {
+                    *sites.choose(&mut rng).unwrap_or(&a)
+                }
+            } else {
+                // Range-limited random swap within rlim.
+                let mut chosen = a;
+                for _ in 0..4 {
+                    if let Some(&cand) = sites.choose(&mut rng) {
+                        if cand != a && !fixed_tiles.contains(&cand)
+                            && cand.0.abs_diff(a.0) + cand.1.abs_diff(a.1) <= rlim_i
+                        {
+                            chosen = cand;
+                            break;
+                        }
+                    }
+                }
+                if chosen == a { *sites.choose(&mut rng).unwrap_or(&a) } else { chosen }
+            }
+        } else {
+            let Some(&cand)=sites.choose(&mut rng) else {continue;};
+            cand
+        };
         if a==b || fixed_tiles.contains(&a) || fixed_tiles.contains(&b) {continue;}
         if state.groups_at(a.0,a.1).is_empty() && state.groups_at(b.0,b.1).is_empty() {continue;}
+        win_proposed += 1;
         cache.apply_same_chiplet_swap(&q,&mut state,a,b);
         let trial=obj.evaluate(&cache);
-        let delta=obj.score(trial)-obj.score(current);
-        if trial<=current || rng.gen::<f64>()<(-delta/temp).exp() {
+        let (accept, trial_e) = if use_vtr8 {
+            let te = smooth_energy(&cache);
+            let delta = te - current_e;
+            (delta <= 0.0 || rng.gen::<f64>() < (-delta / temperature).exp(), te)
+        } else {
+            let delta = obj.score(trial) - obj.score(current);
+            (trial <= current || rng.gen::<f64>() < (-delta / temperature).exp(), 0.0)
+        };
+        if accept {
+            win_accepted += 1;
             current=trial;
-            if current<best {best=current;best_state=state.clone();trace("improvement",step+1,epoch,temp,current,best);}
+            current_e=trial_e;
+            if current<best {best=current;best_state=state.clone();trace("improvement",step+1,epoch,temperature,current,best);}
         }else{cache.undo_last_same_chiplet_swap(&q,&mut state,a,b);}
     }
     trace("stage_end",budget,epoch,temperature,current,best);

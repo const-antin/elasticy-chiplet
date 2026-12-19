@@ -1106,6 +1106,10 @@ struct LinkUsageMap {
     active_links: usize,
     congested_links: usize,
     total_congestion: u32,
+    quad_congestion: u64,
+    cube_congestion: u64,
+    pf_hist: Vec<u32>,
+    pf_congestion: u64,
     max_usage: u32,
     max_usage_count: u32,
 }
@@ -1123,6 +1127,10 @@ impl LinkUsageMap {
             active_links: 0,
             congested_links: 0,
             total_congestion: 0,
+            quad_congestion: 0,
+            cube_congestion: 0,
+            pf_hist: Vec::new(),
+            pf_congestion: 0,
             max_usage: 0,
             max_usage_count: 0,
         }
@@ -1142,6 +1150,10 @@ impl LinkUsageMap {
             active_links: 0,
             congested_links: 0,
             total_congestion: 0,
+            quad_congestion: 0,
+            cube_congestion: 0,
+            pf_hist: Vec::new(),
+            pf_congestion: 0,
             max_usage: 0,
             max_usage_count: 0,
         }
@@ -1155,8 +1167,28 @@ impl LinkUsageMap {
         self.active_links = 0;
         self.congested_links = 0;
         self.total_congestion = 0;
+        self.quad_congestion = 0;
+        self.cube_congestion = 0;
+        self.pf_congestion = 0;
         self.max_usage = 0;
         self.max_usage_count = 0;
+    }
+
+    /// PathFinder negotiated-congestion history update: accumulate excess on
+    /// links currently with usage > 1 and recompute pf_congestion.
+    fn update_pf_history(&mut self) {
+        if self.pf_hist.len() != self.dense.len() {
+            self.pf_hist = vec![0u32; self.dense.len()];
+        }
+        let mut sum: u64 = 0;
+        for (i, &u) in self.dense.iter().enumerate() {
+            let ex = u.saturating_sub(1);
+            if ex > 0 {
+                self.pf_hist[i] = self.pf_hist[i].saturating_add(ex);
+                sum += (self.pf_hist[i] as u64) * (ex as u64);
+            }
+        }
+        self.pf_congestion = sum;
     }
 
     #[inline]
@@ -1231,7 +1263,11 @@ impl LinkUsageMap {
         if old <= 1 && new > 1 {
             self.congested_links += 1;
         }
+        let old_ex = old.saturating_sub(1) as u64;
+        let new_ex = new.saturating_sub(1) as u64;
         self.total_congestion = self.total_congestion - old.saturating_sub(1) + new.saturating_sub(1);
+        self.quad_congestion = self.quad_congestion - old_ex * old_ex + new_ex * new_ex;
+        self.cube_congestion = self.cube_congestion - old_ex * old_ex * old_ex + new_ex * new_ex * new_ex;
         if new > self.max_usage {
             self.max_usage = new;
             self.max_usage_count = 1;
@@ -1256,7 +1292,11 @@ impl LinkUsageMap {
         if old > 1 && new <= 1 {
             self.congested_links -= 1;
         }
+        let old_ex = old.saturating_sub(1) as u64;
+        let new_ex = new.saturating_sub(1) as u64;
         self.total_congestion = self.total_congestion - old.saturating_sub(1) + new.saturating_sub(1);
+        self.quad_congestion = self.quad_congestion - old_ex * old_ex + new_ex * new_ex;
+        self.cube_congestion = self.cube_congestion - old_ex * old_ex * old_ex + new_ex * new_ex * new_ex;
         if old == self.max_usage && new < self.max_usage {
             self.max_usage_count -= 1;
         }
@@ -1268,6 +1308,14 @@ impl LinkUsageMap {
         let old = self.dense[idx];
         let new = old + weight;
         self.dense[idx] = new;
+        if !self.pf_hist.is_empty() {
+            let h = self.pf_hist[idx] as u64;
+            if h > 0 {
+                self.pf_congestion = self.pf_congestion
+                    - h * (old.saturating_sub(1) as u64)
+                    + h * (new.saturating_sub(1) as u64);
+            }
+        }
         self.record_inc(old, new);
     }
 
@@ -1277,6 +1325,14 @@ impl LinkUsageMap {
         assert!(old > 0, "unroute of absent link");
         let new = old.checked_sub(weight).expect("unroute underflow");
         self.dense[idx] = new;
+        if !self.pf_hist.is_empty() {
+            let h = self.pf_hist[idx] as u64;
+            if h > 0 {
+                self.pf_congestion = self.pf_congestion
+                    - h * (old.saturating_sub(1) as u64)
+                    + h * (new.saturating_sub(1) as u64);
+            }
+        }
         self.record_dec(old, new);
     }
 
