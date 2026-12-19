@@ -4,10 +4,10 @@ use super::*;
 use rayon::prelude::*;
 
 fn local_problem(p:&PlacementProblem,s:&PlacementState,chip:(usize,usize))->(PlacementProblem,PlacementState) {
-    let t=p.fabric.chiplets.as_ref().unwrap();let (cr,cc)=t.comm_offset.unwrap();
-    let gateway=(chip.0*t.local_height+cr,chip.1*t.local_width+cc);
+    let t=p.fabric.chiplets.as_ref().unwrap();
+    let gateway=t.comm_offset.map(|(cr,cc)|(chip.0*t.local_height+cr,chip.1*t.local_width+cc));
     let mut groups:Vec<GroupInfo>=p.groups.iter()
-        .filter(|g|p.fabric.chiplet_at(s.pos[&g.id])==chip && s.pos[&g.id]!=gateway)
+        .filter(|g|p.fabric.chiplet_at(s.pos[&g.id])==chip && Some(s.pos[&g.id])!=gateway)
         .cloned().collect();
     groups.sort_by_key(|g|g.id);
     let ids:HashSet<_>=groups.iter().map(|g|g.id).collect();
@@ -32,9 +32,10 @@ fn local_problem(p:&PlacementProblem,s:&PlacementState,chip:(usize,usize))->(Pla
         let mut edge=e.clone();
         for id in [&mut edge.src,&mut edge.dst] {
             if p.fabric.chiplet_at(s.pos[id])!=chip {
+                let remote_pos=gateway.unwrap_or(s.pos[id]);
                 let alias=*aliases.entry(*id).or_insert_with(|| {let n=next;next+=1;n});
                 cluster_membership.insert(alias,p.cluster_membership[id].clone());
-                local.place(alias,gateway.0,gateway.1);*id=alias;
+                local.place(alias,remote_pos.0,remote_pos.1);*id=alias;
             }
         }
         connections.push(edge);
@@ -142,7 +143,10 @@ pub(super) fn run(p:&PlacementProblem,s:&PlacementState,budget:usize,rng:&mut dy
         else {cache.transition_moved(p,&candidate,&result,&out.ids);}
         println!("CHIPLET_LOCAL_MERGE {}",serde_json::json!({"chiplet":out.chip,"accepted":accepted,"candidate":trial,"best":best,"elapsed_seconds":start.elapsed().as_secs_f64()}));
     }
-    assert_eq!(initial_upper,upper_from_maps(&cache.maps),"local optimization changed upper routes");result
+    if p.fabric.chiplets.as_ref().is_some_and(|t|t.comm_offset.is_some()) {
+        assert_eq!(initial_upper,upper_from_maps(&cache.maps),"local optimization changed upper routes");
+    }
+    result
 }
 
 #[cfg(test)]

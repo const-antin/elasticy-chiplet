@@ -1842,7 +1842,7 @@ fn two_stage(
     let mut iter = 0;
     let mut history = vec![(0, initial_cost)];
     for stage in 0..2 {
-        if stage==1 && p.fabric.chiplets.as_ref().is_some_and(|t|t.comm_offset.is_some()) {
+        if stage==1 && p.fabric.chiplets.is_some() {
             let workers=std::env::var("HWSIM_CHIPLET_LOCAL_WORKERS").map(|v|v.parse::<usize>().expect("invalid local worker count"))
                 .unwrap_or_else(|_|std::thread::available_parallelism().map_or(1,|n|n.get()));
             state=parallel_local::run(p,&state,stage_budgets[1],rng,config,start,workers,trace_progress);
