@@ -94,6 +94,10 @@ function Bit#(NUM_PORTS) ioAuxiliaryInputs(ReconfigurableIO_3META_PMU_Config cfg
                 ins[s.data_input_idx]=1;ins[s.index_input_idx]=1;
                 outs[s.data_output_idx]=1;outs[s.index_output_idx]=1;
             end
+            tagged Tag_RetileTranspose .rt: begin
+                ins[rt.data_input_idx]=1;
+                outs[rt.data_output_idx]=1;
+            end
         endcase
         needed=(needed & ~outs) | ins;
     end

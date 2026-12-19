@@ -429,6 +429,7 @@ typedef struct {
     UInt#(16) small_repeats;
     UInt#(16) small_length;
     Maybe#(Tuple3#(StopToken, UInt#(8), ShuffleOffset)) shuffle_setup;
+    Maybe#(RetileTransposeConfig) retile_transpose_cfg;
     SynthPMUCapacityConfig capacity;
 } SynthPMUConfig deriving (Bits, Eq, FShow);
 
@@ -742,6 +743,7 @@ module mkSynthBSV_PMU#(
     rule apply_ordinary (transaction_busy && !ordinary_applied);
         let c = pending.first;
         pmu.configure_small_chunk(c.small_enabled, c.small_slots, c.small_repeats, c.small_length);
+        pmu.configure_retile_transpose(c.retile_transpose_cfg);
         pmu.reconfigure(c.new_rank, c.new_evict_priority, c.new_accum_rank,
             c.internal_repeat, c.repeat_rank_in, c.repeat_promotes_in, c.parallel_cfg,
             c.accum_reduces_t_st_level, c.token_promotes_t_st_level, c.passthrough_in);

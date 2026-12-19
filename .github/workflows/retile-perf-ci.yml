@@ -1,0 +1,143 @@
+name: RetileTranspose PMU Performance & Correctness CI
+
+on:
+  pull_request:
+    branches:
+      - chiplet-main
+      - main
+  push:
+    branches:
+      - chiplet-main
+      - main
+  workflow_dispatch:
+
+concurrency:
+  group: retile-perf-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  PYO3_USE_ABI3_FORWARD_COMPATIBILITY: "1"
+  TMPDIR: /local/ssd/scratch/hossfeld/tmp
+  CARGO_TARGET_DIR: /local/ssd/scratch/hossfeld/cargo-target
+  CARGO_HOME: /local/ssd/scratch/hossfeld/cargo-home
+
+jobs:
+  pmu-retile-perf:
+    name: PMU RetileTranspose & MoE Ablation (Bluesim)
+    runs-on: [self-hosted, lagos, elasticy-chiplet]
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Initialize submodules
+        run: |
+          git submodule update --init hardware/bsc-contrib compiler/step_perf_ir
+      - name: Run PMURetileTransposeTest (functional + II=1 streaming throughput)
+        run: |
+          set -euo pipefail
+          mkdir -p "$TMPDIR" ci-out/retile-perf
+          make -C hardware b_compile_mono b_link b_sim \
+            TOPFILE=test/SMU/PMURetileTransposeTest.bsv \
+            TOPMODULE=mkPMURetileTransposeTest \
+            BSC_DEFS="-D SIM_SCALAR_BITS=4" | tee ci-out/retile-perf/retile_transpose.log
+          grep -q "PASS RETILE_TRANSPOSE" ci-out/retile-perf/retile_transpose.log
+          for flag in bp1d_128tiles_ok=1 bp2d_4batches_ok=1 bp_oc_1280tiles_ok=1 splitcols_ok=1 accumcols_ok=1 accum2d_ok=1 split2d_ok=1 partial_end_ok=1 unblock_gt16_ok=1 bcnt128_ok=1 ragged_end_ok=1; do
+            grep -q "$flag" ci-out/retile-perf/retile_transpose.log
+          done
+      - name: Run PMUMoEAblationTest (16-row split/accum vs Reblock/Unblock ablation)
+        run: |
+          set -euo pipefail
+          make -C hardware b_compile_mono b_link b_sim \
+            TOPFILE=test/SMU/PMUMoEAblationTest.bsv \
+            TOPMODULE=mkPMUMoEAblationTest \
+            BSC_DEFS="-D SIM_SCALAR_BITS=4" | tee ci-out/retile-perf/moe_ablation.log
+          grep -q "PASS MOE_ABLATION" ci-out/retile-perf/moe_ablation.log
+      - name: Generate Retiling Performance Plots & Metrics JSON
+        if: always()
+        run: |
+          python3 scripts/plot_retile_perf.py \
+            --retile-log ci-out/retile-perf/retile_transpose.log \
+            --ablation-log ci-out/retile-perf/moe_ablation.log \
+            --out-dir ci-out/retile-perf
+      - name: Upload Retiling Performance Visualizations Artifact
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: retile-transpose-perf-plots
+          path: |
+            ci-out/retile-perf/retile_transpose_performance.png
+            ci-out/retile-perf/retile_transpose_transformations.png
+            ci-out/retile-perf/retile_perf_metrics.json
+            ci-out/retile-perf/retile_transpose.log
+            ci-out/retile-perf/moe_ablation.log
+          if-no-files-found: ignore
+      - name: Publish Retiling Performance Summary
+        if: always()
+        run: |
+          python3 - <<'EOF'
+          import json, os
+          from pathlib import Path
+
+          metrics_path = Path("ci-out/retile-perf/retile_perf_metrics.json")
+          lines = ["## PMU RetileTranspose Performance & II Summary", ""]
+          if metrics_path.is_file():
+              d = json.loads(metrics_path.read_text())
+              ab = d.get("moe_ablation", {})
+              rt = d.get("retile_transpose", {})
+              if ab:
+                  osplit = ab["old_split16to1_cycles"]
+                  oaccum = ab["old_accum1to16_cycles"]
+                  nreb = ab["new_reblock_cycles"]
+                  nunb = ab["new_unblock_cycles"]
+                  lines += [
+                      "### MoE 16×2048 Retile Ablation (32,768 elements)",
+                      "",
+                      "| Mode | Old (1-row beat) | New (RetileTranspose) | Speedup |",
+                      "|---|---:|---:|---:|",
+                      f"| Split / Reblock (16×2048) | `{osplit}` cyc (`{ab['old_split16to1_elem_per_cycle']:.1f}` elem/cyc) | `{nreb}` cyc (`{ab['new_reblock_elem_per_cycle']:.1f}` elem/cyc) | `{osplit / nreb:.2f}×` |",
+                      f"| Accum / Unblock (16×2048) | `{oaccum}` cyc (`{ab['old_accum1to16_elem_per_cycle']:.1f}` elem/cyc) | `{nunb}` cyc (`{ab['new_unblock_elem_per_cycle']:.1f}` elem/cyc) | `{oaccum / nunb:.2f}×` |",
+                      "",
+                  ]
+              if rt:
+                  ii_32 = 1.0 + rt['reblock_32tiles_gaps_gt1'] / 32
+                  ii_512 = 1.0 + rt['long2048_gaps_gt1'] / 512
+                  ii_128 = 1.0 + rt['unblock2048_gaps_gt1'] / 128
+                  lines += [
+                      "### PMU RetileTranspose Latency, Elements/Cycle & Streaming II",
+                      "",
+                      "| Mode | Elements | Cycles | E2E elem/cyc | Steady elem/cyc | Gaps > 1 | Beats at II=1 | Est. Output II |",
+                      "|---|---:|---:|---:|---:|---:|---:|---:|",
+                      f"| `Retile_Reblock` (32 tiles) | `{rt['reblock_32tiles_elements']:,}` | `{rt['reblock_32tiles_cycles']}` | `{rt['reblock_32tiles_elem_per_cycle']:.1f}` | `{256.0/ii_32:.1f}` | `{rt['reblock_32tiles_gaps_gt1']}` | `{100.0*(32-rt['reblock_32tiles_gaps_gt1'])/32:.1f}%` | `{ii_32:.2f}` |",
+                      f"| `Retile_AccumRows` (4→16 + flush) | `{rt['accum4_elements']:,}` | `{rt['accum4_cycles']}` | `{rt['accum4_elem_per_cycle']:.1f}` | `-` | `-` | `-` | `-` |",
+                      f"| `Retile_SplitRows` (16→8) | `{rt['split8_elements']:,}` | `{rt['split8_cycles']}` | `{rt['split8_elem_per_cycle']:.1f}` | `-` | `-` | `-` | `-` |",
+                      f"| `Retile_Reblock` (2048, 512 tiles) | `{rt['long2048_512tiles_elements']:,}` | `{rt['long2048_512tiles_cycles']}` | `{rt['long2048_512tiles_elem_per_cycle']:.1f}` | `{256.0/ii_512:.1f}` | `{rt['long2048_gaps_gt1']}` | `{100.0*(512-rt['long2048_gaps_gt1'])/512:.1f}%` | `{ii_512:.2f}` |",
+                      f"| `Retile_Unblock` (2048, 128 tiles) | `{rt['unblock2048_128tiles_elements']:,}` | `{rt['unblock2048_128tiles_cycles']}` | `{rt['unblock2048_128tiles_elem_per_cycle']:.1f}` | `{256.0/ii_128:.1f}` | `{rt['unblock2048_gaps_gt1']}` | `{100.0*(128-rt['unblock2048_gaps_gt1'])/128:.1f}%` | `{ii_128:.2f}` |",
+                      "",
+                      "Visualizations (`retile_transpose_performance.png`, `retile_transpose_transformations.png`) and metrics (`retile_perf_metrics.json`) are attached as artifact `retile-transpose-perf-plots`.",
+                  ]
+          out = "\n".join(lines) + "\n"
+          print(out)
+          if summary := os.environ.get("GITHUB_STEP_SUMMARY"):
+              with open(summary, "a", encoding="utf-8") as f:
+                  f.write(out)
+          EOF
+
+  compiler-retile-tests:
+    name: Compiler & Rustsim Retile Tests
+    runs-on: [self-hosted, lagos, elasticy-chiplet]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Initialize submodules
+        run: |
+          git submodule update --init compiler/step_perf_ir
+      - name: Check compiler & rustsim build (pnr) and run retile tests
+        run: |
+          set -euo pipefail
+          mkdir -p "$TMPDIR"
+          cd compiler
+          PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1 cargo check --bin pnr
+          PYO3_USE_ABI3_FORWARD_COMPATIBILITY=1 cargo test --test pmu_retile_transpose --test rustsim_retile_transpose

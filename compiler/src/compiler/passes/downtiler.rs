@@ -1563,6 +1563,7 @@ impl<'a> Downtiler<'a> {
         physical_tile_size: usize,
     ) -> (Vec<Box<dyn Node>>, Vec<Vec<usize>>) {
         resolve_binarymap_st_provenance(&mut graph);
+        graph = lower_shuffle_retile_boundaries(graph, physical_tile_size);
         // Chunked-finals taps must be found BEFORE lowering: the walk needs
         // the intact `TakeLast -> Broadcast -> Scan` chain.
         let chunked_tl_idxs = chunked_takelast_indices(&graph);
@@ -1660,7 +1661,18 @@ impl<'a> Downtiler<'a> {
             }
             if let Some(ref shape) = downtiled_out_shape {
                 if let Some(last) = nodes_vec.last_mut() {
-                    last.get_meta_mut().out_shape = Some(shape.clone());
+                    let mut shape = shape.clone();
+                    if last
+                        .as_any()
+                        .downcast_ref::<nodes::AddressReader>()
+                        .is_some_and(|r| r.transposed_read)
+                    {
+                        let slen = shape.len();
+                        if slen >= 2 {
+                            shape.swap(slen - 2, slen - 1);
+                        }
+                    }
+                    last.get_meta_mut().out_shape = Some(shape);
                 }
             }
 
@@ -2533,6 +2545,10 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 if len >= 2 { my_reader.out_shape_tiled.swap(len - 2, len - 1); }
                 let len = my_reader.tensor_shape_tiled.len();
                 if len >= 2 { my_reader.tensor_shape_tiled.swap(len - 2, len - 1); }
+                if let Some(os) = my_reader.meta.out_shape.as_mut() {
+                    let olen = os.len();
+                    if olen >= 2 { os.swap(olen - 2, olen - 1); }
+                }
             }
 
             if pf > 1 {
@@ -2609,6 +2625,10 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 if len >= 2 { my_reader.out_shape_tiled.swap(len - 2, len - 1); }
                 let len = my_reader.tensor_shape_tiled.len();
                 if len >= 2 { my_reader.tensor_shape_tiled.swap(len - 2, len - 1); }
+                if let Some(os) = my_reader.meta.out_shape.as_mut() {
+                    let olen = os.len();
+                    if olen >= 2 { os.swap(olen - 2, olen - 1); }
+                }
             }
 
             if ctx.pf > 1 {
@@ -4240,8 +4260,24 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         self.validate_node_tile_sizes(node, "Shuffle");
         let old = node.get_tile_size().unwrap();
         let scalar_data = self.select_channels.contains(&node.input);
+        let hw = self.physical_tile_size;
+        let hw_elems = hw * hw;
+        let packed_1xn = !scalar_data
+            && hw_elems > 1
+            && matches!(
+                old.as_slice(),
+                [SymTileDim::Static(1), SymTileDim::Static(cols)]
+                    if *cols >= hw_elems && *cols % hw_elems == 0
+            );
         let (tile, added) = if scalar_data {
             (old.clone(), 0)
+        } else if packed_1xn {
+            let cols = match old[1] {
+                SymTileDim::Static(c) => c,
+                _ => unreachable!(),
+            };
+            let b_hidden = cols / hw_elems;
+            ([SymTileDim::Static(hw), SymTileDim::Static(hw)], if b_hidden > 1 { 1 } else { 0 })
         } else {
             let scaled = self.scale_shape(&old);
             (Downtiler::crop_shape(&scaled), scaled.len() - old.len())
@@ -4250,6 +4286,32 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let (ctx, mut result) = self.begin_visit(node, tile.clone());
         for par_idx in 0..ctx.pf {
             let mut copy = node.clone(); copy.tile_size = Some(tile.clone()); copy.rank += added;
+            ctx.wire_copy(&mut copy, par_idx);
+            result.push(Box::new(copy) as Box<dyn Node>);
+        }
+        Box::new(result)
+    }
+
+    fn visit_retile_reblock(&mut self, node: &nodes::RetileReblock) -> Box<dyn std::any::Any> {
+        let hw = self.physical_tile_size;
+        let tile = [SymTileDim::Static(hw), SymTileDim::Static(hw)];
+        let (ctx, mut result) = self.begin_visit(node, tile.clone());
+        for par_idx in 0..ctx.pf {
+            let mut copy = node.clone();
+            copy.tile_size = Some(tile.clone());
+            ctx.wire_copy(&mut copy, par_idx);
+            result.push(Box::new(copy) as Box<dyn Node>);
+        }
+        Box::new(result)
+    }
+
+    fn visit_retile_unblock(&mut self, node: &nodes::RetileUnblock) -> Box<dyn std::any::Any> {
+        let hw = self.physical_tile_size;
+        let tile = [SymTileDim::Static(hw), SymTileDim::Static(hw)];
+        let (ctx, mut result) = self.begin_visit(node, tile.clone());
+        for par_idx in 0..ctx.pf {
+            let mut copy = node.clone();
+            copy.tile_size = Some(tile.clone());
             ctx.wire_copy(&mut copy, par_idx);
             result.push(Box::new(copy) as Box<dyn Node>);
         }
@@ -4750,35 +4812,61 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             return Box::new(result);
         }
 
-        if output_dimension_to_tile == 1 {
+        let direct_split_subtile = output_dimension_to_tile < self.physical_tile_size
+            && *input_dimension_to_tile <= self.physical_tile_size
+            && *other_output_dimension <= self.physical_tile_size
+            && (*input_dimension_to_tile % output_dimension_to_tile) == 0
+            && node.filter_mask.is_none();
+
+        if output_dimension_to_tile == 1 || direct_split_subtile {
             let (ctx, mut result) = self.begin_visit(node, cropped.clone());
 
             for par_idx in 0..ctx.pf {
                 let mut par_node = node.clone();
                 ctx.wire_copy(&mut par_node, par_idx);
 
-                let buf_to_flatten = ChannelID::new();
-                let flatten_to_retile = ChannelID::new();
-                let self_loop = ChannelID::new();
+                if par_node.filter_mask.is_none() {
+                    let in_gran = if direct_split_subtile {
+                        *input_dimension_to_tile
+                    } else {
+                        input_dimension_to_tile_per_tile
+                    };
+                    let num_entries = in_gran / output_dimension_to_tile;
+                    let mut tiled_retile_streamify = nodes::TiledRetileStreamify::new_with_tile_size(
+                        par_node.input,
+                        par_node.output,
+                        par_node.split_row,
+                        num_entries,
+                        par_node.filter_mask,
+                        cropped.clone(),
+                    );
+                    tiled_retile_streamify.in_granularity = in_gran;
+                    tiled_retile_streamify.out_granularity = output_dimension_to_tile;
+                    result.push(Box::new(tiled_retile_streamify) as Box<dyn Node>);
+                } else {
+                    let buf_to_flatten = ChannelID::new();
+                    let flatten_to_retile = ChannelID::new();
+                    let self_loop = ChannelID::new();
 
-                let mut bufferize = nodes::Bufferize::new_inlined_streamify_with_tile_size(
-                    vec![par_node.input], vec![self_loop], vec![self_loop],
-                    vec![buf_to_flatten], {if node.split_row { 3 } else { 2 }}, vec![], false, None, next_id(), cropped.clone(),
-                );
-                bufferize.size_hint = self.bufferize_size_hint(bufferize.rank, &input_tile_size.map(Static));
-                bufferize.self_loop_repeat = u16::try_from(input_dimension_to_tile_per_tile).expect("PMU repeat count exceeds u16");
+                    let mut bufferize = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+                        vec![par_node.input], vec![self_loop], vec![self_loop],
+                        vec![buf_to_flatten], {if node.split_row { 3 } else { 2 }}, vec![], false, None, next_id(), cropped.clone(),
+                    );
+                    bufferize.size_hint = self.bufferize_size_hint(bufferize.rank, &input_tile_size.map(Static));
+                    bufferize.self_loop_repeat = u16::try_from(input_dimension_to_tile_per_tile).expect("PMU repeat count exceeds u16");
 
-                let flatten = nodes::Flatten::new(buf_to_flatten, flatten_to_retile, vec![2]);
-                let tiled_retile_streamify = nodes::TiledRetileStreamify::new_with_tile_size(
-                    flatten_to_retile, par_node.output, par_node.split_row, 
-                    input_dimension_to_tile_per_tile,
-                    par_node.filter_mask,
-                    cropped.clone(),
-                );
+                    let flatten = nodes::Flatten::new(buf_to_flatten, flatten_to_retile, vec![2]);
+                    let tiled_retile_streamify = nodes::TiledRetileStreamify::new_with_tile_size(
+                        flatten_to_retile, par_node.output, par_node.split_row,
+                        input_dimension_to_tile_per_tile,
+                        par_node.filter_mask,
+                        cropped.clone(),
+                    );
 
-                result.push(Box::new(tiled_retile_streamify) as Box<dyn Node>);
-                result.push(Box::new(flatten) as Box<dyn Node>);
-                result.push(Box::new(bufferize) as Box<dyn Node>);
+                    result.push(Box::new(tiled_retile_streamify) as Box<dyn Node>);
+                    result.push(Box::new(flatten) as Box<dyn Node>);
+                    result.push(Box::new(bufferize) as Box<dyn Node>);
+                }
             }
             Box::new(result)
         } else if output_dimension_to_tile == self.physical_tile_size && *input_dimension_to_tile == self.physical_tile_size {
@@ -6012,5 +6100,372 @@ mod par_tests {
             "ColWiseAppend must carry the [grid_rows, grid_cols] tile grid, not the \
              physical tile size"
         );
+    }
+
+    #[test]
+    fn test_retile_streamify_unmasked_emits_no_replay_bufferize() {
+        let out_a = ChannelID::new();
+        let out_retile = ChannelID::new();
+        let a = AddressReader::new_with_tile_size(
+            out_a,
+            0,
+            [SymTileDim::Static(16), SymTileDim::Static(16)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(1)],
+            false,
+            Scalar::FP32(0.0),
+        );
+        let retile = crate::compiler::graph::nodes::RetileStreamify::new_with_tile_size(
+            out_a,
+            out_retile,
+            true,
+            None,
+            [SymTileDim::Static(1), SymTileDim::Static(16)],
+        );
+        let graph = Downtiler::downtile(vec![Box::new(a), Box::new(retile)], 16);
+        assert!(
+            graph.iter().all(|n| !n.as_any().is::<crate::compiler::graph::nodes::Bufferize>()),
+            "unmasked RetileStreamify must not emit a replay Bufferize wrapper"
+        );
+        let ar = graph
+            .iter()
+            .find_map(|n| n.as_any().downcast_ref::<AddressReader>())
+            .expect("expected AddressReader in downtiled graph");
+        let trs = graph
+            .iter()
+            .find_map(|n| n.as_any().downcast_ref::<crate::compiler::graph::nodes::TiledRetileStreamify>())
+            .expect("expected TiledRetileStreamify in downtiled graph");
+        assert_eq!(trs.num_entries, 16);
+        assert_eq!(trs.input, ar.output);
+    }
+
+    #[test]
+    fn test_retile_streamify_subtile_16_to_8_avoids_vector_roundtrip() {
+        let out_a = ChannelID::new();
+        let out_retile = ChannelID::new();
+        let a = AddressReader::new_with_tile_size(
+            out_a,
+            0,
+            [SymTileDim::Static(16), SymTileDim::Static(16)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(1)],
+            false,
+            Scalar::FP32(0.0),
+        );
+        let retile = crate::compiler::graph::nodes::RetileStreamify::new_with_tile_size(
+            out_a,
+            out_retile,
+            true,
+            None,
+            [SymTileDim::Static(8), SymTileDim::Static(16)],
+        );
+        let graph = Downtiler::downtile(vec![Box::new(a), Box::new(retile)], 16);
+        assert!(
+            graph.iter().all(|n| !n.as_any().is::<crate::compiler::graph::nodes::Bufferize>()),
+            "16->8 RetileStreamify must not roundtrip through Bufferize"
+        );
+        let trs = graph
+            .iter()
+            .find_map(|n| n.as_any().downcast_ref::<crate::compiler::graph::nodes::TiledRetileStreamify>())
+            .expect("expected direct TiledRetileStreamify for 16->8");
+        assert_eq!(trs.in_granularity, 16);
+        assert_eq!(trs.out_granularity, 8);
+        assert_eq!(trs.num_entries, 2);
+    }
+}
+
+fn is_batched_matmul_node(n: &dyn Node) -> bool {
+    if n.as_any().is::<nodes::MatmulT>() {
+        return true;
+    }
+    if let Some(m) = n.as_any().downcast_ref::<nodes::Map>() {
+        return m
+            .func
+            .operations
+            .iter()
+            .any(|(op, _)| matches!(op, Operation::Matmul(..) | Operation::MatmulT(..)));
+    }
+    false
+}
+
+/// Inserts [`nodes::RetileReblock`] / [`nodes::RetileUnblock`] at `Shuffle` boundaries when
+/// tensor-data `Shuffle`s run in packed `1×(hw*hw)` vector mode alongside batched `[hw, hw]` GEMMs,
+/// folding any intermediate `RepeatStatic` directly into `RetileReblock.repeat_count`.
+pub fn lower_shuffle_retile_boundaries(
+    mut graph: Vec<Box<dyn Node>>,
+    hardware_tile_size: usize,
+) -> Vec<Box<dyn Node>> {
+    let hw = hardware_tile_size;
+    let hw_elems = hw * hw;
+    if hw_elems <= 1 {
+        return graph;
+    }
+    let select_chs = compute_select_channels(&graph);
+
+    let mut ch_producer: HashMap<ChannelID, usize> = HashMap::new();
+    let mut ch_consumers: HashMap<ChannelID, Vec<usize>> = HashMap::new();
+    for (idx, n) in graph.iter().enumerate() {
+        for out in n.get_outputs() {
+            ch_producer.insert(out, idx);
+        }
+        for inp in n.get_inputs() {
+            ch_consumers.entry(inp).or_default().push(idx);
+        }
+    }
+
+    let mut extra_nodes: Vec<Box<dyn Node>> = Vec::new();
+    let mut skip_indices: HashSet<usize> = HashSet::new();
+
+    for sh_idx in 0..graph.len() {
+        let Some(sh) = graph[sh_idx].as_any().downcast_ref::<nodes::Shuffle>() else {
+            continue;
+        };
+        if select_chs.contains(&sh.input) {
+            continue;
+        }
+        let Some([SymTileDim::Static(1), SymTileDim::Static(cols)]) = sh.get_tile_size() else {
+            continue;
+        };
+        if cols < hw_elems || cols % hw_elems != 0 {
+            continue;
+        }
+        let b_hidden = cols / hw_elems;
+        let rt_rank = if b_hidden > 1 { 2 } else { 1 };
+        let sh_in = sh.input;
+        let sh_out = sh.output;
+        let hw_tile = [SymTileDim::Static(hw), SymTileDim::Static(hw)];
+
+        // Upstream: batched GEMM -> Shuffle => insert RetileUnblock
+        if let Some(&prod_idx) = ch_producer.get(&sh_in) {
+            if is_batched_matmul_node(graph[prod_idx].as_ref()) {
+                let unblock_in = ChannelID::new();
+                graph[prod_idx].rewrite_target(sh_in, vec![unblock_in]);
+                extra_nodes.push(Box::new(nodes::RetileUnblock::new_with_tile_size(
+                    unblock_in,
+                    sh_in,
+                    rt_rank,
+                    hw,
+                    hw_tile.clone(),
+                )));
+            }
+        }
+
+        // Downstream: Shuffle -> (RepeatStatic ->) GEMM => insert RetileReblock (+ repeat_count)
+        let Some(consumers) = ch_consumers.get(&sh_out).cloned() else {
+            continue;
+        };
+        if consumers.len() == 1 {
+            let c_idx = consumers[0];
+            if let Some(rs) = graph[c_idx].as_any().downcast_ref::<nodes::RepeatStatic>() {
+                let rs_out = rs.output;
+                let rs_count = rs.count.max(1);
+                let rs_consumers = ch_consumers.get(&rs_out).cloned().unwrap_or_default();
+                if rs_consumers.iter().any(|&ci| is_batched_matmul_node(graph[ci].as_ref())) {
+                    skip_indices.insert(c_idx);
+                    extra_nodes.push(Box::new(nodes::RetileReblock::new_with_tile_size(
+                        sh_out,
+                        rs_out,
+                        rt_rank,
+                        hw,
+                        rs_count,
+                        hw_tile.clone(),
+                    )));
+                    continue;
+                }
+            }
+            if is_batched_matmul_node(graph[c_idx].as_ref()) {
+                let rb_out = ChannelID::new();
+                graph[c_idx].rewrite_source(sh_out, vec![rb_out]);
+                extra_nodes.push(Box::new(nodes::RetileReblock::new_with_tile_size(
+                    sh_out,
+                    rb_out,
+                    rt_rank,
+                    hw,
+                    1,
+                    hw_tile,
+                )));
+            }
+        }
+    }
+
+    if extra_nodes.is_empty() && skip_indices.is_empty() {
+        return graph;
+    }
+    let mut out: Vec<Box<dyn Node>> = graph
+        .into_iter()
+        .enumerate()
+        .filter_map(|(i, n)| (!skip_indices.contains(&i)).then_some(n))
+        .collect();
+    out.extend(extra_nodes);
+    out
+}
+
+#[cfg(test)]
+mod shuffle_retile_tests {
+    use super::*;
+    use crate::compiler::elasticy::configs::RetileOpMode;
+    use crate::compiler::passes::config_gen::config::{collect_pmu_cfg_for_group, PMUCfg};
+    use crate::compiler::graph::nodetype::{NodeType, NodeTypeVisitor};
+
+    #[test]
+    fn shuffle_packed_moe_inserts_reblock_with_repeat_and_unblock() {
+        let c_x = ChannelID::new();
+        let c_idx1 = ChannelID::new();
+        let c_sh1_out = ChannelID::new();
+        let c_sh1_idx_out = ChannelID::new();
+        let c_rpt_out = ChannelID::new();
+        let c_w = ChannelID::new();
+        let c_gemm_out = ChannelID::new();
+        let c_idx2 = ChannelID::new();
+        let c_sh2_out = ChannelID::new();
+        let c_sh2_idx_out = ChannelID::new();
+
+        let rd_x = nodes::AddressReader::new_with_tile_size(
+            c_x,
+            0,
+            [SymTileDim::Static(1), SymTileDim::Static(2048)],
+            vec![SymTileDim::Static(16), SymTileDim::Static(1)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(1)],
+            false,
+            Scalar::FP32(0.0),
+        );
+        let rd_w = nodes::AddressReader::new_with_tile_size(
+            c_w,
+            1,
+            [SymTileDim::Static(16), SymTileDim::Static(2048)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(1)],
+            vec![SymTileDim::Static(1)],
+            false,
+            Scalar::FP32(0.0),
+        );
+        let sg1 = nodes::SelectGen::new_with_tile_size(
+            c_idx1,
+            2,
+            [SymTileDim::Static(1), SymTileDim::Static(1)],
+            vec![SymTileDim::Static(16)],
+            true,
+        );
+        let sg2 = nodes::SelectGen::new_with_tile_size(
+            c_idx2,
+            3,
+            [SymTileDim::Static(1), SymTileDim::Static(1)],
+            vec![SymTileDim::Static(16)],
+            true,
+        );
+
+        // T=2048 (1x2048 packed => B_hidden=8), Shuffle 1 -> RepeatStatic(2) -> MatmulT -> Shuffle 2
+        let sh1 = nodes::Shuffle::new(
+            c_x,
+            c_idx1,
+            c_sh1_out,
+            c_sh1_idx_out,
+            1,
+            8,
+            [SymTileDim::Static(1), SymTileDim::Static(2048)],
+        );
+        let rpt = nodes::RepeatStatic::new_with_tile_size(
+            c_sh1_out,
+            2,
+            c_rpt_out,
+            [SymTileDim::Static(1), SymTileDim::Static(2048)],
+        );
+        let gemm = nodes::Map::new_with_tile_size(
+            vec![c_rpt_out, c_w],
+            c_gemm_out,
+            TypelessFunction {
+                operations: vec![(
+                    Operation::MatmulT(
+                        BaseOp::Variable(0, ValueType::Float),
+                        BaseOp::Variable(1, ValueType::Float),
+                    ),
+                    vec![0],
+                )],
+                n_inputs: 2,
+                n_outputs: 1,
+            },
+            [SymTileDim::Static(16), SymTileDim::Static(16)],
+        );
+        let sh2 = nodes::Shuffle::new(
+            c_gemm_out,
+            c_idx2,
+            c_sh2_out,
+            c_sh2_idx_out,
+            1,
+            16,
+            [SymTileDim::Static(1), SymTileDim::Static(2048)],
+        );
+
+        let lowered = Downtiler::downtile(
+            vec![
+                Box::new(rd_x),
+                Box::new(rd_w),
+                Box::new(sg1),
+                Box::new(sg2),
+                Box::new(sh1),
+                Box::new(rpt),
+                Box::new(gemm),
+                Box::new(sh2),
+            ],
+            16,
+        );
+
+        // RepeatStatic must be folded into RetileReblock (no RepeatStatic node left)
+        assert!(lowered.iter().all(|n| !n.as_any().is::<nodes::RepeatStatic>()));
+
+        let reblock = lowered
+            .iter()
+            .find_map(|n| n.as_any().downcast_ref::<nodes::RetileReblock>())
+            .expect("expected RetileReblock");
+        assert_eq!((reblock.rank, reblock.block_tiles, reblock.repeat_count), (2, 16, 2));
+
+        let unblock = lowered
+            .iter()
+            .find_map(|n| n.as_any().downcast_ref::<nodes::RetileUnblock>())
+            .expect("expected RetileUnblock");
+        assert_eq!((unblock.rank, unblock.block_tiles), (2, 16));
+
+        // Shuffle nodes must stay in packed 1x256 mode with rank = 1 + 1 = 2 (for B_hidden=8)
+        let shuffles: Vec<_> = lowered
+            .iter()
+            .filter_map(|n| n.as_any().downcast_ref::<nodes::Shuffle>())
+            .collect();
+        assert_eq!(shuffles.len(), 2);
+        for s in &shuffles {
+            assert_eq!(s.rank, 2);
+            assert_eq!(s.get_tile_size(), Some([SymTileDim::Static(16), SymTileDim::Static(16)]));
+        }
+
+        // Verify NodeType::PMU and PMUCfg::RetileTranspose emission
+        let mut nt = NodeTypeVisitor {};
+        assert_eq!(*reblock.accept(&mut nt).downcast_ref::<NodeType>().unwrap(), NodeType::PMU);
+        assert_eq!(*unblock.accept(&mut nt).downcast_ref::<NodeType>().unwrap(), NodeType::PMU);
+
+        let mut in_lane = HashMap::new();
+        in_lane.insert(reblock.input, 0);
+        in_lane.insert(unblock.input, 1);
+        let mut ch_k = HashMap::new();
+        ch_k.insert(reblock.output, 1);
+        ch_k.insert(unblock.output, 2);
+        let idxs: Vec<usize> = lowered
+            .iter()
+            .enumerate()
+            .filter_map(|(i, n)| {
+                (n.as_any().is::<nodes::RetileReblock>() || n.as_any().is::<nodes::RetileUnblock>())
+                    .then_some(i)
+            })
+            .collect();
+        let cfgs = collect_pmu_cfg_for_group(&lowered, &idxs, &ch_k, &in_lane, 0);
+        assert!(matches!(
+            cfgs.get(&reblock.id),
+            Some(PMUCfg::RetileTranspose { mode: RetileOpMode::RetileReblock, rank: 2, block_tiles: 16, repeat_count: 2, .. })
+        ));
+        assert!(matches!(
+            cfgs.get(&unblock.id),
+            Some(PMUCfg::RetileTranspose { mode: RetileOpMode::RetileUnblock, rank: 2, block_tiles: 16, repeat_count: 1, .. })
+        ));
     }
 }

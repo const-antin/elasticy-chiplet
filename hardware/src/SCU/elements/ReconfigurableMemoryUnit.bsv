@@ -1534,6 +1534,7 @@ module mkMemoryUnitWithPoolPolicy#(
         Maybe#(StopToken) new_accum_rank = tagged Invalid;
         Bool shuffle_enabled = False;
         Maybe#(Tuple3#(StopToken, UInt#(8), ShuffleOffset)) shuffle_setup = tagged Invalid;
+        Maybe#(RetileTransposeConfig) retile_transpose_cfg = tagged Invalid;
         // Shuffle and unselected units neither reserve nor refund.
         SynthPMUCapacityConfig capacity = SynthPMUCapacityConfig {
             limit: maxBound, unit: 1, tiles: False, rank: 0, accum: False,
@@ -1564,6 +1565,25 @@ module mkMemoryUnitWithPoolPolicy#(
                     rg_ref_end_token_acked[0] <= False;
                     rg_data_input_ended[0] <= False;
                     rg_token_input_ended[0] <= False;
+                end
+                tagged Tag_RetileTranspose .rt: begin
+                    retile_transpose_cfg = tagged Valid rt;
+                    rg_data_in_idx <= rt.data_input_idx;
+                    rg_token_in_idx <= tagged Invalid;
+                    rg_data_out_idx <= rt.data_output_idx;
+                    rg_token_out_idx <= tagged Invalid;
+                    rg_passthrough_mode <= False;
+                    rg_pt_bypass_armed <= False;
+                    rank <= rt.rank;
+                    new_rank = tagged Valid rt.rank;
+                    rg_accum_rank <= tagged Invalid;
+                    rg_self_loop_repeat <= 0;
+                    rg_self_loop_active[1] <= False;
+                    rg_self_loop_end_pending[1] <= False;
+                    rg_data_end_token_acked[0] <= False;
+                    rg_ref_end_token_acked[0] <= True;
+                    rg_data_input_ended[0] <= False;
+                    rg_token_input_ended[0] <= True;
                 end
                 tagged Tag_Bufferize .buff: begin
                     if (buff.passthrough && (buff.storage_limit >> 16) == 32'h8000) begin
@@ -1730,6 +1750,7 @@ module mkMemoryUnitWithPoolPolicy#(
             small_repeats: small_repeats,
             small_length: small_length,
             shuffle_setup: shuffle_setup,
+            retile_transpose_cfg: retile_transpose_cfg,
             capacity: capacity
         });
     endmethod
