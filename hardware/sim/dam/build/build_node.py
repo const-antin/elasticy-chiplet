@@ -560,7 +560,11 @@ def main():
         common += ['-D', 'HYBRID_PSG_TILES']
     if os.environ.get('DAM_BSC_PROFILE'):
         common += ['-verbose', '-show-stats']
-    if os.environ.get('DAM_PARALLEL_BSV') == '1':
+    par_bsv_raw = os.environ.get('DAM_PARALLEL_BSV')
+    if par_bsv_raw is not None and par_bsv_raw not in ('0', '1'):
+        parser.error('DAM_PARALLEL_BSV must be 0 or 1')
+    parallel_bsv = (par_bsv_raw == '1') if par_bsv_raw is not None else (args.jobs > 1)
+    if parallel_bsv:
         # Reuse make lightning's preprocessor-aware package dependency graph.
         # Each package owns its .bo and synthesized .ba outputs; dependencies
         # finish before consumers start. Keep the DAM hardware/compiler flags.
