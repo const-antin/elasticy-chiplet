@@ -303,14 +303,21 @@ fn allocate_collective_slots(nodes: &mut [Box<dyn Node>]) -> (usize, usize) {
         }
     }
     candidates.sort_by_key(|c| (c.0, c.1));
+    let stream_slot_cap: usize = std::env::var("HWSIM_MAX_STREAM_IDS_PER_TYPE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(16);
     let mut used = HashSet::new();
+    let mut per_owner_count: HashMap<_, usize> = HashMap::new();
     let mut kept = 0;
     let mut spilled = 0;
     for (_, _, i, owner, context) in candidates {
         let meta = nodes[i].get_meta_mut();
-        if used.insert((owner, context)) {
+        let owner_slots = per_owner_count.entry(owner).or_insert(0);
+        if *owner_slots < stream_slot_cap && used.insert((owner, context)) {
             // A local fanout sibling must not inherit a same-tile pin onto PSG.
             meta.placement_group = None;
+            *owner_slots += 1;
             kept += 1;
         } else {
             meta.collective = false;
