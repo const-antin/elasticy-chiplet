@@ -2346,7 +2346,7 @@ impl Default for AnnealConfig {
             cooling: 0.995,
             t_min: 0.01,
             max_seconds: 30.0,
-            max_iterations: 50_000,
+            max_iterations: 400_000,
             max_outer: 500,
             fixed_fabric: false,
             fixed_positions: HashMap::new(),

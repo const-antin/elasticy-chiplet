@@ -133,31 +133,23 @@ fn search(p:&PlacementProblem,s:&PlacementState,chip:(usize,usize),budget:usize,
             "scope":"local directed links including fixed anchors and COMM stubs; upper links fixed"}));
     };
     trace("stage_start",0,0,hot,current,best);let mut epoch=0;let mut temperature=hot;
-    let vpr_window = (budget / 250).clamp(50, 400);
+    // Classic VPR adaptive schedule: ~90 quasi-equilibrium temperature steps across the full budget.
+    let vpr_window = if use_vtr8 {
+        (budget / 90).max(50)
+    } else {
+        (budget / 250).clamp(50, 400)
+    };
     let mut win_proposed: usize = 0;
     let mut win_accepted: usize = 0;
     let max_dim = (t.local_height + t.local_width) as f64;
     let mut rlim: f64 = max_dim;
-    let pf_r1 = (budget * 40) / 100;
-    let pf_r2 = (budget * 75) / 100;
     for step in 0..budget {
         if use_vtr8 {
-            if step == pf_r1 || step == pf_r2 {
-                epoch += 1;
-                state = best_state.clone();
-                current = best;
-                cache.reset_state(&q, &state);
-                for m in &mut cache.maps { m.usage.update_pf_history(); }
-                current_e = smooth_energy(&cache);
-                // Gentle reheat to ~15% / 7% of initial smooth scale (escapes local congestion barriers without melting).
-                temperature = (hot * if step == pf_r1 { 0.15 } else { 0.07 }).max(tmin);
-                rlim = (max_dim * 0.6).max(2.0);
-                win_proposed = 0;
-                win_accepted = 0;
-                trace("reheat",step,epoch,temperature,current,best);
-            } else if win_proposed >= vpr_window {
+            if win_proposed >= vpr_window {
                 let r_acc = win_accepted as f64 / win_proposed as f64;
-                let alpha = if r_acc > 0.96 { 0.50 } else if r_acc > 0.80 { 0.88 } else if r_acc > 0.15 { 0.94 } else { 0.78 };
+                // Betz & Rose (VPR) adaptive cooling: slow descent through 0.15 < r_acc <= 0.80,
+                // faster exit from hot white-noise (>0.96) and frozen (<0.15) regimes.
+                let alpha = if r_acc > 0.96 { 0.50 } else if r_acc > 0.80 { 0.88 } else if r_acc > 0.15 { 0.92 } else { 0.78 };
                 temperature = (temperature * alpha).max(tmin);
                 rlim = (rlim * (1.0 - 0.44 + r_acc)).clamp(2.0, max_dim);
                 win_proposed = 0;

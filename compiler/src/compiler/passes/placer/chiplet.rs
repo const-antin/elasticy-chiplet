@@ -1828,7 +1828,7 @@ fn two_stage(
     let iterations = super::iteration_budget(config);
     let coarse_percent = std::env::var("HWSIM_CHIPLET_COARSE_PERCENT")
         .map(|v| v.parse::<usize>().expect("HWSIM_CHIPLET_COARSE_PERCENT must be an integer in 0..=100"))
-        .unwrap_or(20);
+        .unwrap_or(10);
     let stage_budgets = split_stage_budget(iterations, coarse_percent);
     println!("CHIPLET_BUDGET {}", serde_json::json!({
         "total":iterations,"coarse_percent":coarse_percent,
