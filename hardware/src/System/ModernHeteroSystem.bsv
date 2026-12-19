@@ -190,27 +190,9 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     Vector#(OFFCHIP_HUB_MAX_CLIENTS, Reg#(Bool)) oc_wr_want <- replicateM(mkConfigReg(False));
     Vector#(OFFCHIP_HUB_MAX_CLIENTS, Reg#(Bit#(2))) oc_rd_tier <- replicateM(mkConfigReg(0));
 
-    function Bool fnOcReadWant(UInt#(8) j);
-        Bool b = False;
-        for (Integer x = 0; x < valueOf(OFFCHIP_HUB_MAX_CLIENTS); x = x + 1)
-            if (j == fromInteger(x))
-                b = readReg(oc_rd_want[x]);
-        return b;
-    endfunction
-    function Bit#(2) fnOcReadTier(UInt#(8) j);
-        Bit#(2) t = 0;
-        for (Integer x = 0; x < valueOf(OFFCHIP_HUB_MAX_CLIENTS); x = x + 1)
-            if (j == fromInteger(x))
-                t = readReg(oc_rd_tier[x]);
-        return t;
-    endfunction
-    function Bool fnOcWriteWant(UInt#(8) j);
-        Bool wb = False;
-        for (Integer x = 0; x < valueOf(OFFCHIP_HUB_MAX_CLIENTS); x = x + 1)
-            if (j == fromInteger(x))
-                wb = readReg(oc_wr_want[x]);
-        return wb;
-    endfunction
+    function Bool fnOcReadWant(UInt#(8) j) = readReg(oc_rd_want[j]);
+    function Bit#(2) fnOcReadTier(UInt#(8) j) = readReg(oc_rd_tier[j]);
+    function Bool fnOcWriteWant(UInt#(8) j) = readReg(oc_wr_want[j]);
     function UInt#(32) fnOcReadCost(UInt#(8) j);
         return fromInteger(valueOf(OFFCHIP_READ_BURST_CREDITS));
     endfunction
@@ -1464,27 +1446,9 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     Vector#(OFFCHIP_HUB_MAX_CLIENTS, Reg#(Bool)) oc_wr_want <- replicateM(mkConfigReg(False));
     Vector#(OFFCHIP_HUB_MAX_CLIENTS, Reg#(Bit#(2))) oc_rd_tier <- replicateM(mkConfigReg(0));
 
-    function Bool fnOcReadWant(UInt#(8) j);
-        Bool b = False;
-        for (Integer x = 0; x < valueOf(OFFCHIP_HUB_MAX_CLIENTS); x = x + 1)
-            if (j == fromInteger(x))
-                b = readReg(oc_rd_want[x]);
-        return b;
-    endfunction
-    function Bit#(2) fnOcReadTier(UInt#(8) j);
-        Bit#(2) t = 0;
-        for (Integer x = 0; x < valueOf(OFFCHIP_HUB_MAX_CLIENTS); x = x + 1)
-            if (j == fromInteger(x))
-                t = readReg(oc_rd_tier[x]);
-        return t;
-    endfunction
-    function Bool fnOcWriteWant(UInt#(8) j);
-        Bool wb = False;
-        for (Integer x = 0; x < valueOf(OFFCHIP_HUB_MAX_CLIENTS); x = x + 1)
-            if (j == fromInteger(x))
-                wb = readReg(oc_wr_want[x]);
-        return wb;
-    endfunction
+    function Bool fnOcReadWant(UInt#(8) j) = readReg(oc_rd_want[j]);
+    function Bit#(2) fnOcReadTier(UInt#(8) j) = readReg(oc_rd_tier[j]);
+    function Bool fnOcWriteWant(UInt#(8) j) = readReg(oc_wr_want[j]);
     function UInt#(32) fnOcReadCost(UInt#(8) j);
         return fromInteger(valueOf(OFFCHIP_READ_BURST_CREDITS));
     endfunction
