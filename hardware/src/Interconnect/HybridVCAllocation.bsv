@@ -1,5 +1,7 @@
 package HybridVCAllocation;
 import Vector::*;
+import RegFile::*;
+import ConfigReg::*;
 import HybridVCTypes::*;
 import HybridVCProtocol::*;
 
@@ -21,6 +23,13 @@ interface HybridAllocationBank#(numeric type private_vcs);
     method Bool available;
     method Action offer(HybridSourceID source, HybridAttempt ticket);
     method Action cancel_offer(HybridSourceID source, HybridAttempt ticket);
+    // Per-link context demand table preventing cross-context priority inversion.
+    // All entries default to 0 (no gating) until programmed by config load.
+    method Action set_ctx_demand(HybridContextID ctx, HybridContextRemaining count);
+    method Action release_ctx(HybridContextID ctx);
+    method Bool blocked_by_earlier_ctx(HybridContextID ctx);
+    method Bool has_active_ctx;
+    method HybridContextID min_active_ctx;
 endinterface
 
 // One bank per directional ingress. A transaction has at most one reservation
@@ -30,6 +39,10 @@ module mkHybridAllocationBank(HybridAllocationBank#(private_vcs))
     Vector#(private_vcs, Reg#(Maybe#(HybridAllocation))) slots <- replicateM(mkReg(tagged Invalid));
 
     Reg#(Maybe#(HybridWakeupOffer)) wakeup <- mkReg(tagged Invalid);
+    // Compact per-link context demand state: one RegFile for counts + a single
+    // 32-bit non-zero bitmask so admission/wakeup checks are O(1) bit ops in BSC.
+    RegFile#(HybridContextID, HybridContextRemaining) ctx_remaining <- mkRegFileFull;
+    Reg#(Bit#(HybridContextCount)) ctx_nonzero <- mkConfigReg(0);
 
     method ActionValue#(Maybe#(HybridVCReservation)) reserve(HybridConnectionKey owner, HybridAttempt attempt);
         Maybe#(HybridVCReservation) result = tagged Invalid;
@@ -106,6 +119,27 @@ module mkHybridAllocationBank(HybridAllocationBank#(private_vcs))
             if (slots[i] matches tagged Valid .a &&& a.binding.owner == hybridTransaction(owner,attempt))
                 slots[i] <= tagged Invalid;
     endmethod
+    method Action set_ctx_demand(HybridContextID ctx, HybridContextRemaining count);
+        ctx_remaining.upd(ctx, count);
+        Bit#(HybridContextCount) bit_mask = 1 << ctx;
+        if (count != 0) ctx_nonzero <= ctx_nonzero | bit_mask;
+        else ctx_nonzero <= ctx_nonzero & (~bit_mask);
+    endmethod
+    method Action release_ctx(HybridContextID ctx);
+        Bit#(HybridContextCount) bit_mask = 1 << ctx;
+        if ((ctx_nonzero & bit_mask) != 0) begin
+            let cur = ctx_remaining.sub(ctx);
+            let nxt = (cur > 0) ? (cur - 1) : 0;
+            ctx_remaining.upd(ctx, nxt);
+            if (nxt == 0) ctx_nonzero <= ctx_nonzero & (~bit_mask);
+        end
+    endmethod
+    method Bool blocked_by_earlier_ctx(HybridContextID ctx);
+        Bit#(HybridContextCount) lower_mask = (1 << ctx) - 1;
+        return (ctx_nonzero & lower_mask) != 0;
+    endmethod
+    method Bool has_active_ctx = (ctx_nonzero != 0);
+    method HybridContextID min_active_ctx = truncate(countZerosLSB(ctx_nonzero));
 endmodule
 
 // Queue capacity is local even when the enclosing generic interface carries a
@@ -117,6 +151,7 @@ typedef struct {
     HybridSourceID source;
     HybridAttempt setup_id;
     HybridMeshDirIndex direction;
+    HybridContextID context_id;
     Bool valid;
     Bool armed;
     HybridPendingIndex next;
@@ -130,7 +165,12 @@ interface HybridPendingQueue#(numeric type capacity);
     method ActionValue#(HybridPending) oldest;
     method UInt#(5) count;
     method Maybe#(HybridPending) eligible(Bit#(HybridMeshPorts) available);
+    method Maybe#(HybridPending) eligible_for_ctx(
+        Bit#(HybridMeshPorts) available,
+        Vector#(HybridMeshPorts, Bool) has_active_ctx,
+        Vector#(HybridMeshPorts, HybridContextID) min_active_ctx);
     method Bit#(HybridMeshPorts) armed_directions;
+    method Vector#(HybridMeshPorts, HybridContextID) armed_min_ctx;
     method Action arm(HybridSourceID source, HybridAttempt setup_id);
     method Action remove(HybridSourceID source, HybridAttempt setup_id);
     method Action cancel(HybridSourceID source, HybridAttempt setup_id);
@@ -141,7 +181,7 @@ module mkHybridPendingQueue(HybridPendingQueue#(capacity))
     if (valueOf(HybridPendingConnections) > 20 || valueOf(HybridPendingConnections) < 1)
         error("Hybrid pending pool must have 1..20 local entries");
     HybridPendingEntry empty = HybridPendingEntry {source:unpack(0),setup_id:0,
-        direction:0,valid:False,armed:False,next:31,previous:31};
+        direction:0,context_id:0,valid:False,armed:False,next:31,previous:31};
     Reg#(Vector#(HybridLocalPendingSlots#(capacity),HybridPendingEntry)) entries <- mkReg(replicate(empty));
     Reg#(Vector#(HybridMeshPorts,HybridPendingIndex)) heads <- mkReg(replicate(31));
     Reg#(Vector#(HybridMeshPorts,HybridPendingIndex)) tails <- mkReg(replicate(31));
@@ -150,19 +190,44 @@ module mkHybridPendingQueue(HybridPendingQueue#(capacity))
 
     function HybridPending requestOf(HybridPendingEntry e);
         return HybridPending {source:e.source,setup_id:e.setup_id,
-            incoming:unpack(zeroExtend(pack(e.direction))),armed:e.armed};
+            incoming:unpack(zeroExtend(pack(e.direction))),context_id:e.context_id,armed:e.armed};
     endfunction
-    function Maybe#(HybridPendingIndex) select(Bit#(HybridMeshPorts) available, Bool require_armed);
+    function Maybe#(HybridPendingIndex) select_with_ctx(
+            Bit#(HybridMeshPorts) available, Bool require_armed,
+            Vector#(HybridMeshPorts, Bool) has_active_ctx,
+            Vector#(HybridMeshPorts, HybridContextID) min_active_ctx);
+        // Static-direction O(N) priority scan (zero dynamic Vector updates -> <1s in BSC).
+        Vector#(HybridMeshPorts, Maybe#(HybridPendingIndex)) per_dir = replicate(tagged Invalid);
+        for (Integer d = 0; d < valueOf(HybridMeshPorts); d = d + 1) begin
+            Maybe#(HybridPendingIndex) cand = tagged Invalid;
+            if (available[d] == 1) begin
+                let h = heads[d];
+                if (h != 31) begin
+                    let he = entries[h];
+                    if ((!require_armed || he.armed) &&
+                        (!has_active_ctx[d] || he.context_id <= min_active_ctx[d]))
+                        cand = tagged Valid h;
+                end
+                for (Integer i = 0; i < valueOf(HybridLocalPendingSlots#(capacity)); i = i + 1) begin
+                    let e = entries[i];
+                    if (!isValid(cand) && e.valid && e.direction == fromInteger(d) &&
+                        (!require_armed || e.armed) &&
+                        (!has_active_ctx[d] || e.context_id <= min_active_ctx[d]))
+                        cand = tagged Valid fromInteger(i);
+                end
+            end
+            per_dir[d] = cand;
+        end
         Maybe#(HybridPendingIndex) result = tagged Invalid;
-        for (Integer off=0;off<valueOf(HybridMeshPorts);off=off+1) begin
+        for (Integer off = 0; off < valueOf(HybridMeshPorts); off = off + 1) begin
             UInt#(4) sum = zeroExtend(turn) + fromInteger(off);
             HybridMeshDirIndex d = truncate(sum >= fromInteger(valueOf(HybridMeshPorts)) ? sum - fromInteger(valueOf(HybridMeshPorts)) : sum);
-            let index = heads[d];
-            if (!isValid(result) && available[d] == 1 && index != 31 &&
-                (!require_armed || entries[index].armed))
-                result = tagged Valid index;
+            if (!isValid(result) && isValid(per_dir[d])) result = per_dir[d];
         end
         return result;
+    endfunction
+    function Maybe#(HybridPendingIndex) select(Bit#(HybridMeshPorts) available, Bool require_armed);
+        return select_with_ctx(available, require_armed, replicate(False), replicate(0));
     endfunction
     function Action unlink(HybridPendingIndex index);
         action
@@ -224,7 +289,8 @@ module mkHybridPendingQueue(HybridPendingQueue#(capacity))
         end else if (vacant matches tagged Valid .index) begin
             HybridMeshDirIndex d = unpack(truncate(pack(request.incoming)));
             next[index] = HybridPendingEntry {source:request.source,setup_id:request.setup_id,
-                direction:d,valid:True,armed:request.armed,next:31,previous:t[d]};
+                direction:d,context_id:request.context_id,
+                valid:True,armed:request.armed,next:31,previous:t[d]};
             if (t[d] == 31) h[d] = index;
             else next[t[d]].next = index;
             t[d] = index;
@@ -245,13 +311,39 @@ module mkHybridPendingQueue(HybridPendingQueue#(capacity))
     method UInt#(5) count = used;
     method Bit#(HybridMeshPorts) armed_directions;
         Bit#(HybridMeshPorts) mask=0;
-        for (Integer d=0;d<valueOf(HybridMeshPorts);d=d+1)
-            mask[d]=pack(heads[d]!=31 && entries[heads[d]].armed);
+        for (Integer d=0;d<valueOf(HybridMeshPorts);d=d+1) begin
+            Bool any_armed = False;
+            for (Integer i=0;i<valueOf(HybridLocalPendingSlots#(capacity));i=i+1)
+                if (entries[i].valid && entries[i].direction == fromInteger(d) && entries[i].armed)
+                    any_armed = True;
+            mask[d]=pack(any_armed);
+        end
         return mask;
+    endmethod
+    method Vector#(HybridMeshPorts, HybridContextID) armed_min_ctx;
+        Vector#(HybridMeshPorts, HybridContextID) mins = replicate(maxBound);
+        for (Integer d = 0; d < valueOf(HybridMeshPorts); d = d + 1) begin
+            HybridContextID best = maxBound;
+            for (Integer i = 0; i < valueOf(HybridLocalPendingSlots#(capacity)); i = i + 1)
+                if (entries[i].valid && entries[i].direction == fromInteger(d) && entries[i].armed &&
+                    entries[i].context_id < best)
+                    best = entries[i].context_id;
+            mins[d] = best;
+        end
+        return mins;
     endmethod
     method Maybe#(HybridPending) eligible(Bit#(HybridMeshPorts) available);
         Maybe#(HybridPending) result = tagged Invalid;
         if (select(available,True) matches tagged Valid .index)
+            result = tagged Valid requestOf(entries[index]);
+        return result;
+    endmethod
+    method Maybe#(HybridPending) eligible_for_ctx(
+            Bit#(HybridMeshPorts) available,
+            Vector#(HybridMeshPorts, Bool) has_active_ctx,
+            Vector#(HybridMeshPorts, HybridContextID) min_active_ctx);
+        Maybe#(HybridPending) result = tagged Invalid;
+        if (select_with_ctx(available, True, has_active_ctx, min_active_ctx) matches tagged Valid .index)
             result = tagged Valid requestOf(entries[index]);
         return result;
     endmethod
