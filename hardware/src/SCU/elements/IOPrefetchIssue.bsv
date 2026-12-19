@@ -17,8 +17,10 @@ typedef struct {
     StreamID sid;
     Bit#(8) phase;
     UInt#(16) quota;
+    Maybe#(UInt#(16)) ooo_quota;
 } PrefetchDescriptor deriving (Bits,Eq,FShow);
 typedef struct {
+    PrefetchOrder order;
     GlobalPortID id;
     UInt#(32) bits;
     Bool transposed;
@@ -55,6 +57,7 @@ interface IOPrefetchIssue;
     method Maybe#(LocalPortID) trigger_port1();
     method Action storage_space(UInt#(32) available);
     method UInt#(16) request_quota();
+    method Maybe#(UInt#(16)) request_ooo_quota();
     method PrefetchOrder request_order();
     method Bool request_ready();
     method Bool request_headroom(UInt#(4) inFlightDemands);
@@ -66,30 +69,45 @@ interface IOPrefetchIssue;
     interface Get#(ChannelMessageBits) output_stream;
     method Bool issued(PrefetchOrder order);
     method Bool has_unissued();
+    method Bool request_is_ooo();
+    method Bool in_order_ready();
+    method Maybe#(StreamID) last_ooo_sid();
+    method Maybe#(StreamID) highest_loaded_sid_after(PrefetchOrder exec_order, Bit#(MAX_STREAM_IDS_PER_TYPE) loaded);
+    method Bool can_rewind();
+    method ActionValue#(Maybe#(PrefetchOrder)) rewind_sid(StreamID sid, UInt#(16) count);
     method Bool done();
     method UInt#(32) reserved_slots();
     method Int#(32) request_file_id();
     method Bool request_scalar_metadata();
+    method Bit#(MAX_STREAM_IDS_PER_TYPE) empty_pending_orders();
+    method PrefetchOrder trigger_order();
+    method Action trigger_ctx_room(Bool ok);
 endinterface
 
 module mkIOPrefetchIssue(IOPrefetchIssue);
     RegFile#(PrefetchOrder,PrefetchDescriptor) descriptors <- mkRegFileFull;
+    Vector#(MAX_STREAM_IDS_PER_TYPE, Reg#(StreamID)) orderSids <- replicateM(mkReg(unpack(0)));
     Reg#(Bit#(MAX_STREAM_IDS_PER_TYPE)) present <- mkReg(0);
     Reg#(Bit#(MAX_STREAM_IDS_PER_TYPE)) pending <- mkReg(0);
+    Reg#(Bit#(MAX_STREAM_IDS_PER_TYPE)) selfStartMask <- mkReg(0);
+    Reg#(Bit#(MAX_STREAM_IDS_PER_TYPE)) raggedMask <- mkReg(0);
+    Reg#(Bit#(MAX_STREAM_IDS_PER_TYPE)) walkActiveMask <- mkReg(0);
+    Reg#(Bit#(MAX_STREAM_IDS_PER_TYPE)) firstMask <- mkReg('1);
     Reg#(Bool) running <- mkReg(False);
 `ifndef SYNTHESIS
     Reg#(Bool) traceReads <- mkReg(False);
 `endif
-    Reg#(Vector#(8,UInt#(32))) index <- mkReg(replicate(0));
-    Reg#(Bool) first <- mkReg(True);
+    RegFile#(PrefetchOrder,Vector#(8,UInt#(32))) indexTable <- mkRegFileFull;
     Vector#(2,FIFOF#(PrefetchTrigger)) control <- replicateM(mkPipelineFIFOF);
-    Reg#(Bool) walkActive <- mkReg(False);
-    Reg#(UInt#(64)) runBase <- mkReg(0);
-    Reg#(UInt#(64)) remaining <- mkReg(0);
-    Reg#(StopToken) inputSt <- mkReg(0);
-    Reg#(TileSt) inputLt <- mkReg(0);
+    RegFile#(PrefetchOrder,UInt#(64)) runBaseTable <- mkRegFileFull;
+    RegFile#(PrefetchOrder,UInt#(64)) remainingTable <- mkRegFileFull;
+    RegFile#(PrefetchOrder,StopToken) inputStTable <- mkRegFileFull;
+    RegFile#(PrefetchOrder,TileSt) inputLtTable <- mkRegFileFull;
     Wire#(UInt#(32)) available <- mkDWire(0);
     FIFOF#(PrefetchOrder) storeOrders <- mkSizedFIFOF(valueOf(MAX_STREAM_IDS_PER_TYPE));
+    Reg#(Maybe#(PrefetchOrder)) lastStoreOrder <- mkReg(tagged Invalid);
+    Reg#(Bit#(MAX_STREAM_IDS_PER_TYPE)) emptyPendingMask <- mkReg(0);
+    Wire#(Bool) trigCtxRoom <- mkDWire(False);
     // Ragged descriptor preparation may run while instructions are being
     // programmed or while earlier descriptors issue. These tables hold only
     // shape metadata, never tensor payloads.
@@ -145,43 +163,82 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
             if(mask[i]==1) n=fromInteger(i);
         return n;
     endfunction
-    let order=earliest(pending);
-    let descriptor=descriptors.sub(order);
-    let cfg=descriptor.stream;
-    let suffixes=suffixTables.sub(order);
-    let ext=addressStreamExtents(cfg,index,suffixes);
-    Bool metadataReady=!addressStreamRagged(cfg) || prepared[order]==1;
-    Bool empty=addressStreamEmpty(cfg,index,suffixes);
-    match {.st,.lt,.last}=addressStreamStops(ext,index);
-    Bool selfStart=cfg.start==tagged Self;
-    Bool walking=selfStart || walkActive;
-    UInt#(32) needed=(selfStart && last) ? 2 : 1; // reserve the End slot as well as its data
-    Bool ready=running && pending!=0 && metadataReady && walking && !empty && available!=0 && slots+needed<=fromInteger(readWindow);
+    function PrefetchOrder latest(Bit#(MAX_STREAM_IDS_PER_TYPE) mask);
+        PrefetchOrder n=0;
+        for(Integer i=0;i<valueOf(MAX_STREAM_IDS_PER_TYPE);i=i+1)
+            if(mask[i]==1) n=fromInteger(i);
+        return n;
+    endfunction
+    Bit#(MAX_STREAM_IDS_PER_TYPE) readyMask = pending & (~raggedMask | prepared) & (selfStartMask | walkActiveMask);
+    Bool hasReady = readyMask != 0;
+    let triggerOrder = earliest(pending);
+    let trigDescriptor = descriptors.sub(triggerOrder);
+    let trigCfg = trigDescriptor.stream;
+    Bool trigSelfStart = selfStartMask[triggerOrder] == 1;
+    Bool trigMetadataReady = raggedMask[triggerOrder] == 0 || prepared[triggerOrder] == 1;
 
-    // A trigger starts a whole address walk. It is not consumed per Tile.
-    // End is an ordered response descriptor, never an external memory request.
-    rule start_trigger (running && pending!=0 && !selfStart && !walkActive && metadataReady);
+    let order = hasReady ? earliest(readyMask) : triggerOrder;
+    let descriptor = descriptors.sub(order);
+    let cfg = descriptor.stream;
+    let suffixes = suffixTables.sub(order);
+    let index = indexTable.sub(order);
+    let runBase = runBaseTable.sub(order);
+    let remaining = remainingTable.sub(order);
+    let inputSt = inputStTable.sub(order);
+    let inputLt = inputLtTable.sub(order);
+    let ext = addressStreamExtents(cfg,index,suffixes);
+    Bool empty = addressStreamEmpty(cfg,index,suffixes);
+    match {.st,.lt,.last} = addressStreamStops(ext,index);
+    Reg#(UInt#(16)) rewindRem <- mkReg(0);
+    Reg#(PrefetchOrder) rewindOrder <- mkReg(0);
+    Reg#(Bit#(MAX_STREAM_IDS_PER_TYPE)) oooPrefetchedMask <- mkReg(0);
+    Bit#(MAX_STREAM_IDS_PER_TYPE) activeOooMask = 0;
+    if (pending != 0) begin
+        for (Integer i = 0; i < valueOf(MAX_STREAM_IDS_PER_TYPE); i = i + 1)
+            if (oooPrefetchedMask[i] == 1 && fromInteger(i) > triggerOrder
+                && selfStartMask[i] == 1 && raggedMask[i] == 0)
+                activeOooMask[i] = 1;
+    end
+    Bool selfStart = selfStartMask[order] == 1;
+    UInt#(32) needed = (selfStart && last) ? 2 : 1; // reserve the End slot as well as its data
+    Bool trigPair = case(trigCfg.start) matches tagged IndexedRange .*: True; default: False; endcase;
+    Bool trigPendingControl = !trigSelfStart && walkActiveMask[triggerOrder] == 0 && trigMetadataReady
+        && control[0].notEmpty && (!trigPair || control[1].notEmpty);
+    Bool ready = running && rewindRem == 0 && hasReady && !empty && available != 0
+        && slots + needed <= fromInteger(readWindow)
+        && (storeOrders.notFull || lastStoreOrder == tagged Valid order)
+        && !(order != triggerOrder && trigPendingControl);
+
+    // A trigger starts a whole address walk for the earliest pending order.
+    // It is not consumed per Tile. End is an ordered response descriptor,
+    // never an external memory request.
+    rule start_trigger (running && pending != 0 && !trigSelfStart && walkActiveMask[triggerOrder] == 0 && trigMetadataReady);
         let a=control[0].first;
-        Bool pair=case(cfg.start) matches tagged IndexedRange .*:True;default:False;endcase;
+        Bool pair=case(trigCfg.start) matches tagged IndexedRange .*:True;default:False;endcase;
         PrefetchTrigger b=a;
         if(pair) b=control[1].first;
-        if(a.sid!=descriptor.sid || (pair && b.sid!=descriptor.sid)) $fatal(1,"prefetch trigger SID mismatch");
+        if(a.sid!=trigDescriptor.sid || (pair && b.sid!=trigDescriptor.sid)) $fatal(1,"prefetch trigger SID mismatch");
         if(pair && a.eof!=b.eof) $fatal(1,"prefetch KV control End mismatch");
         if(a.eof) begin
-            if(slots<fromInteger(readWindow)) begin
+            if(slots<fromInteger(readWindow) && trigCtxRoom) begin
                 PortID port=0;
-                if(cfg.direction matches tagged Read .r) port=zeroExtend(r.output_idx);
-                responses.enq(PrefetchResponseMeta{id:GlobalPortID{sid:descriptor.sid,pid:port},bits:cfg.bits_per_beat,
-                    transposed:cfg.transposed,st:0,lt:0,last:True,emptyEnd:True});
-                if(first) storeOrders.enq(order);
+                if(trigCfg.direction matches tagged Read .r) port=zeroExtend(r.output_idx);
+                responses.enq(PrefetchResponseMeta{order:triggerOrder,id:GlobalPortID{sid:trigDescriptor.sid,pid:port},bits:trigCfg.bits_per_beat,
+                    transposed:trigCfg.transposed,st:0,lt:0,last:True,emptyEnd:True});
+                if(lastStoreOrder != tagged Valid triggerOrder) begin
+                    storeOrders.enq(triggerOrder);
+                    Bit#(MAX_STREAM_IDS_PER_TYPE) ebits=emptyPendingMask;ebits[triggerOrder]=1;emptyPendingMask<=ebits;
+                end
+                lastStoreOrder <= tagged Invalid;
                 slots_added<=1;
-                Bit#(MAX_STREAM_IDS_PER_TYPE) bits=pending;bits[order]=0;pending<=bits;
-                first<=True;control[0].deq;if(pair) control[1].deq;
+                Bit#(MAX_STREAM_IDS_PER_TYPE) bits=pending;bits[triggerOrder]=0;pending<=bits;
+                Bit#(MAX_STREAM_IDS_PER_TYPE) fbits=firstMask;fbits[triggerOrder]=1;firstMask<=fbits;
+                control[0].deq;if(pair) control[1].deq;
             end
         end else begin
-            UInt#(132) base=zeroExtend(cfg.base);
+            UInt#(132) base=zeroExtend(trigCfg.base);
             UInt#(64) count=1;Bool launch=True;
-            case(cfg.start) matches
+            case(trigCfg.start) matches
                 tagged Pulse .p: launch=a.st>=p.trigger_rank;
                 tagged IndexedPulse .p: begin
                     launch=a.st>=p.trigger_rank;
@@ -205,8 +262,11 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
             control[0].deq;if(pair) control[1].deq;
             if(launch) begin
                 if(base>zeroExtend(UInt#(64)'(maxBound))) $fatal(1,"prefetch base overflow");
-                runBase<=truncate(base);remaining<=count;inputSt<=a.st;inputLt<=a.lt;
-                walkActive<=True;index<=replicate(0);
+                runBaseTable.upd(triggerOrder,truncate(base));
+                remainingTable.upd(triggerOrder,count);
+                inputStTable.upd(triggerOrder,a.st);
+                inputLtTable.upd(triggerOrder,a.lt);
+                Bit#(MAX_STREAM_IDS_PER_TYPE) wbits=walkActiveMask;wbits[triggerOrder]=1;walkActiveMask<=wbits;
             end
         end
     endrule
@@ -216,17 +276,17 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
     // Observe only beginning-of-cycle reservation state; port1 belongs to
     // request issue and must not be mixed into this rule with output port0.
     rule diagnostic_issue_state (running && present!=0);
-        let owner=descriptors.sub(earliest(pending!=0 ? pending : present));
+        let owner=descriptors.sub(hasReady ? order : earliest(pending!=0 ? pending : present));
         Bool hasWork=pending!=0;
-        Bool meta=!hasWork || metadataReady;
-        Bool noLeaf=hasWork && empty;
-        Bool preReady=hasWork && meta && walking && !noLeaf && available!=0 && slots+needed<=fromInteger(readWindow);
+        Bool meta=!hasWork || hasReady;
+        Bool noLeaf=hasWork && hasReady && empty;
+        Bool preReady=ready;
         Bool permitted=hasWork && grant && grantPhase==owner.phase;
-        Bit#(256) state=zeroExtend(pack(tuple2(tuple8(pending,slots,meta,noLeaf,grant,grantPhase,first,owner.sid),tuple4(preReady,last,walking,available))));
+        Bit#(256) state=zeroExtend(pack(tuple2(tuple8(pending,slots,meta,noLeaf,grant,grantPhase,firstMask[order]==1,owner.sid),tuple4(preReady,last,hasReady,available))));
         if(previousDiagnostic!=tagged Valid state) begin
             let ticks <- $time;
             $display("ASYNC_ISSUE cc=%0d file=%0d sid=%0d phase=%0d active=%0d pending=%0d metadata=%0d occupied=%0d window=%0d pre_request_ready=%0d permitted=%0d grant_phase=%0d walking=%0d storage_space=%0d",
-                ticks/10,owner.stream.file_path_id,owner.sid.id,owner.phase,pack(hasWork),pack(hasWork),pack(meta),slots,readWindow,pack(preReady),pack(permitted),grantPhase,pack(walking),available);
+                ticks/10,owner.stream.file_path_id,owner.sid.id,owner.phase,pack(hasWork),pack(hasWork),pack(meta),slots,readWindow,pack(preReady),pack(permitted),grantPhase,pack(hasReady),available);
             previousDiagnostic<=tagged Valid state;
         end
     endrule
@@ -238,7 +298,7 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
 
     // Empty ragged subtrees have no external read. Preserve stream End in
     // the same ordered response-metadata FIFO, so it cannot bypass old data.
-    rule skip_empty (running && pending!=0 && metadataReady && walking && empty && slots<fromInteger(readWindow));
+    rule skip_empty (running && hasReady && empty && available != 0 && rewindRem == 0 && slots<fromInteger(readWindow));
         Vector#(8,UInt#(32)) next=index;
         Int#(5) emptyDim=8;
         for(Integer d=7;d>=0;d=d-1)
@@ -251,25 +311,64 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
                 else begin next[d]=index[d]+1;carry=False;end
             end
         end
-        index<=next;
+        indexTable.upd(order,next);
         if(carry && selfStart) begin
-            if(!first) $fatal(1,"ragged final leaf did not terminate stream");
+            if(firstMask[order]==0) $fatal(1,"ragged final leaf did not terminate stream");
             PortID port=0;
             if(cfg.direction matches tagged Read .r) port=zeroExtend(r.output_idx);
-            responses.enq(PrefetchResponseMeta{id:GlobalPortID{sid:descriptor.sid,pid:port},bits:cfg.bits_per_beat,
+            responses.enq(PrefetchResponseMeta{order:order,id:GlobalPortID{sid:descriptor.sid,pid:port},bits:cfg.bits_per_beat,
                 transposed:cfg.transposed,st:0,lt:0,last:True,emptyEnd:True});
-            storeOrders.enq(order);slots_added<=1;
+            if(lastStoreOrder != tagged Valid order) begin
+                storeOrders.enq(order);
+                Bit#(MAX_STREAM_IDS_PER_TYPE) ebits=emptyPendingMask;ebits[order]=1;emptyPendingMask<=ebits;
+            end
+            lastStoreOrder <= tagged Invalid;
+            slots_added<=1;
             Bit#(MAX_STREAM_IDS_PER_TYPE) bits=pending;bits[order]=0;pending<=bits;
-            first<=True;
+            Bit#(MAX_STREAM_IDS_PER_TYPE) fbits=firstMask;fbits[order]=1;firstMask<=fbits;
         end else if(carry) begin
             if(remaining>1) begin
-                remaining<=remaining-1;
+                remainingTable.upd(order,remaining-1);
                 if(cfg.start matches tagged IndexedRange .k) begin
                     if(runBase>maxBound-k.position_stride) $fatal(1,"prefetch KV overflow");
-                    runBase<=runBase+k.position_stride;
+                    runBaseTable.upd(order,runBase+k.position_stride);
                 end
-            end else walkActive<=False;
+            end else begin
+                Bit#(MAX_STREAM_IDS_PER_TYPE) wbits=walkActiveMask;wbits[order]=0;walkActiveMask<=wbits;
+            end
         end
+    endrule
+
+    rule do_rewind (rewindRem != 0);
+        AddressStreamCfg scfg = descriptors.sub(rewindOrder).stream;
+        Vector#(8, UInt#(32)) cur = indexTable.sub(rewindOrder);
+        if (pending[rewindOrder] == 0) begin
+            for (Integer d = 0; d < 8; d = d + 1)
+                cur[d] = (scfg.shape[d] > 0) ? (scfg.shape[d] - 1) : 0;
+            Bit#(MAX_STREAM_IDS_PER_TYPE) pbits = pending; pbits[rewindOrder] = 1; pending <= pbits;
+        end else begin
+            Bool borrow = True;
+            for (Integer d = 7; d >= 0; d = d - 1) begin
+                if (borrow && scfg.shape[d] > 0) begin
+                    if (cur[d] > 0) begin
+                        cur[d] = cur[d] - 1;
+                        borrow = False;
+                    end else begin
+                        cur[d] = scfg.shape[d] - 1;
+                    end
+                end
+            end
+        end
+        indexTable.upd(rewindOrder, cur);
+        if (rewindRem == 1 && cur == replicate(0)) begin
+            Bit#(MAX_STREAM_IDS_PER_TYPE) obits = oooPrefetchedMask;
+            obits[rewindOrder] = 0;
+            oooPrefetchedMask <= obits;
+            Bit#(MAX_STREAM_IDS_PER_TYPE) fbits = firstMask;
+            fbits[rewindOrder] = 1;
+            firstMask <= fbits;
+        end
+        rewindRem <= rewindRem - 1;
     endrule
 
     Vector#(2,Put#(ChannelMessageBits)) triggerPorts;
@@ -287,8 +386,15 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
         if(d.stream.transposed && d.stream.bits_per_beat!=fromInteger(valueOf(SizeOf#(Tile))))
             $fatal(1,"prefetch transpose requires full tile");
         descriptors.upd(d.order,d);
+        orderSids[d.order] <= d.sid;
+        indexTable.upd(d.order,replicate(0));
         Bit#(MAX_STREAM_IDS_PER_TYPE) bits=present; bits[d.order]=1;
+        Bit#(MAX_STREAM_IDS_PER_TYPE) sbits=selfStartMask; sbits[d.order]=(d.stream.start==tagged Self) ? 1 : 0;
+        Bit#(MAX_STREAM_IDS_PER_TYPE) rbits=raggedMask; rbits[d.order]=addressStreamRagged(d.stream) ? 1 : 0;
+        Bit#(MAX_STREAM_IDS_PER_TYPE) fbits=firstMask; fbits[d.order]=1;
         present<=bits;pending<=bits;
+        selfStartMask<=sbits;raggedMask<=rbits;firstMask<=fbits;
+        if (addressStreamRagged(d.stream)) preparation.enq(d.order);
     endmethod
     method Action start() if(!running);
 `ifdef IO_ASYNC_DIAGNOSTICS
@@ -317,7 +423,7 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
     endmethod
 
     method PrefetchOrder request_order=order;
-    method Bit#(8) request_phase=pending!=0 ? descriptor.phase : '1;
+    method Bit#(8) request_phase=hasReady ? descriptor.phase : '1;
     method Action read_grant(Bool allowed,Bit#(8) phase);
         grant<=allowed;grantPhase<=phase;
     endmethod
@@ -374,9 +480,17 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
             if (cfg.scalar_metadata) lt = 0;
             PortID port=0;
             if(cfg.direction matches tagged Read .r) port=zeroExtend(r.output_idx);
-            responses.enq(PrefetchResponseMeta{id:GlobalPortID{sid:descriptor.sid,pid:port},bits:cfg.bits_per_beat,
+            responses.enq(PrefetchResponseMeta{order:order,id:GlobalPortID{sid:descriptor.sid,pid:port},bits:cfg.bits_per_beat,
                 transposed:cfg.transposed,st:st,lt:cfg.scalar_metadata ? 0 : lt,last:selfStart && last,emptyEnd:False});
-            if(first) storeOrders.enq(order);
+            if(lastStoreOrder != tagged Valid order) begin
+                storeOrders.enq(order);
+            end
+            lastStoreOrder <= (last && selfStart) ? tagged Invalid : tagged Valid order;
+            if(order != triggerOrder && selfStart && raggedMask[order] == 0) begin
+                Bit#(MAX_STREAM_IDS_PER_TYPE) obits = oooPrefetchedMask;
+                obits[order] = 1;
+                oooPrefetchedMask <= obits;
+            end
             slots_added<=needed;
             responsesPending[1]<=responsesPending[1]+1;
             Vector#(8,UInt#(32)) next=index;
@@ -385,17 +499,20 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
                 if(index[d]==ext[d]-1) next[d]=0;
                 else begin next[d]=index[d]+1;carry=False;end
             end
-            index<=next;first<=selfStart && last;
+            indexTable.upd(order,next);
+            Bit#(MAX_STREAM_IDS_PER_TYPE) fbits=firstMask;fbits[order]=(selfStart && last) ? 1 : 0;firstMask<=fbits;
             if(last && selfStart) begin
-                Bit#(MAX_STREAM_IDS_PER_TYPE) remaining=pending;remaining[order]=0;pending<=remaining;
+                Bit#(MAX_STREAM_IDS_PER_TYPE) rem=pending;rem[order]=0;pending<=rem;
             end else if(last) begin
                 if(remaining>1) begin
-                    remaining<=remaining-1;
+                    remainingTable.upd(order,remaining-1);
                     if(cfg.start matches tagged IndexedRange .k) begin
                         if(runBase>maxBound-k.position_stride) $fatal(1,"prefetch KV overflow");
-                        runBase<=runBase+k.position_stride;
+                        runBaseTable.upd(order,runBase+k.position_stride);
                     end
-                end else walkActive<=False;
+                end else begin
+                    Bit#(MAX_STREAM_IDS_PER_TYPE) wbits=walkActiveMask;wbits[order]=0;walkActiveMask<=wbits;
+                end
             end
             return AddressRequest{address:truncate(address),bits:cfg.bits_per_beat,data:0,write:False
 `ifdef RAMULATOR_IO
@@ -416,6 +533,7 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
     interface Get store_context;
         method ActionValue#(PrefetchDescriptor) get;
             let n=storeOrders.first;storeOrders.deq;
+            Bit#(MAX_STREAM_IDS_PER_TYPE) ebits=emptyPendingMask;ebits[n]=0;emptyPendingMask<=ebits;
             return descriptors.sub(n);
         endmethod
     endinterface
@@ -444,12 +562,36 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
     endinterface
     method Bool issued(PrefetchOrder n)=running && present[n]==1 && pending[n]==0;
     method Bool has_unissued=pending!=0;
-    method Bool done=running && pending==0 && slots==0 && !storeOrders.notEmpty;
+    method Bool request_is_ooo=hasReady && order!=triggerOrder;
+    method Bool in_order_ready=hasReady && order==triggerOrder;
+    method Maybe#(StreamID) last_ooo_sid=(running && activeOooMask!=0) ? tagged Valid orderSids[latest(activeOooMask)] : tagged Invalid;
+    method Maybe#(StreamID) highest_loaded_sid_after(PrefetchOrder exec_order, Bit#(MAX_STREAM_IDS_PER_TYPE) loaded);
+        UInt#(TAdd#(1, TLog#(MAX_STREAM_IDS_PER_TYPE))) shiftAmt = zeroExtend(exec_order) + 1;
+        Bit#(MAX_STREAM_IDS_PER_TYPE) allOnes = '1;
+        Bit#(MAX_STREAM_IDS_PER_TYPE) afterMask = allOnes << shiftAmt;
+        Bit#(MAX_STREAM_IDS_PER_TYPE) candMask = present & loaded & selfStartMask & ~raggedMask & afterMask;
+        return (running && candMask != 0) ? tagged Valid orderSids[latest(candMask)] : tagged Invalid;
+    endmethod
+    method Bool can_rewind=running && rewindRem==0 && slots==0 && responsesPending[0]==0 && !storeOrders.notEmpty;
+    method ActionValue#(Maybe#(PrefetchOrder)) rewind_sid(StreamID sid, UInt#(16) count) if (running && rewindRem==0 && slots==0 && responsesPending[0]==0 && !storeOrders.notEmpty);
+        Maybe#(PrefetchOrder) matchedOrder = tagged Invalid;
+        for (Integer i = 0; i < valueOf(MAX_STREAM_IDS_PER_TYPE); i = i + 1)
+            if (present[i] == 1 && orderSids[i] == sid)
+                matchedOrder = tagged Valid fromInteger(i);
+        if (count != 0 &&& matchedOrder matches tagged Valid .mo) begin
+            rewindOrder <= mo;
+            rewindRem <= count;
+            return tagged Valid mo;
+        end else begin
+            return tagged Invalid;
+        end
+    endmethod
+    method Bool done=running && rewindRem==0 && pending==0 && slots==0 && !storeOrders.notEmpty;
     interface triggers=triggerPorts;
-    method Maybe#(StreamID) trigger_owner=running && pending!=0 && !selfStart ? tagged Valid descriptor.sid : tagged Invalid;
+    method Maybe#(StreamID) trigger_owner=running && pending!=0 && !trigSelfStart ? tagged Valid trigDescriptor.sid : tagged Invalid;
     method Maybe#(LocalPortID) trigger_port0;
         Maybe#(LocalPortID) port=tagged Invalid;
-        case(cfg.start) matches
+        case(trigCfg.start) matches
             tagged Pulse .p:port=tagged Valid p.input_idx;
             tagged IndexedPulse .p:port=tagged Valid p.input_idx;
             tagged Address .p:port=tagged Valid p.input_idx;
@@ -460,13 +602,17 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
     endmethod
     method Maybe#(LocalPortID) trigger_port1;
         Maybe#(LocalPortID) port=tagged Invalid;
-        if(cfg.start matches tagged IndexedRange .k) port=tagged Valid k.len_in_idx;
+        if(trigCfg.start matches tagged IndexedRange .k) port=tagged Valid k.len_in_idx;
         return port;
     endmethod
     method Action storage_space(UInt#(32) freeSlots);available<=freeSlots;endmethod
     method UInt#(16) request_quota=descriptor.quota;
+    method Maybe#(UInt#(16)) request_ooo_quota=descriptor.ooo_quota;
     method UInt#(32) reserved_slots=slots;
     method Int#(32) request_file_id=cfg.file_path_id;
     method Bool request_scalar_metadata=cfg.scalar_metadata;
+    method Bit#(MAX_STREAM_IDS_PER_TYPE) empty_pending_orders=emptyPendingMask;
+    method PrefetchOrder trigger_order=triggerOrder;
+    method Action trigger_ctx_room(Bool ok); trigCtxRoom <= ok; endmethod
 endmodule
 endpackage

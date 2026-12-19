@@ -11,7 +11,10 @@
 #define STOP_TOKEN_C  4
 #define OFFCHIP_FRPS_C  8
 #define OFFCHIP_SETS_C  1024
-#define BFS_DEPTH_C     2
+`ifndef PMU_BFS_DEPTH
+`define PMU_BFS_DEPTH 2
+`endif
+#define BFS_DEPTH_C     `PMU_BFS_DEPTH
 #define OFFCHIP_LATENCY_C  4
 `ifdef NODE_LAYOUT
 // A design's tile map, compiled per node class (see designs/README.md).

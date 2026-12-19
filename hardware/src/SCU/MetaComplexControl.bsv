@@ -81,9 +81,9 @@ function MetaDecision metaComplexControl(MetaInstruction c, MetaState s,
         // End stays upstream, removing any need for a buffered message.
         MetaGridChunk: begin
             Bool origin = s.r[0] == 0 && s.r[1] == 0 && s.r[2] == 0;
-            Bool col_last = s.r[2] + 1 == c.parameters[1];
-            Bool row_last = s.r[1] + 1 == c.parameters[2];
-            Bool last = col_last && row_last && s.r[0] + 1 == c.parameters[0];
+            Bool col_last = s.r[2] + 1 >= c.parameters[1];
+            Bool row_last = s.r[1] + 1 >= c.parameters[2];
+            Bool last = col_last && row_last && s.r[0] + 1 >= c.parameters[0];
             Bool closing_end = h[0].valid && h[0].end_token;
             Bool padding = s.phase != 0 || (closing_end && !origin && !last);
             if (h[0].valid && padding) begin
