@@ -1234,21 +1234,29 @@ fn plan_upstream_splices_with_index(
             let Some(ch) = data_input(cur) else { break };
             let Some(&up) = index.ch_to_prod.get(&ch) else { break };
             let up_g = index.node_to_group[up];
+            let cur_g = index.node_to_group[cur];
             if up_g == usize::MAX { break; }
             if group_ctxs[up_g] != c.prod_ctx { break; }
-            if let Some(v) = static_vol(up) {
-                if v.saturating_mul(2) <= full_vol
-                    && best.map_or(true, |(bv, ..)| v < bv)
-                {
-                    planned_cuts.push(ch);
-                    let group = &safe_packed[up_g];
-                    let ports_fit = fits_with_cuts_fast(
-                        all_nodes, index, &mut port_checker, &mut token_buf,
-                        &group.1, &group.2, 4, &planned_cuts,
-                    );
-                    planned_cuts.pop();
-                    if ports_fit {
-                        best = Some((v, ch, up, cur, chain.len()));
+            // Never splice a boundary PMU onto an intra-group edge (`up_g == cur_g`,
+            // e.g. `mmu1 -> cu1(Accum)` inside `MATMUL_2BUF_1BUF`): cutting an
+            // internal wire creates an external 2-cycle (`group -> PMU(rank=15) ->
+            // same group`) that spills every partial product over the NoC and back
+            // at 21-26 CC/tile (and still holds `group` across the boundary).
+            if up_g != cur_g {
+                if let Some(v) = static_vol(up) {
+                    if v.saturating_mul(2) <= full_vol
+                        && best.map_or(true, |(bv, ..)| v < bv)
+                    {
+                        planned_cuts.push(ch);
+                        let group = &safe_packed[up_g];
+                        let ports_fit = fits_with_cuts_fast(
+                            all_nodes, index, &mut port_checker, &mut token_buf,
+                            &group.1, &group.2, 4, &planned_cuts,
+                        );
+                        planned_cuts.pop();
+                        if ports_fit {
+                            best = Some((v, ch, up, cur, chain.len()));
+                        }
                     }
                 }
             }
