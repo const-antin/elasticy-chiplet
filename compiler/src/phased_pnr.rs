@@ -443,6 +443,50 @@ pub fn fix_step_parallelize_binary_map_st(nodes: &mut Vec<Box<dyn Node>>) -> usi
     fixed
 }
 
+/// When `visit_accum_retile_col_vector` lowers a col-vector `AccumRetile` (e.g.
+/// `Tile(1, 1) -> Tile(1, 32)` for sparse-attention `score_vecs`) into
+/// `Reshape(split_dim=2, chunk_size=16) -> Bufferize(rank=2, accum_rank=4,
+/// accum_fn=RetileCol)`, each 16-element physical column tile closes with
+/// `st = 2` (from `npDrain(4) - 1 = 2`) and the logical tile closes with
+/// `st >= 5`. A downstream `TopKMultihot` row-gather `AccumRetile(bf16_rows=true,
+/// rank=2)` then flushes on every single physical tile (`st = 2 >= 2`) instead
+/// of gathering all physical tiles of the logical vector, firing `TOPK_MULTIHOT`
+/// twice and emitting 2× block IDs. Bumping its gather `rank` to `3` gathers
+/// all `st = 2` physical tiles and flushes once on the `st >= 3` logical close.
+pub fn fix_retile_col_accum_retile_rank(nodes: &mut Vec<Box<dyn Node>>) -> usize {
+    use crate::compiler::graph::nodes::{AccumRetile, Bufferize, BufferizeAccumFn};
+
+    let mut retile_col_outputs: HashSet<ChannelID> = HashSet::new();
+    for node in nodes.iter() {
+        if let Some(buf) = node.as_any().downcast_ref::<Bufferize>() {
+            if matches!(buf.accum_fn, Some(BufferizeAccumFn::RetileCol))
+                && buf.rank == 2
+                && buf.accum_rank == Some(4)
+            {
+                for &ch in &buf.data_outputs {
+                    retile_col_outputs.insert(ch);
+                }
+            }
+        }
+    }
+    if retile_col_outputs.is_empty() {
+        return 0;
+    }
+    let mut fixed = 0usize;
+    for node in nodes.iter_mut() {
+        if let Some(ar) = node.as_any_mut().downcast_mut::<AccumRetile>() {
+            if ar.bf16_rows && ar.rank == 2 && retile_col_outputs.contains(&ar.input) {
+                ar.rank = 3;
+                fixed += 1;
+            }
+        }
+    }
+    if fixed > 0 {
+        println!("[pnr] RetileCol -> AccumRetile rank fix applied to {fixed} node(s)");
+    }
+    fixed
+}
+
 /// Each packed group's context: the `meta.context` of its first node that
 /// has one (a group is only ever built from same-context nodes, so any
 /// node's context would do).

@@ -33,10 +33,10 @@ use compiler::compiler::passes::{
 };
 use compiler::phased_pnr::{
     PackedPhaseGraph, PhaseSpec, apply_protobuf_colors, compute_group_ctxs,
-    derive_phases_from_color_dag, fix_step_parallelize_binary_map_st, phase_concat,
-    phase_declared, place_packed_phases, propagate_contexts,
-    push_straddling_broadcast_to_consumer, rewrite_singleton_repeat_bufferize,
-    validate_declared_phases,
+    derive_phases_from_color_dag, fix_retile_col_accum_retile_rank,
+    fix_step_parallelize_binary_map_st, phase_concat, phase_declared,
+    place_packed_phases, propagate_contexts, push_straddling_broadcast_to_consumer,
+    rewrite_singleton_repeat_bufferize, validate_declared_phases,
 };
 use compiler::step_perf_parser::{
     load_graph_before_downtile_with_groups_phases_and_options, GraphLoadOptions,
@@ -151,6 +151,7 @@ fn run_pipeline(
         nodes = EliminateSingletonBroadcastPass::run(nodes);
         rewrite_singleton_repeat_bufferize(&mut nodes);
         fix_step_parallelize_binary_map_st(&mut nodes);
+        fix_retile_col_accum_retile_rank(&mut nodes);
 
         propagate_contexts(&mut nodes);
 
