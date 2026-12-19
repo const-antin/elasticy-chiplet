@@ -164,6 +164,17 @@ def build_model(repo: Path, directory: Path, grid_n: int, opt_level: int, scalar
                     '--jobs', os.environ.get('DAM_BUILD_JOBS', str(os.cpu_count() or 1))], check=True)
 
 
+def use_psg_tiles(transport_mode: str, *, cache_memory: bool = False,
+                  l2_node: bool = False, composed_service: bool = False) -> bool:
+    """Default to synthesized router+PSG tile boundaries on hybrid regular-PMU builds."""
+    raw = os.environ.get('DAM_PSG_TILES')
+    if raw is not None:
+        if raw not in ('0', '1'):
+            raise ValueError('DAM_PSG_TILES must be 0 or 1')
+        return raw == '1'
+    return transport_mode == 'hybrid' and not cache_memory and not l2_node and not composed_service
+
+
 def model_identity(repo: Path, grid_n: int, opt_level: int, scalar_bits: int = 1, link_mode: str = 'ordinary',
                    node_class: str | None = None, *, design_path: Path | None = None,
                    transport_mode: str = 'legacy', grid_x: int = 2, grid_y: int = 2,
@@ -190,7 +201,7 @@ def model_identity(repo: Path, grid_n: int, opt_level: int, scalar_bits: int = 1
     # variants are run-time settings (DAM_RUNTIME_KNOBS), not identity.
     if cache_memory:
         identity['cache_memory'] = True
-    if os.environ.get('DAM_PSG_TILES') == '1':
+    if use_psg_tiles(transport_mode, cache_memory=cache_memory, l2_node=l2_node, composed_service=upper_node):
         identity['psg_tile_boundaries'] = True
     streaming_setup = os.environ.get('DAM_HYBRID_STREAMING_SETUP', '0')
     if streaming_setup not in ('0', '1'):
