@@ -69,14 +69,17 @@ module mkVCCreditRoutingTest(Empty);
     Reg#(UInt#(32)) scenario <- mkReg(0);
     Stmt test = seq
         for (vc <= 0; vc < 4; vc <= vc + 1) seq
-            for (scenario <= 0; scenario < 12; scenario <= scenario + 1) seq
+            for (scenario <= 0; scenario < 20; scenario <= scenario + 1) seq
                 action
-                    // 0..3: all diagonal injections, expected north/south.
-                    // 4..7: north/south inputs turn west/east at destination Y.
-                    // 8..11: arrival from every direction ejects to each port.
+                    // 0..3:   XY data (route_yx=False) -> inverse YX credit diagonal -> north/south.
+                    // 4..7:   XY data (route_yx=False) -> inverse YX north/south turn -> west/east.
+                    // 8..11:  arrival from every direction ejects to each port.
+                    // 12..15: YX data (route_yx=True)  -> inverse XY credit diagonal -> west/east.
+                    // 16..19: YX data (route_yx=True)  -> inverse XY west/east turn -> north/south.
+                    Bool is_yx = (scenario >= 12);
                     VCCreditFlit f = VCCreditFlit {
-                        vc: truncate(pack(vc)), eject_port: truncate(pack(vc)),
-                        src_x: 4, src_y: 5, x: 4, y: 5, data: ?
+                        vc: truncate(pack(vc)), source_port: 0, eject_port: truncate(vc),
+                        src_x: 4, src_y: 5, x: 4, y: 5, route_yx: is_yx, data: ?
                     };
                     if (scenario < 4) begin
                         f.x = (scenario % 2 == 0) ? 2 : 6;
@@ -90,24 +93,36 @@ module mkVCCreditRoutingTest(Empty);
                         if (scenario < 6) r.put_top_a(f);
                         else r.put_bottom_a(f);
                     end
-                    else begin
+                    else if (scenario < 12) begin
                         expected_port <= truncate(pack(4 + vc));
                         if (scenario == 8) r.put_top_a(f);
                         else if (scenario == 9) r.put_bottom_a(f);
                         else if (scenario == 10) r.put_left_a(f);
                         else r.put_right_a(f);
                     end
+                    else if (scenario < 16) begin
+                        f.x = (scenario % 2 == 0) ? 2 : 6;
+                        f.y = (scenario < 14) ? 3 : 7;
+                        expected_port <= (scenario % 2 == 0) ? 2 : 3;
+                        r.ext_in[vc].enq(f);
+                    end
+                    else begin
+                        f.y = (scenario % 2 == 0) ? 3 : 7;
+                        expected_port <= (scenario % 2 == 0) ? 0 : 1;
+                        if (scenario < 18) r.put_left_a(f);
+                        else r.put_right_a(f);
+                    end
                     expected_flit <= f;
-                    $display("CASE vc=%0d scenario=%0d", vc, scenario);
+                    $display("CASE vc=%0d scenario=%0d yx=%0d", vc, scenario, pack(is_yx));
                 endaction
                 // Exercise retained flits while the receiver withholds ack.
                 delay(5);
                 accept <= True;
-                await(received == (vc * 12 + scenario + 1));
+                await(received == (vc * 20 + scenario + 1));
                 accept <= False;
             endseq
         endseq
-        $display("PASS credit YX routing: 48 cases, all VCs, turns and ejection");
+        $display("PASS inverse credit XY/YX routing: 80 cases, all VCs, turns and ejection");
         $finish(0);
     endseq;
     mkAutoFSM(test);

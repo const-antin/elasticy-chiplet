@@ -73,15 +73,16 @@ module mkHandshakeFabricBridge#(
         UInt#(8) c = 0;
         Bool terminate = False;
         Location tloc = Location { x: 0, y: 0 };
+        Bool ryx = False;
         case (rc) matches
-            tagged Tag_Request .r:   begin tgt = r.request_id; c = r.ctr; tloc = r.target_location; end
-            tagged Tag_Terminate .r: begin tgt = r.request_id; c = r.ctr; terminate = True; tloc = r.target_location; end
+            tagged Tag_Request .r:   begin tgt = r.request_id; c = r.ctr; tloc = r.target_location; ryx = r.route_yx; end
+            tagged Tag_Terminate .r: begin tgt = r.request_id; c = r.ctr; terminate = True; tloc = r.target_location; ryx = r.route_yx; end
         endcase
         ChannelMessageRequestType crt = ChannelMessageRequestType { location: loc, ctr: c, requester_port: p, target_location: tloc };
         ChannelMessage cm = ChannelMessage {
             body: terminate ? tagged Tag_Terminate crt : tagged Tag_Request crt,
             id: tgt };
-        ctrl_out.enq(DataWithTarget { x: tloc.x, y: tloc.y, data: pack(cm) });
+        ctrl_out.enq(DataWithTarget { x: tloc.x, y: tloc.y, route_yx: ryx, data: pack(cm) });
     endrule
 
     // Leg C (egress): target input handshake -> requester.
@@ -92,7 +93,7 @@ module mkHandshakeFabricBridge#(
                 responder_location: r.location,
                 requester_port: r.request.requester_port };
             ChannelMessage cm = ChannelMessage { body: tagged Tag_Response crt, id: r.request.request_id };
-            ctrl_out.enq(DataWithTarget { x: r.request.location.x, y: r.request.location.y, data: pack(cm) });
+            ctrl_out.enq(DataWithTarget { x: r.request.location.x, y: r.request.location.y, route_yx: !r.request.route_yx, data: pack(cm) });
         end
     endrule
 
@@ -114,7 +115,7 @@ module mkHandshakeFabricBridge#(
         ChannelMessage cm = unpack(fabric_get_ctrl.dataout());
         if (cm.body matches tagged Tag_Response .rsp)
             all_poh[rsp.requester_port].put_response(tagged Tag_Response Response {
-                request: RequestType { request_id: cm.id, location: loc, ctr: 0, requester_port: rsp.requester_port, target_location: loc },
+                request: RequestType { request_id: cm.id, location: loc, ctr: 0, requester_port: rsp.requester_port, target_location: loc, route_yx: False },
                 location: rsp.responder_location });
         fabric_get_ctrl.ack();
     endrule

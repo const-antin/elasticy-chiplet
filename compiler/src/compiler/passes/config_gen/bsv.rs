@@ -532,6 +532,17 @@ impl ConvertPackedToDynamicBluespecPass {
         groups: &Vec<(String, Vec<usize>, Vec<NodeType>)>,
         placement: &HashMap<usize, (usize, usize)>,
     ) {
+        let empty_routes = HashMap::new();
+        self.convert_to_bluespec_with_routes(nodes, groups, placement, &empty_routes);
+    }
+
+    pub fn convert_to_bluespec_with_routes(
+        &mut self,
+        nodes: &Vec<Box<dyn Node>>,
+        groups: &Vec<(String, Vec<usize>, Vec<NodeType>)>,
+        placement: &HashMap<usize, (usize, usize)>,
+        route_yx: &HashMap<(usize, usize), bool>,
+    ) {
         for node in nodes {
             assert!(!node.as_any().is::<nodes::Scan>(),
                 "PackedConfigs.bsv: Scan {} was not lowered into hardware operators", node.get_id());
@@ -741,6 +752,7 @@ impl ConvertPackedToDynamicBluespecPass {
             dst_sid: u32,
             dst_x: usize,
             dst_y: usize,
+            route_yx: bool,
             src_gid: usize,
         }
         #[derive(serde::Serialize)]
@@ -1036,9 +1048,10 @@ impl ConvertPackedToDynamicBluespecPass {
                     // sid->location table; placement maps group id -> (row, col).
                     let &(drow, dcol) = placement.get(&dg)
                         .unwrap_or_else(|| panic!("target group {} (from group {}) has no placement", dg, sid));
+                    let is_yx = route_yx.get(&(sid, dg)).copied().unwrap_or(false);
                     *slot = format!(
-                        "tagged Valid TargetLoc{{ gpid: GlobalPortID{{ sid: StreamID{{ id:{}, compute_type:{} }}, pid: {} }}, location: Location{{ x: fromInteger({}), y: fromInteger({}) }} }}",
-                        typed_sid, group_ctoks[dg], dst_pid, dcol, drow
+                        "tagged Valid TargetLoc{{ gpid: GlobalPortID{{ sid: StreamID{{ id:{}, compute_type:{} }}, pid: {} }}, location: Location{{ x: fromInteger({}), y: fromInteger({}) }}, route_yx: {} }}",
+                        typed_sid, group_ctoks[dg], dst_pid, dcol, drow, bsv_bool(is_yx)
                     );
 
                     // Record the destination GlobalPortID -> correlation tag so
@@ -1053,6 +1066,7 @@ impl ConvertPackedToDynamicBluespecPass {
                         dst_sid: typed_sid,
                         dst_x: dcol,
                         dst_y: drow,
+                        route_yx: is_yx,
                         src_gid: sid,
                     });
                 }

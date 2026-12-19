@@ -145,7 +145,7 @@ module mkRoutingTranslator#(
 
             ChannelMessage cm = unpack(in.fst);
             if (in.snd) begin 
-                return DataWithTarget {data: in.fst, x: 0, y: 0};
+                return DataWithTarget {data: in.fst, x: 0, y: 0, route_yx: False};
             end 
             // Explicit NoC neighbor-to-neighbor routing
             // else if (cm.body matches tagged Tag_NoC .p) begin
@@ -153,7 +153,7 @@ module mkRoutingTranslator#(
             // end 
             // Normal stream-based routing via lookup
             else begin
-                return DataWithTarget {data: in.fst, x: store_target.Tag_Entry.x, y: store_target.Tag_Entry.y};
+                return DataWithTarget {data: in.fst, x: store_target.Tag_Entry.x, y: store_target.Tag_Entry.y, route_yx: False};
             end 
         endmethod 
     endinterface 

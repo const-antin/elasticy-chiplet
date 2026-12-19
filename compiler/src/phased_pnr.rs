@@ -3747,6 +3747,7 @@ pub fn place_packed_phases(
 
     let mut fabric = placer::default_fabric();
     let mut placed_positions: HashMap<usize, (usize, usize)> = HashMap::new();
+    let mut route_yx_map: HashMap<(usize, usize), bool> = HashMap::new();
     let mut tile_slot_count: HashMap<(usize, usize), usize> = HashMap::new();
     let stream_slot_cap: usize = std::env::var("HWSIM_MAX_STREAM_IDS_PER_TYPE")
         .ok()
@@ -3981,11 +3982,34 @@ pub fn place_packed_phases(
             placer::apply_scan_refinement(&problem,&scans,&mut result,&scan_config);
         }
 
+        let route_yx_flags = placer::optimize_xy_yx_routes(&problem, &result.state);
+        let yx_flipped = route_yx_flags.iter().filter(|&&b| b).count();
+        for (ci, conn) in problem.connections.iter().enumerate() {
+            let is_yx = route_yx_flags[ci];
+            route_yx_map.insert((new_to_old[conn.src], new_to_old[conn.dst]), is_yx);
+        }
+
         result.write_dot_files(&format!("{output_name_phase}_placement"), &problem);
         // Per-phase annealing IDs are dense local IDs; codegen uses global IDs.
         let identity_file = format!("{output_name_phase}_placement.json");
         let mut placement_json: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(&identity_file).expect("read placement JSON")).unwrap();
+        if let Some(conns_arr) = placement_json["connections"].as_array_mut() {
+            for (ci, c_val) in conns_arr.iter_mut().enumerate() {
+                if let Some(&is_yx) = route_yx_flags.get(ci) {
+                    c_val["route_yx"] = serde_json::json!(is_yx);
+                }
+            }
+        }
+        placement_json["routing"] = serde_json::json!(
+            if std::env::var("HWSIM_XY_YX_ROUTING").as_deref() == Ok("0") { "XY" } else { "XY/YX" }
+        );
+        if yx_flipped > 0 {
+            println!(
+                "Phase '{phase_name}' XY/YX router: {yx_flipped}/{} connections routed YX",
+                route_yx_flags.len()
+            );
+        }
         for state in ["initial", "final"] {
             for g in placement_json[state]["groups"].as_array_mut().unwrap() {
                 let local = g["id"].as_u64().unwrap() as usize;
@@ -4031,7 +4055,7 @@ pub fn place_packed_phases(
         for &nid in ids { all_nodes[nid].get_meta_mut().context = Some(group_phase[gid]); }
     }
     run_bluespec_codegen(&output_name, physical_tile_size, &all_nodes,
-        &safe_packed, Some(&placed_positions));
+        &safe_packed, Some(&placed_positions), Some(&route_yx_map));
     println!("Codegen: PackedConfigs.bsv written to {out_dir}/");
 }
 
@@ -4042,9 +4066,12 @@ fn run_bluespec_codegen(
     nodes: &NodeVec,
     packed_groups: &PackedGroups,
     placement: Option<&std::collections::HashMap<usize, (usize, usize)>>,
+    route_yx: Option<&std::collections::HashMap<(usize, usize), bool>>,
 ) {
     let empty = std::collections::HashMap::new();
+    let empty_routes = std::collections::HashMap::new();
     let placement = placement.unwrap_or(&empty);
+    let route_yx = route_yx.unwrap_or(&empty_routes);
 
     // Templates (Reconfigurable_*.bsv) are hand-maintained; only PackedConfigs.bsv
     // is generated here.
@@ -4052,7 +4079,7 @@ fn run_bluespec_codegen(
         physical_tile_size,
         file_name.replace(".pb", "").to_string() + "/",
     );
-    packed_pass.convert_to_bluespec(nodes, packed_groups, placement);
+    packed_pass.convert_to_bluespec_with_routes(nodes, packed_groups, placement, route_yx);
 }
 
 #[cfg(test)]

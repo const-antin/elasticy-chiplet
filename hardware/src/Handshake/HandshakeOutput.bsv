@@ -71,6 +71,7 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
     Reg#(Maybe#(GlobalPortID)) current_config <- mkReg(tagged Invalid);
     // Physical location of the target, supplied at compile time via the config target.
     Reg#(Location) target_loc <- mkReg(Location { x: 0, y: 0 });
+    Reg#(Bool) target_route_yx <- mkReg(False);
     Reg#(Bool) saw_end_token <- mkReg(False);
     Reg#(Bool) completed <- mkReg(False);
 
@@ -88,7 +89,8 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
                     state[0] <= tagged WaitingForResponse;
                     request_to_scheduler.enq(tagged Tag_Request RequestType {
                         request_id: target, location: active_location, ctr: 0,
-                        requester_port: 0, target_location: target_loc });
+                        requester_port: 0, target_location: target_loc,
+                        route_yx: target_route_yx });
                 end
 `else
                 if (!completed &&& input_wire matches tagged Valid .in) begin
@@ -97,7 +99,7 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
                     current_config <= tagged Valid as_channel_message(in).id;
                     // requester_port is stamped by the group-level control injector (which knows this handshake's port index).
                     // target_location comes from the config target so the scheduler can route without a stored sid->location table.
-                    request_to_scheduler.enq(tagged Tag_Request RequestType { request_id: as_channel_message(in).id, location: active_location, ctr: 0, requester_port: 0, target_location: target_loc });
+                    request_to_scheduler.enq(tagged Tag_Request RequestType { request_id: as_channel_message(in).id, location: active_location, ctr: 0, requester_port: 0, target_location: target_loc, route_yx: target_route_yx });
                     `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Enqueued request for target %d", as_channel_message(in).id));
                 end
 `endif
@@ -111,14 +113,14 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
                     state[0] <= tagged Configured target_loc;
                     `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Output State transition: WaitingForResponse -> Configured"));
                     if (input_wire matches tagged Valid .in) begin
-                        output_wire <= tagged Valid DataWithPTarget { data: pack(in), x: target_loc.x, y: target_loc.y };
+                        output_wire <= tagged Valid DataWithPTarget { data: pack(in), x: target_loc.x, y: target_loc.y, route_yx: target_route_yx };
                     end
                     response_fifo.deq();
                 end
             end
             tagged Configured .location: begin
                 if (input_wire matches tagged Valid .in) begin
-                    output_wire <= tagged Valid DataWithPTarget { data: pack(in), x: location.x, y: location.y };
+                    output_wire <= tagged Valid DataWithPTarget { data: pack(in), x: location.x, y: location.y, route_yx: target_route_yx };
                 end
             end
         endcase
@@ -157,8 +159,12 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
             tagged Valid .t: begin
                 current_config <= tagged Valid t.gpid;
                 target_loc <= t.location;
+                target_route_yx <= t.route_yx;
             end
-            tagged Invalid: current_config <= tagged Invalid;
+            tagged Invalid: begin
+                current_config <= tagged Invalid;
+                target_route_yx <= False;
+            end
         endcase
         saw_end_token <= False;
         completed <= False;

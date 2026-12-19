@@ -4674,6 +4674,159 @@ pub fn write_group_phase_dot(
 // TESTS
 // ============================================================================
 
+/// Post-placement 1-bit `XY / YX` routing optimizer.
+///
+/// For each connection in `problem.connections`, chooses `false` (XY: X-first) or
+/// `true` (YX: Y-first) to minimize peak link congestion, overflow above `cap = 4`,
+/// and quadratic link-load imbalance without adding any wirelength hops.
+/// For hierarchical chiplets with `comm_offset`, cross-chiplet edges are split into
+/// `(src -> comm_src)` and `(comm_dst -> dst)` segments using the same single routing
+/// bit (matching `HybridVCTypes.bsv`'s `hybridRoute` + `hybridUpperRoute`).
+pub fn optimize_xy_yx_routes(problem: &PlacementProblem, state: &PlacementState) -> Vec<bool> {
+    let n = problem.connections.len();
+    let mut flags = vec![false; n];
+    if n == 0 || std::env::var("HWSIM_XY_YX_ROUTING").as_deref() == Ok("0") {
+        return flags;
+    }
+
+    type LocalLink = (usize, usize, usize, usize);
+    fn append_xy(r0: usize, c0: usize, r1: usize, c1: usize, out: &mut Vec<LocalLink>) {
+        let (mut r, mut c) = (r0, c0);
+        while c != c1 {
+            let nc = if c1 > c { c + 1 } else { c - 1 };
+            out.push((r, c, r, nc));
+            c = nc;
+        }
+        while r != r1 {
+            let nr = if r1 > r { r + 1 } else { r - 1 };
+            out.push((r, c, nr, c));
+            r = nr;
+        }
+    }
+    fn append_yx(r0: usize, c0: usize, r1: usize, c1: usize, out: &mut Vec<LocalLink>) {
+        let (mut r, mut c) = (r0, c0);
+        while r != r1 {
+            let nr = if r1 > r { r + 1 } else { r - 1 };
+            out.push((r, c, nr, c));
+            r = nr;
+        }
+        while c != c1 {
+            let nc = if c1 > c { c + 1 } else { c - 1 };
+            out.push((r, c, r, nc));
+            c = nc;
+        }
+    }
+
+    let topo = problem.fabric.chiplets.as_ref();
+    let mut xy_paths: Vec<Vec<LocalLink>> = Vec::with_capacity(n);
+    let mut yx_paths: Vec<Vec<LocalLink>> = Vec::with_capacity(n);
+    let mut weights: Vec<u32> = Vec::with_capacity(n);
+
+    for conn in &problem.connections {
+        let mut px = Vec::new();
+        let mut py = Vec::new();
+        if let (Some(&(sr, sc)), Some(&(tr, tc))) = (state.pos.get(&conn.src), state.pos.get(&conn.dst)) {
+            if let Some(t) = topo {
+                let s_chip = (sr / t.local_height, sc / t.local_width);
+                let t_chip = (tr / t.local_height, tc / t.local_width);
+                if s_chip == t_chip {
+                    append_xy(sr, sc, tr, tc, &mut px);
+                    append_yx(sr, sc, tr, tc, &mut py);
+                } else if let Some((cr, cc)) = t.comm_offset {
+                    let s_comm = (s_chip.0 * t.local_height + cr, s_chip.1 * t.local_width + cc);
+                    let t_comm = (t_chip.0 * t.local_height + cr, t_chip.1 * t.local_width + cc);
+                    append_xy(sr, sc, s_comm.0, s_comm.1, &mut px);
+                    append_xy(t_comm.0, t_comm.1, tr, tc, &mut px);
+                    append_yx(sr, sc, s_comm.0, s_comm.1, &mut py);
+                    append_yx(t_comm.0, t_comm.1, tr, tc, &mut py);
+                } else {
+                    append_xy(sr, sc, tr, tc, &mut px);
+                    append_yx(sr, sc, tr, tc, &mut py);
+                }
+            } else {
+                append_xy(sr, sc, tr, tc, &mut px);
+                append_yx(sr, sc, tr, tc, &mut py);
+            }
+        }
+        xy_paths.push(px);
+        yx_paths.push(py);
+        weights.push(conn.weight.max(1));
+    }
+
+    let mut usage: HashMap<LocalLink, u32> = HashMap::new();
+    for i in 0..n {
+        let w = weights[i];
+        for &lk in &xy_paths[i] {
+            *usage.entry(lk).or_insert(0) += w;
+        }
+    }
+
+    const CAP: u64 = 4;
+    let score_path = |path: &[LocalLink], w: u32, cur: &HashMap<LocalLink, u32>| -> (u32, u64) {
+        let mut pk = 0u32;
+        let mut cost = 0u64;
+        for &lk in path {
+            let u0 = cur.get(&lk).copied().unwrap_or(0);
+            let u1 = u0 + w;
+            if u1 > pk {
+                pk = u1;
+            }
+            let u0_64 = u0 as u64;
+            let u1_64 = u1 as u64;
+            let e0 = u0_64.saturating_sub(CAP);
+            let e1 = u1_64.saturating_sub(CAP);
+            let q0 = u0_64 * u0_64;
+            let q1 = u1_64 * u1_64;
+            cost += (q1 * q1 - q0 * q0) * 100
+                + (e1 * e1 - e0 * e0) * 10_000
+                + (q1 - q0);
+        }
+        (pk, cost)
+    };
+
+    let mut order: Vec<usize> = (0..n).filter(|&i| xy_paths[i] != yx_paths[i]).collect();
+    for _round in 0..12 {
+        let mut changed = false;
+        order.sort_unstable_by(|&a, &b| {
+            let pa = if flags[a] { &yx_paths[a] } else { &xy_paths[a] };
+            let pb = if flags[b] { &yx_paths[b] } else { &xy_paths[b] };
+            let ma = pa.iter().map(|lk| usage.get(lk).copied().unwrap_or(0)).max().unwrap_or(0);
+            let mb = pb.iter().map(|lk| usage.get(lk).copied().unwrap_or(0)).max().unwrap_or(0);
+            mb.cmp(&ma).then_with(|| a.cmp(&b))
+        });
+        for &i in &order {
+            let w = weights[i];
+            let (cur_p, alt_p) = if flags[i] {
+                (&yx_paths[i], &xy_paths[i])
+            } else {
+                (&xy_paths[i], &yx_paths[i])
+            };
+            for &lk in cur_p {
+                if let Some(v) = usage.get_mut(&lk) {
+                    *v -= w;
+                }
+            }
+            let cur_sc = score_path(cur_p, w, &usage);
+            let alt_sc = score_path(alt_p, w, &usage);
+            if alt_sc < cur_sc {
+                flags[i] = !flags[i];
+                for &lk in alt_p {
+                    *usage.entry(lk).or_insert(0) += w;
+                }
+                changed = true;
+            } else {
+                for &lk in cur_p {
+                    *usage.entry(lk).or_insert(0) += w;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
+    flags
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -5281,5 +5434,34 @@ mod tests {
         assert!(dot.contains("<TD BGCOLOR=\"#e8f4f8\">ACTIVE</TD><TD>\u{2014}</TD>"));
 
         let _ = std::fs::remove_file(out_path);
+    }
+
+    #[test]
+    fn xy_yx_route_optimizer_balances_comm_corner_egress() {
+        let fabric = CgraFabric::from_grid(1, 5, 5, vec![vec![TileType::PMU; 5]; 5]);
+        let groups: Vec<GroupInfo> = (0..6)
+            .map(|id| GroupInfo {
+                id,
+                tile_type: if id == 0 { TileType::Collective } else { TileType::PMU },
+                chiplet_placement: None,
+            })
+            .collect();
+        let connections: Vec<Connection> = (1..=5)
+            .map(|dst| Connection { src: 0, dst, weight: 1, traffic_volume: 1 })
+            .collect();
+        let problem = PlacementProblem { fabric, groups, connections, co_location: vec![] };
+        let mut state = PlacementState::new();
+        state.place(0, 0, 0);
+        state.place(1, 2, 1);
+        state.place(2, 2, 2);
+        state.place(3, 3, 1);
+        state.place(4, 4, 2);
+        state.place(5, 4, 3);
+
+        let flags = optimize_xy_yx_routes(&problem, &state);
+        let yx_count = flags.iter().filter(|&&b| b).count();
+        let xy_count = flags.len() - yx_count;
+        // 5 outgoing edges from (0,0) into (r>=1, c>=1) split 3/2 across East (XY) and South (YX).
+        assert!(yx_count == 2 || yx_count == 3, "expected balanced 3/2 split, got XY={xy_count} YX={yx_count}");
     }
 }

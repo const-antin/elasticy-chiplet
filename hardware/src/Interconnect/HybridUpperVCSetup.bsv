@@ -29,9 +29,9 @@ endfunction
 function HybridControl upperSetupReverse(HybridControl c, Location here, HybridControlTag tag);
     c.tag = tag;
     c.reverse_path = True;
-    c.target = upperHybridStep(here, c.key.source, True);
+    c.target = upperHybridStep(here, c.key.source, !c.key.route_yx);
 `ifdef HYBRID_HIERARCHICAL
-    let route = hybridUpperRoute(here, c.key.source, True);
+    let route = hybridUpperRoute(here, c.key.source, !c.key.route_yx);
     c.target_upper = (route != HGateway);
 `else
     c.target_upper = False;
@@ -106,9 +106,9 @@ module mkHybridUpperSetupNodeWithPending#(Location initial_location,
                 c.vc = 0;
                 events[p].enq(c);
             end else begin
-                c.target = upperHybridStep(here, c.key.target, False);
+                c.target = upperHybridStep(here, c.key.target, c.key.route_yx);
 `ifdef HYBRID_HIERARCHICAL
-                c.target_upper = (hybridUpperRoute(here, c.key.target, False) != HGateway);
+                c.target_upper = (hybridUpperRoute(here, c.key.target, c.key.route_yx) != HGateway);
 `else
                 c.target_upper = False;
 `endif
@@ -142,7 +142,7 @@ module mkHybridUpperSetupNodeWithPending#(Location initial_location,
 
     for (Integer d = 0; d < valueOf(HybridMeshPorts); d = d + 1) begin
         rule setup (inputs[0].first.tag == HSetup &&
-                    hybridUpperRoute(here, inputs[0].first.key.source, True) == unpack(fromInteger(d)));
+                    hybridUpperRoute(here, inputs[0].first.key.source, !inputs[0].first.key.route_yx) == unpack(fromInteger(d)));
             let c = inputs[0].first;
             Maybe#(HybridVCReservation) reservation=tagged Invalid;
             Bool yield_to_waiter=pending.armed_directions[d]==1 && banks[d].available;
@@ -159,9 +159,9 @@ module mkHybridUpperSetupNodeWithPending#(Location initial_location,
                             change: tagged Install HybridBinding {owner:hybridTransaction(c.key,c.setup_id),next_vc:r.vc}},
                         continuation: reply });
                 end else begin
-                    c.target = upperHybridStep(here, c.key.target, False);
+                    c.target = upperHybridStep(here, c.key.target, c.key.route_yx);
 `ifdef HYBRID_HIERARCHICAL
-                    c.target_upper = (hybridUpperRoute(here, c.key.target, False) != HGateway);
+                    c.target_upper = (hybridUpperRoute(here, c.key.target, c.key.route_yx) != HGateway);
 `else
                     c.target_upper = False;
 `endif
@@ -181,7 +181,7 @@ module mkHybridUpperSetupNodeWithPending#(Location initial_location,
         endrule
 
         rule reverse_commit (inputs[1].first.tag == HCommit &&
-                    hybridUpperRoute(here, inputs[1].first.key.source, True) == unpack(fromInteger(d)));
+                    hybridUpperRoute(here, inputs[1].first.key.source, !inputs[1].first.key.route_yx) == unpack(fromInteger(d)));
             let c = inputs[1].first;
             let reservation = banks[d].lookup(c.key, c.setup_id);
             let reply = upperSetupReverse(c, here, HCommit);
@@ -199,7 +199,7 @@ module mkHybridUpperSetupNodeWithPending#(Location initial_location,
         endrule
 
         rule reverse_fallback ((inputs[1].first.tag == HFallback || inputs[1].first.tag == HDeferred) &&
-                    hybridUpperRoute(here, inputs[1].first.key.source, True) == unpack(fromInteger(d)));
+                    hybridUpperRoute(here, inputs[1].first.key.source, !inputs[1].first.key.route_yx) == unpack(fromInteger(d)));
             let c = inputs[1].first;
             banks[d].rollback(c.key, c.setup_id);
             outputs[1].enq(upperSetupReverse(c, here, c.tag));
@@ -207,16 +207,16 @@ module mkHybridUpperSetupNodeWithPending#(Location initial_location,
         endrule
 
         rule cleanup (inputs[0].first.tag == HCancel &&
-                    hybridUpperRoute(here, inputs[0].first.key.source, True) == unpack(fromInteger(d)));
+                    hybridUpperRoute(here, inputs[0].first.key.source, !inputs[0].first.key.route_yx) == unpack(fromInteger(d)));
             let c = inputs[0].first;
             pending.cancel(hybridConnectionID(c.key).source, c.setup_id);
             banks[d].cancel_offer(hybridConnectionID(c.key).source,c.setup_id);
             let reservation = banks[d].lookup(c.key, c.setup_id);
             if (here == c.key.target) c = upperSetupReverse(c, here, HCancelAck);
             else begin
-                c.target = upperHybridStep(here, c.key.target, False);
+                c.target = upperHybridStep(here, c.key.target, c.key.route_yx);
 `ifdef HYBRID_HIERARCHICAL
-                c.target_upper = (hybridUpperRoute(here, c.key.target, False) != HGateway);
+                c.target_upper = (hybridUpperRoute(here, c.key.target, c.key.route_yx) != HGateway);
 `else
                 c.target_upper = False;
 `endif
