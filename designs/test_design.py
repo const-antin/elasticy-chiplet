@@ -36,10 +36,29 @@ def test_checked_in_designs_match_the_generator():
 def test_non_chiplet_removes_interior_io_and_blanks():
     """Against the tiled layout: far fewer IO units, and interior nodes are solid."""
     assert chiplet().counts()['IO'] == 48 and mono().counts()['IO'] == 12
-    assert chiplet().counts()['Rsv'] == 64 and mono().counts()['Rsv'] == 10
+    assert chiplet().counts()['Rsv'] == 48 and chiplet().counts()['COMM'] == 16 and mono().counts()['Rsv'] == 10
     interior = [n for n in mono().nodes() if 0 < n.cx and 0 < n.cy < mono().grid_y - 1]
     assert interior and all('Rsv' not in sum(map(list, n.tiles), []) for n in interior)
     assert all(n.counts()['IO'] == 0 for n in interior)
+
+
+def test_chiplet_requires_hierarchical_comm_and_monolith_forbids_comm():
+    """Non-COMM fabrics are monolithic-only (single or multi-DAM); chiplets always use COMM."""
+    d_chip = generate.build('chiplet', 1, 2, 2)
+    assert d_chip.is_hierarchical()
+    assert d_chip.counts()['COMM'] == 4
+    with pytest.raises(ValueError, match='COMM'):
+        generate.build('chiplet', 1, 2, 2, hierarchical=False)
+    d_mono = generate.build('non-chiplet', 1, 4, 4)
+    assert not d_mono.is_hierarchical()
+    assert d_mono.counts().get('COMM', 0) == 0
+    with pytest.raises(ValueError, match='chiplet'):
+        generate.build('non-chiplet', 1, 4, 4, hierarchical=True)
+    bad = json.loads(d_chip.to_json())
+    bad['grid'] = [['Rsv' if t == 'COMM' else t for t in row] for row in bad['grid']]
+    bad['generator'].pop('hierarchical', None)
+    with pytest.raises(DesignError, match='COMM'):
+        Design(bad)
 
 
 def test_node_classes():
@@ -386,8 +405,9 @@ def test_validator_design_model_matches_its_grid_n_model(n, nx, ny, tmp_path):
     path = tmp_path / 'chiplet.json'
     path.write_text(generate.build('chiplet', n, nx, ny).to_json())
     from_design = validate.design_tile_coords(path)
-    assert {k: v for k, v in from_design.items() if v} == \
+    assert {k: v for k, v in from_design.items() if k in formulas and v} == \
         {k: v for k, v in formulas.items() if v}
+    assert len(from_design.get('COMM', ())) == nx * ny
 
 
 def test_validator_sees_the_one_chip_fabric_not_a_replicated_tile():

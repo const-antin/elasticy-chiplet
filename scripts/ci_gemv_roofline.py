@@ -196,9 +196,9 @@ def generate_design(out_dir: Path, mode: str, env: dict[str, str]) -> Path:
     if mode == "placed-hbm2":
         cmd = [
             sys.executable, str(REPO_ROOT / "designs" / "generate.py"),
-            "--mode", "chiplet", "--grid-n", "2", "--chips", "1x1", "--no-hierarchical",
+            "--mode", "non-chiplet", "--grid-n", "2", "--chips", "1x1",
             "--offchip-backend", "ramulator", "--ramulator-preset", "hbm2",
-            "--name", "chiplet-1x1-n2-hbm2", "-o", str(design_path),
+            "--name", "monolithic-n2-1x1-hbm2", "-o", str(design_path),
         ]
     else:
         cmd = [

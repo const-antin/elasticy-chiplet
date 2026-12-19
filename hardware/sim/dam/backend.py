@@ -48,8 +48,11 @@ def resolve_design(config: dict):
         grid_n=config['grid_n'], grid_x=config['grid_x'], grid_y=config['grid_y'],
         chiplet=bool(config.get('chiplet')), name=config.get('design'),
         hierarchical=bool(config['hierarchical']) if 'hierarchical' in config else None)
-    if config.get('design') and 'hierarchical' not in config:
+    if 'hierarchical' not in config:
         config['hierarchical'] = design.is_hierarchical()
+    if design.mode == 'chiplet' and not config.get('hierarchical'):
+        raise ValueError('chiplet designs require hierarchical routing with a COMM node; '
+                         'use non-chiplet (monolithic) mode for fabrics without COMM')
     if design.is_hierarchical() != bool(config.get('hierarchical')):
         raise ValueError('hierarchical configuration must match the selected design')
     if config.get('hierarchical') and config.get('transport_mode') != 'hybrid':
@@ -687,8 +690,8 @@ def run_config(config_path: Path, *, timeout_secs: float = 600,
 def _run_config_body(config: dict, config_path: Path, root: Path, n: int, nx: int, ny: int, *,
                      timeout_secs: float, log_path: Path | None, force_rebuild: bool):
     if 'model' in config:
-        if config.get('hierarchical'):
-            raise ValueError('hierarchical models require the explicit design/node plan')
+        if config.get('hierarchical') or config.get('chiplet'):
+            raise ValueError('chiplet/hierarchical models require the explicit design/node plan')
         # A precompiled single model can only describe a fabric of identical
         # nodes; that is the GRID_N layout, which is the chiplet design.
         design, design_path = None, None

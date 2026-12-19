@@ -239,6 +239,9 @@ def main():
     else:
         width, height = 2*args.grid_n+1, 2*args.grid_n+2
     hierarchical=bool(lower or args.composed_service or (design and design.is_hierarchical()))
+    if design and design.mode == 'chiplet' and not args.l2_node and not hierarchical:
+        parser.error('chiplet designs require hierarchical routing with a COMM node; '
+                     'use non-chiplet (monolithic) mode for fabrics without COMM')
     if hierarchical and not (args.composed_service or lower) and (args.transport_mode != 'hybrid' or design.mode != 'chiplet' or args.l2_node):
         parser.error('hierarchical routing requires a hybrid chiplet fabric')
     partitioned_hier = bool(design and node and not args.l2_node and design.is_partitioned_chiplet() and hierarchical)
