@@ -4437,11 +4437,14 @@ module mkBSV_PMU#(
                 next_ref: vpLocToRef(loc), kind: NEXT_FRAME
             }));
         Bool nbr_set_done = sl.eos || loc.idx == frpsMaxIdx(loc_map.kind);
-        hosted_page_progress.upd(truncate(pack(loc_map.set)), HostedPageProgress {
-            last_committed: tagged Valid loc.idx, complete: nbr_set_done
-        });
-        if (nbr_set_done && loc_map.kind == LOC_ONCHIP && fifo_nbr_evict_insert.notFull)
-            fifo_nbr_evict_insert.enq(tuple3(loc_map.set, unpack(truncate(pack(sl.store_rank))), loc.vp));
+        if (loc_map.kind == LOC_ONCHIP) begin
+            HostedPageProgress prev_progress = hosted_page_progress.sub(truncate(pack(loc_map.set)));
+            hosted_page_progress.upd(truncate(pack(loc_map.set)), HostedPageProgress {
+                last_committed: tagged Valid loc.idx, complete: prev_progress.complete || nbr_set_done
+            });
+            if (nbr_set_done && !prev_progress.complete && fifo_nbr_evict_insert.notFull)
+                fifo_nbr_evict_insert.enq(tuple3(loc_map.set, unpack(truncate(pack(sl.store_rank))), loc.vp));
+        end
     endrule
 
     // An ordered close carries no payload and cannot turn a logical boundary
@@ -4764,12 +4767,15 @@ module mkBSV_PMU#(
 
             if (loc_map.kind == LOC_ONCHIP) begin
                 NextKind nk_val = neighbor_effective_nk;
+                Bool same_origin_oc = oc_read_active && isValid(rg_oc_nbr_loc)
+                    && rg_oc_nbr_ox == found_msg.hdr.origin_x
+                    && rg_oc_nbr_oy == found_msg.hdr.origin_y;
                 // NB: a NEXT_PENDING frame is neither served nor dequeued, so a
                 // request for a page that was deallocated (dealloc resets frame
                 // 0 to NEXT_PENDING) parks forever and head-of-line blocks this
                 // neighbor's whole request queue. count_req_data_blocked watches
                 // for that from the queue side (GH #2).
-                if (nk_val != NEXT_PENDING) begin
+                if (nk_val != NEXT_PENDING && !same_origin_oc) begin
                     mem_bram.portB.request.put(BRAMRequest {
                         write: False, responseOnWrite: False,
                         address: onAddr(loc_map.set, loc.idx), datain: ?
@@ -7062,10 +7068,11 @@ module mkBSV_PMU#(
     // response adapter also blocks legacy writes on port A; allowing more
     // requests than response slots deadlocks ring -> linked replay when its
     // consumer is waiting to write the next tile through that same port.
-    // Four shallow pipeline registers cover the read/capture/get latency.
-    // They do not increase admitted SRAM capacity: get_tile alone releases
-    // a frame, and the physical shared_write/shared_release bound is unchanged.
-    Integer sharedReadSlots = 4;
+    // Keep local BRAM reads bounded to 4 shallow pipeline slots (covers
+    // 1-cycle local BRAM latency at 1.00 tile/cc without overrunning port A),
+    // while remote neighbor reads pipeline up to 24 slots across 1..3 hop RTT.
+    Integer sharedLocalReadSlots = 4;
+    Integer sharedReadSlots = 24;
     FIFOF#(PMUTaggedTile) shared_response <- mkSizedFIFOF(sharedReadSlots);
     Reg#(SharedSeq) shared_captured <- mkReg(0);
     Reg#(UInt#(32)) shared_live <- mkReg(0);
@@ -7146,7 +7153,7 @@ module mkBSV_PMU#(
     // and read before write: a scheduling cycle that halves dual-port throughput.
     rule shared_read (shared_remote[pageOf(shared_issue)]==0 && !shared_expected.notEmpty
         && shared_issue != shared_write
-        && shared_issue - shared_release[0] < fromInteger(sharedReadSlots)
+        && shared_issue - shared_release[0] < fromInteger(sharedLocalReadSlots)
         && (!shared_ends.notEmpty || shared_issue != shared_ends.first));
         // Legacy reads return on B. Use A for ring reads and B for ring writes
         // so neither client can consume the other's synchronous response.
@@ -10990,11 +10997,14 @@ module mkBSV_PMU#(
                 next_ref: vpLocToRef(loc), kind: NEXT_FRAME
             }));
         Bool nbr_set_done = sl.eos || loc.idx == frpsMaxIdx(loc_map.kind);
-        hosted_page_progress.upd(truncate(pack(loc_map.set)), HostedPageProgress {
-            last_committed: tagged Valid loc.idx, complete: nbr_set_done
-        });
-        if (nbr_set_done && loc_map.kind == LOC_ONCHIP && fifo_nbr_evict_insert.notFull)
-            fifo_nbr_evict_insert.enq(tuple3(loc_map.set, unpack(truncate(pack(sl.store_rank))), loc.vp));
+        if (loc_map.kind == LOC_ONCHIP) begin
+            HostedPageProgress prev_progress = hosted_page_progress.sub(truncate(pack(loc_map.set)));
+            hosted_page_progress.upd(truncate(pack(loc_map.set)), HostedPageProgress {
+                last_committed: tagged Valid loc.idx, complete: prev_progress.complete || nbr_set_done
+            });
+            if (nbr_set_done && !prev_progress.complete && fifo_nbr_evict_insert.notFull)
+                fifo_nbr_evict_insert.enq(tuple3(loc_map.set, unpack(truncate(pack(sl.store_rank))), loc.vp));
+        end
     endrule
 
     // An ordered close carries no payload and cannot turn a logical boundary
@@ -11041,7 +11051,9 @@ module mkBSV_PMU#(
         && shared_issue-shared_release[0]<fromInteger(sharedReadSlots)
         && (!shared_ends.notEmpty || shared_issue!=shared_ends.first)
         && ((shared_issue==shared_captured && !shared_expected.notEmpty)
-            || (shared_expected.notEmpty && vpLocSamePage(sharedRemoteAddress(shared_issue),shared_expected.first))));
+            || (shared_expected.notEmpty
+                && sharedRemoteAddress(shared_issue).x==shared_expected.first.x
+                && sharedRemoteAddress(shared_issue).y==shared_expected.first.y)));
         let loc=sharedRemoteAddress(shared_issue);
         let dir=routingDirection(px,py,loc.x,loc.y);
         if(dir matches tagged Valid .d) begin
@@ -11335,12 +11347,15 @@ module mkBSV_PMU#(
 
             if (loc_map.kind == LOC_ONCHIP) begin
                 NextKind nk_val = neighbor_effective_nk;
+                Bool same_origin_oc = oc_read_active && isValid(rg_oc_nbr_loc)
+                    && rg_oc_nbr_ox == found_msg.hdr.origin_x
+                    && rg_oc_nbr_oy == found_msg.hdr.origin_y;
                 // NB: a NEXT_PENDING frame is neither served nor dequeued, so a
                 // request for a page that was deallocated (dealloc resets frame
                 // 0 to NEXT_PENDING) parks forever and head-of-line blocks this
                 // neighbor's whole request queue. count_req_data_blocked watches
                 // for that from the queue side (GH #2).
-                if (nk_val != NEXT_PENDING) begin
+                if (nk_val != NEXT_PENDING && !same_origin_oc) begin
                     mem_bram.portB.request.put(BRAMRequest {
                         write: False, responseOnWrite: False,
                         address: onAddr(loc_map.set, loc.idx), datain: ?
@@ -12889,7 +12904,7 @@ module mkBSV_PMU#(
         method Bool input_closed=shared_closed;
         method Bool output_closed=!isValid(fifo_output_owner);
         method Maybe#(StreamID) input_owner=isValid(fifo_input_owner) ? tagged Valid fromMaybe(?,fifo_input_owner).sid : tagged Invalid;
-        method UInt#(32) occupied_and_reserved=zeroExtend(shared_reserved-shared_release[0]);
+        method UInt#(32) occupied_and_reserved=zeroExtend((fifo_reservations ? shared_reserved : shared_write)-shared_release[0]);
     endinterface
 
 

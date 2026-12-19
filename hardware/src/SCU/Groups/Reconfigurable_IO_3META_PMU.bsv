@@ -129,6 +129,8 @@ interface ReconfigurableIO_3META_PMU;
 
     (* always_ready *)
     method Bool offchip_read_credit_wanted();
+    (* always_ready *)
+    method Bit#(2) offchip_read_occ_tier();
 `ifdef DAM_PHASED_READS
     method Bit#(8) offchip_read_phase;
     method Action offchip_read_grant_phase(Bit#(8) phase);
@@ -263,6 +265,10 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
         descriptor_issued<=current==last_issue_order ? min(descriptor_issued+1,fromInteger(valueOf(FIFO_MAX_ENTRIES))) : 1;
         last_issue_order<=current;
         if (req.write) $fatal(1,"Prefetch descriptor attempted a write");
+`ifdef RAMULATOR_IO
+        UInt#(32) occ_live = pmu1.fifo_context.occupied_and_reserved;
+        req.occ_tier = (occ_live < 64) ? 2'd0 : ((occ_live < 256) ? 2'd1 : ((occ_live < 512) ? 2'd2 : 2'd3));
+`endif
         memory_request_queue.enq(req);
     endrule
 `ifdef USE_CACHE_MEMORY
@@ -411,6 +417,7 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
     endrule
     Reg#(Bool) rg_oc_rd_want[2]<-mkCReg(2,False);
     Reg#(Bool) rg_oc_wr_want[2]<-mkCReg(2,False);
+    Reg#(Bit#(2)) rg_oc_rd_tier[2]<-mkCReg(2,0);
     (* preempts="start_prefetch, snapshot_credit_wants" *)
     rule snapshot_credit_wants;
 `ifdef DAM_PHASED_READS
@@ -422,6 +429,8 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
 `endif
         rg_oc_rd_want[1]<=io1.offchip_read_credit_wanted || execution_io.offchip_read_credit_wanted || pmu1.offchip_read_credit_wanted;
         rg_oc_wr_want[1]<=execution_io.offchip_write_credit_wanted || pmu1.offchip_write_credit_wanted;
+        UInt#(32) snap_occ=pmu1.fifo_context.occupied_and_reserved;
+        rg_oc_rd_tier[1]<=(snap_occ<64) ? 2'd0 : ((snap_occ<256) ? 2'd1 : ((snap_occ<512) ? 2'd2 : 2'd3));
     endrule
     function Bool execution_drained();
         Bool empty=True;
@@ -884,6 +893,9 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
 
     method Bool offchip_read_credit_wanted();
         return rg_oc_rd_want[0];
+    endmethod
+    method Bit#(2) offchip_read_occ_tier();
+        return rg_oc_rd_tier[0];
     endmethod
     method Bool offchip_write_credit_wanted();
         return rg_oc_wr_want[0];

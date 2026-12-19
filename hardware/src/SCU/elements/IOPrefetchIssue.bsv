@@ -399,7 +399,7 @@ module mkIOPrefetchIssue(IOPrefetchIssue);
             end
             return AddressRequest{address:truncate(address),bits:cfg.bits_per_beat,data:0,write:False
 `ifdef RAMULATOR_IO
-                ,file_id:cfg.file_path_id,scalar_metadata:cfg.scalar_metadata
+                ,file_id:cfg.file_path_id,scalar_metadata:cfg.scalar_metadata,occ_tier:0
 `endif
                 };
         endmethod
