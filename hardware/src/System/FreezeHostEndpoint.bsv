@@ -31,8 +31,8 @@ module mkFreezeHostEndpoint#(HybridTransportNode#(slots) node, Bool initialized)
     Reg#(Bit#(TMul#(MaxReconfigFragments,ReconfigFragmentBits))) assembly <- mkReg(0);
     Reg#(UInt#(8)) expected <- mkReg(0);
     rule open_connections (initialized && !opened);
-        node.sources[1].open(here,serviceID,0,0);
-        node.sources[0].open(here,hostID,0,0);
+        node.sources[1].open(here,serviceID,0,0,False);
+        node.sources[0].open(here,hostID,0,0,False);
         opened <= True;
     endrule
     for (Integer p=0;p<2;p=p+1) begin

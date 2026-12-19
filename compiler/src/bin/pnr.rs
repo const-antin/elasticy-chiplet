@@ -33,8 +33,10 @@ use compiler::compiler::passes::{
 };
 use compiler::phased_pnr::{
     PackedPhaseGraph, PhaseSpec, apply_protobuf_colors, compute_group_ctxs,
-    derive_phases_from_color_dag, phase_concat, phase_declared, place_packed_phases,
-    propagate_contexts, push_straddling_broadcast_to_consumer,
+    derive_phases_from_color_dag, fix_retile_col_accum_retile_rank,
+    fix_step_parallelize_binary_map_st, phase_concat, phase_declared, plan_merged_phases_readonly,
+    place_packed_phases, propagate_contexts, push_straddling_broadcast_to_consumer,
+    rewrite_singleton_repeat_bufferize, validate_declared_phases,
 };
 use compiler::step_perf_parser::{
     load_graph_before_downtile_with_groups_phases_and_options, GraphLoadOptions,
@@ -76,7 +78,7 @@ fn run_pipeline(
     println!("========================================");
 
     // Graph load and preprocessing (single protobuf decode for both graph and declared phases)
-    let (mut nodes, op_groups, declared_phases) =
+    let (mut nodes, op_groups, mut declared_phases) =
         load_graph_before_downtile_with_groups_phases_and_options(
             pb_file,
             GraphLoadOptions::default(),
@@ -147,6 +149,9 @@ fn run_pipeline(
         // Broadcast fan-out) and before packing, so a singleton Broadcast
         // never occupies a group slot. See the pass's own module doc.
         nodes = EliminateSingletonBroadcastPass::run(nodes);
+        rewrite_singleton_repeat_bufferize(&mut nodes);
+        fix_step_parallelize_binary_map_st(&mut nodes);
+        fix_retile_col_accum_retile_rank(&mut nodes);
 
         propagate_contexts(&mut nodes);
 
@@ -205,6 +210,50 @@ fn run_pipeline(
     let phase_contexts: Vec<Vec<usize>> = declared_phases.iter()
         .map(|p| p.group_ids.iter().map(|&c| c as usize).collect()).collect();
     let (mut all_nodes, mut safe_packed) = run_packing_for_phases(graph, &phase_contexts);
+    // 2-pass re-packing on merged phases (default ON unless HWSIM_REPACK_MERGED=0):
+    // run read-only phase-merge on Pass 1, then re-pack the original un-spliced graph
+    // allowing cross-context packing (including shared COMM tiles) within each merged phase!
+    if std::env::var("HWSIM_REPACK_MERGED").as_deref() != Ok("0")
+        && std::env::var("HWSIM_EXACT_DECLARED_PHASES").as_deref() != Ok("1")
+    {
+        let fabric_capacity = placer::default_fabric().type_counts();
+        let group_ctxs1 = compute_group_ctxs(&all_nodes, &safe_packed);
+        let packed1 = PackedPhaseGraph { all_nodes, safe_packed, group_ctxs: group_ctxs1 };
+        let (bundles1, packed1) = if declared_phases.is_empty() {
+            derive_phases_from_color_dag(packed1)
+        } else {
+            (declared_phases.clone(), packed1)
+        };
+        let pass1_phases = plan_merged_phases_readonly(&packed1, &bundles1, &fabric_capacity);
+        let mut ctx_remap: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+        for p in &pass1_phases {
+            let rep = p.group_ids[0] as usize;
+            for &c in &p.group_ids {
+                ctx_remap.insert(c as usize, rep);
+            }
+        }
+        let mut nodes_pass2 = packed1.all_nodes;
+        for n in &mut nodes_pass2 {
+            if let Some(c) = n.get_meta().context {
+                if let Some(&rep) = ctx_remap.get(&c) {
+                    n.get_meta_mut().context = Some(rep);
+                }
+            }
+        }
+        let merged_ctxs: Vec<Vec<usize>> = pass1_phases
+            .iter()
+            .map(|p| vec![p.group_ids[0] as usize])
+            .collect();
+        println!(
+            "[repack-merged] Pass 1 merged {} bundles -> {} phase(s); re-packing cross-context within merged phases...",
+            bundles1.len(),
+            merged_ctxs.len()
+        );
+        let (repacked_nodes, repacked_groups) = run_packing_for_phases(nodes_pass2, &merged_ctxs);
+        all_nodes = repacked_nodes;
+        safe_packed = repacked_groups;
+        declared_phases.clear();
+    }
     if let Ok(value) = std::env::var("HWSIM_IO_PREFETCH_TILES") {
         let budget = value.parse().expect("HWSIM_IO_PREFETCH_TILES must be a positive physical tile count");
         let context_budgets = std::collections::HashMap::new();
@@ -246,12 +295,18 @@ fn run_pipeline(
     let (mut packed, bundles) = if declared_phases.is_empty() {
         let (bundles, packed) = derive_phases_from_color_dag(packed);
         (packed, bundles)
-    } else { (packed, declared_phases) };
-    let (merged_phases, reservations) = if phase_contexts.is_empty() {
-        phase_concat(&mut packed, &bundles, &fabric_capacity)
     } else {
-        phase_declared(&mut packed, &bundles, &fabric_capacity)
+        validate_declared_phases(&packed, &declared_phases);
+        (packed, declared_phases)
     };
+    let (merged_phases, reservations) =
+        if !phase_contexts.is_empty()
+            && std::env::var("HWSIM_EXACT_DECLARED_PHASES").as_deref() == Ok("1")
+        {
+            phase_declared(&mut packed, &bundles, &fabric_capacity)
+        } else {
+            phase_concat(&mut packed, &bundles, &fabric_capacity)
+        };
     println!("[pnr] {} execution phase(s)", merged_phases.len());
     // Include synthesized buffers and their actual shared hosts in artifacts.
     // Keep the pre-boundary dump for diagnosing native packing demand.

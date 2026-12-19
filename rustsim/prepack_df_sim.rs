@@ -495,6 +495,8 @@ fn operation_label(op: &Operation) -> &'static str {
         Operation::ToConstInt(_) => "ToConstInt",
         Operation::MultihotToU64(_) => "MultihotToU64",
         Operation::U64ToMultihot(_) => "U64ToMultihot",
+        Operation::MergeTopK(_, _, _) => "MergeTopK",
+        Operation::TopKIdsToU64(_, _) => "TopKIdsToU64",
         Operation::TopKMultihot { .. } => "TopKMultihot",
         Operation::Identity(_) => "Identity",
         Operation::Modulo(_, _) => "Modulo",
@@ -1233,7 +1235,7 @@ pub fn attach_prepack_df_simulation<'a>(
                     let f = match m.func.operations.first().map(|(op, _)| op) {
                         // Structural simulation only: preserve one tile and both
                         // stop tags per input. Do not pretend to evaluate softplus.
-                        Some(Operation::Softplus(_)) => identity_tile,
+                        Some(Operation::Softplus(_)) | Some(Operation::TopKIdsToU64(_, _)) => identity_tile,
                         Some(Operation::MultihotToU64(_)) => multihot_to_u64,
                         Some(Operation::U64ToMultihot(_)) => u64_to_multihot,
                         _ => identity_tile,

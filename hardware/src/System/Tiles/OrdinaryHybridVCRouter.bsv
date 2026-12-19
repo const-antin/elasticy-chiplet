@@ -198,7 +198,7 @@ module mkHybridVCRouterCoreImpl#(Bool bypassInputs, Location initial_location)(O
             rule candidate;
                 let head = heads[i].wget;
                 let f = fromMaybe(?, head);
-                HybridDirection route = hybridRoute(location, f.key.target, False);
+                HybridDirection route = hybridRoute(location, f.key.target, f.key.route_yx);
                 Bool executable = False;
                 if (i >= valueOf(4)*valueOf(HybridDataVCs) || legalHybridTurn(i/valueOf(HybridDataVCs),o)) begin
                     if (o < valueOf(4))

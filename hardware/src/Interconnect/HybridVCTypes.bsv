@@ -69,6 +69,7 @@ typedef struct {
     Location target;
     GlobalPortID target_port;
     HybridCounter generation;
+    Bool route_yx;
 } HybridConnectionKey deriving (Bits, Eq, FShow);
 
 typedef struct {
@@ -331,7 +332,7 @@ typedef Bit#(TMax#(1, TLog#(HybridDataVCs))) HybridVCID;
 
 typedef struct { Location location; PortID port; }
     HybridSourceID deriving (Bits, Eq, FShow);
-typedef struct { HybridSourceID source; HybridGeneration generation; }
+typedef struct { HybridSourceID source; HybridGeneration generation; Bool route_yx; }
     HybridConnectionID deriving (Bits, Eq, FShow);
 typedef struct { HybridConnectionID connection; HybridAttempt attempt; }
     HybridTransaction deriving (Bits, Eq, FShow);
@@ -343,14 +344,15 @@ typedef struct {
     Location target;
     GlobalPortID target_port;
     HybridGeneration generation;
+    Bool route_yx;
 } HybridConnectionKey deriving (Bits, Eq, FShow);
 function HybridConnectionID hybridConnectionID(HybridConnectionKey k);
     return HybridConnectionID {source:HybridSourceID {location:k.source,port:k.source_port},
-        generation:k.generation};
+        generation:k.generation,route_yx:k.route_yx};
 endfunction
 function HybridConnectionKey hybridKeyFromID(HybridConnectionID id);
     return HybridConnectionKey {source:id.source.location,source_port:id.source.port,
-        generation:id.generation,target:unpack(0),target_port:unpack(0)};
+        generation:id.generation,target:unpack(0),target_port:unpack(0),route_yx:id.route_yx};
 endfunction
 function HybridTransaction hybridTransaction(HybridConnectionKey k, HybridAttempt attempt);
     return HybridTransaction {connection:hybridConnectionID(k),attempt:attempt};
@@ -476,7 +478,7 @@ typedef union tagged {
     HybridWaiterCancelFields WaiterCancel;
     HybridWaiterCancelAckFields WaiterCancelAck;
 } HybridControlBody deriving (Bits, Eq, FShow);
-typedef struct { Location target; Bool target_upper; Bool reverse_path; HybridControlBody body; }
+typedef struct { Location target; Bool target_upper; Bool reverse_path; Bool route_yx; HybridControlBody body; }
     HybridControlEncoding deriving (Bits, Eq, FShow);
 
 // Mesh links carry a padded encoded word without per-hop tag repacking.
@@ -507,17 +509,17 @@ instance Bits#(HybridControl,128);
             HWaiterCancel: body = tagged WaiterCancel HybridWaiterCancelFields {id:hybridTransaction(c.key,c.setup_id)};
             HWaiterCancelAck: body = tagged WaiterCancelAck HybridWaiterCancelAckFields {id:hybridTransaction(c.key,c.setup_id)};
         endcase
-        return zeroExtend(pack(HybridControlEncoding {target:c.target,target_upper:c.target_upper,reverse_path:c.reverse_path,body:body}));
+        return zeroExtend(pack(HybridControlEncoding {target:c.target,target_upper:c.target_upper,reverse_path:c.reverse_path,route_yx:c.key.route_yx,body:body}));
     endfunction
     function HybridControl unpack(Bit#(128) bits);
         HybridControlEncoding w = unpack(truncate(bits));
         HybridControl c = emptyHybridControl;
-        c.target=w.target; c.target_upper=w.target_upper; c.reverse_path=w.reverse_path;
+        c.target=w.target; c.target_upper=w.target_upper; c.reverse_path=w.reverse_path; c.key.route_yx=w.route_yx;
         case (w.body) matches
             tagged Setup .b: begin c.tag=HSetup; c.key = hybridKeyFromID(b.id.connection); c.setup_id=b.id.attempt; c.key.target=b.destination; c.key.target_port.pid=b.port; c.upgrade=b.upgrade; end
             tagged Commit .b: begin c.tag=HCommit; c.key=hybridKeyFromID(b.id.connection); c.setup_id=b.id.attempt; c.vc=b.vc; c.upgrade=b.upgrade; end
             tagged Fallback .b: begin c.tag=HFallback; c.key=hybridKeyFromID(b.id.connection); c.setup_id=b.id.attempt; c.waiter=b.waiter; c.waiter_upper=b.waiter_upper; c.upgrade=b.upgrade; end
-            tagged Retry .b: begin c.tag=HRetry; c.key.source=b.source.location; c.key.source_port=b.source.port; c.setup_id=b.attempt; end
+            tagged Retry .b: begin c.tag=HRetry; c.key.source=b.source.location; c.key.source_port=b.source.port; c.key.route_yx=w.route_yx; c.setup_id=b.attempt; end
             tagged Cancel .b: begin c.tag=HCancel; c.key=hybridKeyFromID(b.id.connection); c.setup_id=b.id.attempt; c.key.target=b.destination; c.key.target_port.pid=b.port; end
             tagged CancelAck .b: begin c.tag=HCancelAck; c.key=hybridKeyFromID(b.id.connection); c.setup_id=b.id.attempt; end
             tagged Grant .b: begin c.tag=HGrant; c.key=hybridKeyFromID(b.id); c.mode_epoch=b.mode; c.count=b.count; end
@@ -527,7 +529,7 @@ instance Bits#(HybridControl,128);
             tagged EndpointResponse .b: begin c.tag=HEndpointResponse; c.key=hybridKeyFromID(b.id); end
             tagged Arm .b: begin c.tag=HArm; c.key=hybridKeyFromID(b.id.connection); c.setup_id=b.id.attempt; c.waiter=w.target; c.waiter_upper=w.target_upper; end
             tagged InitialMode .b: begin c.tag=HInitialMode; c.key=hybridKeyFromID(b.id); c.key.target=w.target; c.key.target_port=b.port; c.private_possible=b.private_mode; end
-            tagged EndpointTerminate .b: begin c.tag=HEndpointTerminate; c.key.source=b.source.location; c.key.source_port=b.source.port; c.key.target=w.target; c.key.target_port=b.port; c.request_ctr=b.counter; end
+            tagged EndpointTerminate .b: begin c.tag=HEndpointTerminate; c.key.source=b.source.location; c.key.source_port=b.source.port; c.key.target=w.target; c.key.target_port=b.port; c.key.route_yx=w.route_yx; c.request_ctr=b.counter; end
             tagged Deferred .b: begin c.tag=HDeferred; c.key=hybridKeyFromID(b.id.connection); c.setup_id=b.id.attempt; c.upgrade=b.upgrade; end
             tagged WaiterCancel .b: begin c.tag=HWaiterCancel; c.key=hybridKeyFromID(b.id.connection); c.setup_id=b.id.attempt; c.waiter=w.target; c.waiter_upper=w.target_upper; end
             tagged WaiterCancelAck .b: begin c.tag=HWaiterCancelAck; c.key=hybridKeyFromID(b.id.connection); c.setup_id=b.id.attempt; end

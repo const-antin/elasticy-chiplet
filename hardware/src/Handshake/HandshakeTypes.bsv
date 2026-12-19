@@ -15,6 +15,7 @@ typedef struct {
     RequestCtrType ctr;
     PortID requester_port; // output port of the requesting unit (for direct response dispatch)
     Location target_location; // physical location of the target (from the requester's config target)
+    Bool route_yx; // 0 = XY (X-first), 1 = YX (Y-first); return credits use !route_yx
 } RequestType deriving (Bits, Eq, FShow);
 
 typedef union tagged {

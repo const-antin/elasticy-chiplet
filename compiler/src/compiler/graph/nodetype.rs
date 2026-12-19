@@ -64,6 +64,8 @@ impl NodeTypeVisitor {
             | Operation::ToConstInt(_)
             | Operation::MultihotToU64(_)
             | Operation::U64ToMultihot(_)
+            | Operation::MergeTopK(..)
+            | Operation::TopKIdsToU64(..)
             | Operation::TopKMultihot { .. }
             | Operation::SignalReqAllRead(_) => NodeType::ElementWise,
 

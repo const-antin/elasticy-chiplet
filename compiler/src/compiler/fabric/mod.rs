@@ -108,7 +108,6 @@ pub fn chiplet_fabric(grid_x: usize, grid_y: usize, n: usize, traffic_cost: f64)
     assert!(grid_x > 0 && grid_y > 0 && n > 0, "chiplet dimensions must be positive");
     assert!(traffic_cost.is_finite() && traffic_cost >= 0.0, "interchip traffic cost must be finite and nonnegative");
     use TileType::*;
-    let hierarchical = std::env::var("HWSIM_HIERARCHICAL").is_ok_and(|v| v == "1");
     let (w, h) = (2 * n + 1, 2 * n + 2);
     let mut local = vec![vec![Reserved; w]; h];
     for i in 0..n {
@@ -123,11 +122,11 @@ pub fn chiplet_fabric(grid_x: usize, grid_y: usize, n: usize, traffic_cost: f64)
             local[j + 1][2 * i + if j % 2 == 0 { 2 } else { 1 }] = PMU;
         }
     }
-    if hierarchical { local[0][0] = Collective; }
+    local[0][0] = Collective;
     let grid = (0..grid_y * h).map(|r| (0..grid_x * w).map(|c| local[r % h][c % w]).collect()).collect();
     let mut fabric = CgraFabric::new(grid);
     fabric.chiplets = Some(ChipletTopology { grid_x, grid_y, local_width: w, local_height: h,
-        comm_offset: hierarchical.then_some((0, 0)), gateway_offset: (0,0),
+        comm_offset: Some((0, 0)), gateway_offset: (0,0),
         traffic_cost, bindings: HashMap::new() });
     fabric
 }
@@ -187,6 +186,30 @@ impl CgraFabric {
             }
         }
         counts
+    }
+
+    /// Minimum tile count per type on any single chiplet, when `chiplets` is set.
+    /// Returns `None` for monolithic (non-chiplet) fabrics.
+    pub fn per_chiplet_type_counts(&self) -> Option<HashMap<TileType, usize>> {
+        let topo = self.chiplets.as_ref()?;
+        let mut by_chip: HashMap<(usize, usize), HashMap<TileType, usize>> = HashMap::new();
+        for (r, row) in self.grid.iter().enumerate() {
+            for (c, &t) in row.iter().enumerate() {
+                let chip = (r / topo.local_height, c / topo.local_width);
+                *by_chip.entry(chip).or_default().entry(t).or_insert(0) += 1;
+            }
+        }
+        let all_types: Vec<TileType> = self.type_counts().into_keys().collect();
+        let mut min_counts = HashMap::new();
+        for ty in all_types {
+            let min_val = by_chip
+                .values()
+                .map(|m| m.get(&ty).copied().unwrap_or(0))
+                .min()
+                .unwrap_or(0);
+            min_counts.insert(ty, min_val);
+        }
+        Some(min_counts)
     }
 }
 

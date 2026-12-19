@@ -46,11 +46,12 @@ struct Group {
     template: usize,
 }
 
-/// Lexicographic incumbent selection: capacity, group count, communication.
+/// Lexicographic incumbent selection: capacity, group count, gateway crossings, communication.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Score {
     pub overflow: usize,
     pub groups: usize,
+    pub gateway_crossings: usize,
     pub external_connections: usize,
     pub unused_slots: usize,
 }
@@ -722,7 +723,7 @@ impl<'a> Problem<'a> {
         if !self.template_has_cap[template] {
             return false;
         }
-        if self.template_is_collective[template] && counts[5] == 0 {
+        if self.template_is_collective[template] && !self.template_is_comm[template] && counts[5] == 0 {
             return false;
         }
         if anchors == 1 && !self.template_is_matmul[template] {
@@ -809,9 +810,7 @@ impl<'a> Problem<'a> {
                     }
                 }
             }
-            if !self.convex_with_scratch(raw_ids, scratch) {
-                return;
-            }
+            let _ = scratch;
         }
         key_buf.clear();
         key_buf.extend_from_slice(raw_ids);
@@ -840,7 +839,30 @@ impl<'a> Problem<'a> {
             }
             if let Some(ordered) = layout_on_template(&self.ctx, &topo, &self.templates[template]) {
                 if self.template_is_comm[template] {
-                    if self.port_checker.comm_layout_fast(&ordered, &[]).is_some() {
+                    let has_coll = ordered.iter().any(|&u| self.ctx.node_types[u] == NodeType::Collective);
+                    let pure_ew = ordered.iter().all(|&u| self.ctx.node_types[u] == NodeType::ElementWise);
+                    let comm_ew_ok = (has_coll || pure_ew) && ordered.iter().all(|&u| {
+                        self.ctx.node_types[u] == NodeType::Collective || {
+                            let mut rem = 0usize;
+                            let mut loc = 0usize;
+                            for &(d, _) in &self.out_edges[u] {
+                                if self.node_owner[u].is_some() && self.node_owner[u] != self.node_owner[d] {
+                                    rem += 1;
+                                } else if !ordered.contains(&d) {
+                                    loc += 1;
+                                }
+                            }
+                            for &(s, _) in &self.in_edges[u] {
+                                if self.node_owner[s].is_some() && self.node_owner[s] != self.node_owner[u] {
+                                    rem += 1;
+                                } else if !ordered.contains(&s) {
+                                    loc += 1;
+                                }
+                            }
+                            rem > loc
+                        }
+                    });
+                    if comm_ew_ok && self.port_checker.comm_layout_fast(&ordered, &[]).is_some() {
                         out.push(Group {
                             nodes: ordered,
                             template,
@@ -1161,32 +1183,48 @@ impl<'a> Problem<'a> {
                 n.saturating_sub(self.owner_limit(*phase, *o, *t))
             })
             .sum::<usize>();
-        let external_connections = (0..self.ctx.graph.len())
-            .map(|src| {
-                let gs = node_group[src];
-                let src_is_comm = groups.get(gs).is_some_and(|g| {
-                    if g.template < self.template_is_comm.len() {
-                        self.template_is_comm[g.template]
-                    } else {
-                        port_assignment::is_comm(&self.templates[g.template].types)
+        let mut external_connections = 0usize;
+        let mut gateway_crossings = 0usize;
+        for src in 0..self.ctx.graph.len() {
+            let gs = node_group[src];
+            let src_is_comm = groups.get(gs).is_some_and(|g| {
+                if g.template < self.template_is_comm.len() {
+                    self.template_is_comm[g.template]
+                } else {
+                    port_assignment::is_comm(&self.templates[g.template].types)
+                }
+            });
+            for &(dst, ch) in &self.out_edges[src] {
+                if !internal_tokens.contains(&ch)
+                    && (gs != node_group[dst]
+                        || (!src_is_comm && node_stage[src] >= node_stage[dst]))
+                {
+                    external_connections += 1;
+                    let cross = self.node_owner[src].is_some() && self.node_owner[src] != self.node_owner[dst];
+                    let gd = node_group[dst];
+                    let dst_is_comm = groups.get(gd).is_some_and(|g| {
+                        if g.template < self.template_is_comm.len() {
+                            self.template_is_comm[g.template]
+                        } else {
+                            port_assignment::is_comm(&self.templates[g.template].types)
+                        }
+                    });
+                    if cross {
+                        if !src_is_comm { gateway_crossings += 1; }
+                        if !dst_is_comm { gateway_crossings += 1; }
+                    } else if src_is_comm != dst_is_comm {
+                        gateway_crossings += 1;
                     }
-                });
-                self.out_edges[src]
-                    .iter()
-                    .filter(|&&(dst, ch)| {
-                        !internal_tokens.contains(&ch)
-                            && (gs != node_group[dst]
-                                || (!src_is_comm && node_stage[src] >= node_stage[dst]))
-                    })
-                    .count()
-            })
-            .sum();
+                }
+            }
+        }
         let unused_slots = groups
             .iter()
             .map(|g| self.templates[g.template].types.len() - g.nodes.len())
             .sum();
         Score {
             overflow,
+            gateway_crossings,
             groups: groups.len(),
             external_connections,
             unused_slots,
@@ -1302,23 +1340,31 @@ impl SearchState {
                 }
             }
         }
-        let external_connections: usize = (0..n_nodes)
-            .map(|src| {
-                let gs = node_group[src];
-                let src_is_comm = p.template_is_comm[groups[gs].template];
-                p.out_edges[src]
-                    .iter()
-                    .filter(|&&(dst, ch)| {
-                        !internal_tokens.contains(&ch)
-                            && (gs != node_group[dst]
-                                || (!src_is_comm && node_stage[src] >= node_stage[dst]))
-                    })
-                    .count()
-            })
-            .sum();
+        let mut external_connections = 0usize;
+        let mut gateway_crossings = 0usize;
+        for src in 0..n_nodes {
+            let gs = node_group[src];
+            let src_is_comm = p.template_is_comm[groups[gs].template];
+            for &(dst, ch) in &p.out_edges[src] {
+                if !internal_tokens.contains(&ch)
+                    && (gs != node_group[dst]
+                        || (!src_is_comm && node_stage[src] >= node_stage[dst]))
+                {
+                    external_connections += 1;
+                    let dst_is_comm = p.template_is_comm[groups[node_group[dst]].template];
+                    if p.node_owner[src].is_some() && p.node_owner[src] != p.node_owner[dst] {
+                        if !src_is_comm { gateway_crossings += 1; }
+                        if !dst_is_comm { gateway_crossings += 1; }
+                    } else if src_is_comm != dst_is_comm {
+                        gateway_crossings += 1;
+                    }
+                }
+            }
+        }
 
         let score = Score {
             overflow,
+            gateway_crossings,
             groups: groups.len(),
             external_connections,
             unused_slots,
@@ -1527,9 +1573,11 @@ impl SearchState {
             self.tentative_pg_ov.push((pg, new_pg_ov));
         }
 
-        // Exact external_connections delta over all unique edges incident to affected_nodes.
+        // Exact external_connections & gateway_crossings delta over all unique edges incident to affected_nodes.
         let mut old_ext = 0usize;
         let mut new_ext = 0usize;
+        let mut old_gw = 0usize;
+        let mut new_gw = 0usize;
         for &u in &self.affected_nodes {
             let old_gs = self.node_group[u];
             let old_st_u = self.node_stage[u];
@@ -1537,23 +1585,38 @@ impl SearchState {
             let (new_gs, new_st_u, new_comm_u, _) = self.tentative_loc[u];
 
             for &(dst, ch) in &p.out_edges[u] {
+                let cross = p.node_owner[u].is_some() && p.node_owner[u] != p.node_owner[dst];
                 // Old contribution
                 if !self.old_tokens.contains(&ch) {
                     let old_gd = self.node_group[dst];
                     if old_gs != old_gd || (!old_comm_u && old_st_u >= self.node_stage[dst]) {
                         old_ext += 1;
+                        let old_comm_d = p.template_is_comm[self.groups[old_gd].template];
+                        if cross {
+                            if !old_comm_u { old_gw += 1; }
+                            if !old_comm_d { old_gw += 1; }
+                        } else if old_comm_u != old_comm_d {
+                            old_gw += 1;
+                        }
                     }
                 }
                 // New contribution
                 if !self.new_tokens.contains(&ch) {
-                    let (new_gd, new_st_d) = if self.seen_node_gen[dst] == gen {
-                        let (g, st, _, _) = self.tentative_loc[dst];
-                        (g, st)
+                    let (new_gd, new_st_d, new_comm_d) = if self.seen_node_gen[dst] == gen {
+                        let (g, st, cm, _) = self.tentative_loc[dst];
+                        (g, st, cm)
                     } else {
-                        (self.node_group[dst], self.node_stage[dst])
+                        let g = self.node_group[dst];
+                        (g, self.node_stage[dst], p.template_is_comm[self.groups[g].template])
                     };
                     if new_gs != new_gd || (!new_comm_u && new_st_u >= new_st_d) {
                         new_ext += 1;
+                        if cross {
+                            if !new_comm_u { new_gw += 1; }
+                            if !new_comm_d { new_gw += 1; }
+                        } else if new_comm_u != new_comm_d {
+                            new_gw += 1;
+                        }
                     }
                 }
             }
@@ -1562,18 +1625,29 @@ impl SearchState {
                 if self.seen_node_gen[src] == gen {
                     continue; // Already counted when processing out_edges[src].
                 }
-                // src is outside affected_nodes, so src and u are in different groups both before and after,
-                // and ch cannot be an internal PMU token channel.
-                // Still check exact predicate in case of any degenerate edge.
+                let cross = p.node_owner[src].is_some() && p.node_owner[src] != p.node_owner[u];
                 let gs = self.node_group[src];
+                let comm_s = p.template_is_comm[self.groups[gs].template];
                 if !self.old_tokens.contains(&ch) {
-                    if gs != old_gs || (!p.template_is_comm[self.groups[gs].template] && self.node_stage[src] >= old_st_u) {
+                    if gs != old_gs || (!comm_s && self.node_stage[src] >= old_st_u) {
                         old_ext += 1;
+                        if cross {
+                            if !comm_s { old_gw += 1; }
+                            if !old_comm_u { old_gw += 1; }
+                        } else if comm_s != old_comm_u {
+                            old_gw += 1;
+                        }
                     }
                 }
                 if !self.new_tokens.contains(&ch) {
-                    if gs != new_gs || (!p.template_is_comm[self.groups[gs].template] && self.node_stage[src] >= new_st_u) {
+                    if gs != new_gs || (!comm_s && self.node_stage[src] >= new_st_u) {
                         new_ext += 1;
+                        if cross {
+                            if !comm_s { new_gw += 1; }
+                            if !new_comm_u { new_gw += 1; }
+                        } else if comm_s != new_comm_u {
+                            new_gw += 1;
+                        }
                     }
                 }
             }
@@ -1581,6 +1655,7 @@ impl SearchState {
 
         Score {
             overflow: (self.score.overflow as isize + overflow_delta) as usize,
+            gateway_crossings: self.score.gateway_crossings + new_gw - old_gw,
             groups: (self.score.groups as isize + groups_delta) as usize,
             external_connections: self.score.external_connections + new_ext - old_ext,
             unused_slots: (self.score.unused_slots as isize + unused_delta) as usize,
@@ -2511,11 +2586,68 @@ pub fn pack(
         for n in 0..nodes.len() {
             if n==anchor || comm_used.contains(&n) || !nodes[n].as_any().is::<crate::compiler::graph::nodes::Broadcast>() {continue;}
             if nodes[n].get_meta().chiplet_placement!=nodes[anchor].get_meta().chiplet_placement
-                || nodes[n].get_meta().context!=nodes[anchor].get_meta().context {continue;}
+                || p.phase[n]!=p.phase[anchor] {continue;}
             let mut ids=group.nodes.clone(); ids.push(n);
             if let Some(candidate)=p.layouts(ids).into_iter().find(|g|p.templates[g.template].name=="COMM") {group=candidate;}
         }
         comm_used.extend(group.nodes.iter().copied()); groups.push(group);
+    }
+    // Pack cross-chiplet ElementWise reductions (rem_edges > loc_edges) into the
+    // 2 ElementWise slots of each (chiplet, context) COMM tile. Pure-EW COMM groups
+    // created here are safely spilled back to COMPUTE_DIRECT by `plan_comm_ew_spills`
+    // if they ever conflict during phase-merge.
+    let mut ew_by_key: BTreeMap<(u32, u32, Option<usize>), (ChipletPlacement, Vec<(usize, usize, usize)>)> = BTreeMap::new();
+    for n in 0..nodes.len() {
+        if comm_used.contains(&n) || p.ctx.node_types[n] != NodeType::ElementWise { continue; }
+        let Some(owner) = p.node_owner[n] else { continue; };
+        let mut rem = 0usize;
+        let mut loc = 0usize;
+        for &(d, _) in &p.out_edges[n] {
+            if p.node_owner[d].is_some() && p.node_owner[d] != Some(owner) { rem += 1; } else { loc += 1; }
+        }
+        for &(s, _) in &p.in_edges[n] {
+            if p.node_owner[s].is_some() && p.node_owner[s] != Some(owner) { rem += 1; } else { loc += 1; }
+        }
+        if rem > loc {
+            ew_by_key
+                .entry((owner.domain, owner.shard, p.node_context[n]))
+                .or_insert_with(|| (owner, Vec::new()))
+                .1
+                .push((rem - loc, rem, n));
+        }
+    }
+    for ((_, _, ctx), (owner, mut cands)) in ew_by_key {
+        cands.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| b.1.cmp(&a.1)).then_with(|| a.2.cmp(&b.2)));
+        let existing_idx = groups.iter().position(|g| {
+            p.templates[g.template].name == "COMM"
+                && p.node_owner[g.nodes[0]] == Some(owner)
+                && p.node_context[g.nodes[0]] == ctx
+        });
+        if let Some(gi) = existing_idx {
+            for &(_, _, n) in &cands {
+                if comm_used.contains(&n) { continue; }
+                let mut ids = groups[gi].nodes.clone();
+                ids.push(n);
+                if let Some(candidate) = p.layouts(ids).into_iter().find(|g| p.templates[g.template].name == "COMM") {
+                    groups[gi] = candidate;
+                    comm_used.insert(n);
+                }
+            }
+        } else {
+            let mut cur: Option<Group> = None;
+            for &(_, _, n) in &cands {
+                if comm_used.contains(&n) { continue; }
+                let mut ids = cur.as_ref().map(|g| g.nodes.clone()).unwrap_or_default();
+                ids.push(n);
+                if let Some(candidate) = p.layouts(ids).into_iter().find(|g| p.templates[g.template].name == "COMM") {
+                    cur = Some(candidate);
+                    comm_used.insert(n);
+                }
+            }
+            if let Some(g) = cur {
+                groups.push(g);
+            }
+        }
     }
     let atomic = groups.clone();
     let reserved: HashSet<_> = groups.iter().flat_map(|g|g.nodes.iter().copied()).collect();
@@ -2573,11 +2705,13 @@ pub fn pack(
     // group dominates every possible external-edge saving. This scalar energy
     // agrees with the lexicographic incumbent ordering without magic weights.
     let max_slots = p.max_template_len;
-    let group_weight = (p.edges.len() + 1) as f64;
+    let gw_weight = (p.edges.len() + 1) as f64;
+    let group_weight = (2 * p.edges.len() + 2) as f64 * gw_weight;
     let capacity_weight = (nodes.len() + 1) as f64 * group_weight;
     let energy = |s: Score| {
         s.overflow as f64 * capacity_weight
             + s.groups as f64 * group_weight
+            + s.gateway_crossings as f64 * gw_weight
             + s.external_connections as f64
             + s.unused_slots as f64 / ((nodes.len() * max_slots + 1) as f64)
     };

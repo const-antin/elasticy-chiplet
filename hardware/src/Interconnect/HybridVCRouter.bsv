@@ -253,7 +253,7 @@ module mkHybridVCRouterCore#(Location initial_location)(HybridVCRouterCore);
             rule candidate;
                 let head = heads[i].wget;
                 let f = fromMaybe(?, head);
-                HybridDirection route = hybridRoute(location, f.key.target, False);
+                HybridDirection route = hybridRoute(location, f.key.target, f.key.route_yx);
                 HybridVCID next_vc=f.vc;
                 Bool stream_ready=True;
                 if(f.private_mode) begin
@@ -677,7 +677,7 @@ module mkHybridVCRouterCoreImpl#(Bool bypassInputs, Location initial_location)(H
             rule candidate;
                 let head = heads[i].wget;
                 let f = fromMaybe(?, head);
-                HybridDirection route = hybridRoute(location, f.key.target, False);
+                HybridDirection route = hybridRoute(location, f.key.target, f.key.route_yx);
                 Bool executable = False;
                 if (i >= valueOf(HybridMeshPorts)*valueOf(HybridDataVCs) || legalHybridTurn(i/valueOf(HybridDataVCs),o)) begin
                     if (o < valueOf(HybridMeshPorts))

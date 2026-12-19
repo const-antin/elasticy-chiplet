@@ -69,11 +69,11 @@ module mkHybridHandshakeFabricBridge#(Location initial_location,Integer port,
         pending_control.enq(control);
     endrule
     rule dispatch_request(pending_control.first matches tagged Tag_Request .r);
-        source.open(r.target_location,r.request_id,r.ctr,0);
+        source.open(r.target_location,r.request_id,r.ctr,0,r.route_yx);
         pending_control.deq;
     endrule
     rule dispatch_termination(pending_control.first matches tagged Tag_Terminate .r);
-        source.forward_termination(r.target_location,r.request_id,r.ctr);
+        source.forward_termination(r.target_location,r.request_id,r.ctr,r.route_yx);
         pending_control.deq;
     endrule
     rule forward_request;
@@ -82,11 +82,11 @@ module mkHybridHandshakeFabricBridge#(Location initial_location,Integer port,
             tagged Tag_Request .r:
                 scheduler_requests.put(tagged Tag_Request RequestType{
                     request_id:cm.id,location:r.location,ctr:r.ctr,
-                    requester_port:r.requester_port,target_location:r.target_location});
+                    requester_port:r.requester_port,target_location:r.target_location,route_yx:False});
             tagged Tag_Terminate .r:
                 scheduler_requests.put(tagged Tag_Terminate RequestType{
                     request_id:cm.id,location:r.location,ctr:r.ctr,
-                    requester_port:r.requester_port,target_location:r.target_location});
+                    requester_port:r.requester_port,target_location:r.target_location,route_yx:False});
             default: begin $display("FATAL hybrid bridge invalid scheduler control"); $finish(1); end
         endcase
         destination.requests.ack;
@@ -106,7 +106,7 @@ module mkHybridHandshakeFabricBridge#(Location initial_location,Integer port,
             if(r.requester_port!=pid) begin $display("FATAL hybrid bridge response port mismatch"); $finish(1); end
             output_handshake.put_response(tagged Tag_Response Response{
                 request:RequestType{request_id:cm.id,location:here,ctr:0,
-                    requester_port:pid,target_location:r.responder_location},
+                    requester_port:pid,target_location:r.responder_location,route_yx:False},
                 location:r.responder_location});
         end else begin $display("FATAL hybrid bridge invalid readiness response"); $finish(1); end
         source.response.ack;

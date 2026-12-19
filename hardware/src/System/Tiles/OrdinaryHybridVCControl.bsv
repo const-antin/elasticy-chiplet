@@ -86,7 +86,7 @@ module mkOrdinaryHybridControlPlane#(Location initial_location, Bool reverse_pat
             rule candidate;
                 let head = heads[i].wget;
                 HybridControl f = unpack(zeroExtend(fromMaybe(?, head)));
-                let route = hybridControlRoute(here, f.target, f.target_upper, reverse_path);
+                let route = hybridControlRoute(here, f.target, f.target_upper, reverse_path != f.key.route_yx);
                 Bool can_take = False;
                 if (o < valueOf(4))
                     can_take = route == unpack(fromInteger(o)) && mesh_permissions[o] == 1;

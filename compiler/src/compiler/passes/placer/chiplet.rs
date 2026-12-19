@@ -4,7 +4,7 @@ use super::*;
 use crate::compiler::graph::nodes::ChipletPlacement;
 use rand::seq::SliceRandom;
 
-const DEFAULT_ANNEAL_MODE: &str = "physical_reheat";
+const DEFAULT_ANNEAL_MODE: &str = "two_stage";
 
 pub(super) fn traffic_cost(problem: &PlacementProblem, state: &PlacementState) -> f64 {
     let Some(topology) = &problem.fabric.chiplets else {
@@ -1828,7 +1828,7 @@ fn two_stage(
     let iterations = super::iteration_budget(config);
     let coarse_percent = std::env::var("HWSIM_CHIPLET_COARSE_PERCENT")
         .map(|v| v.parse::<usize>().expect("HWSIM_CHIPLET_COARSE_PERCENT must be an integer in 0..=100"))
-        .unwrap_or(50);
+        .unwrap_or(10);
     let stage_budgets = split_stage_budget(iterations, coarse_percent);
     println!("CHIPLET_BUDGET {}", serde_json::json!({
         "total":iterations,"coarse_percent":coarse_percent,
@@ -1842,7 +1842,7 @@ fn two_stage(
     let mut iter = 0;
     let mut history = vec![(0, initial_cost)];
     for stage in 0..2 {
-        if stage==1 && p.fabric.chiplets.as_ref().is_some_and(|t|t.comm_offset.is_some()) {
+        if stage==1 && p.fabric.chiplets.is_some() {
             let workers=std::env::var("HWSIM_CHIPLET_LOCAL_WORKERS").map(|v|v.parse::<usize>().expect("invalid local worker count"))
                 .unwrap_or_else(|_|std::thread::available_parallelism().map_or(1,|n|n.get()));
             state=parallel_local::run(p,&state,stage_budgets[1],rng,config,start,workers,trace_progress);
@@ -2071,13 +2071,13 @@ pub(super) fn anneal(problem: &PlacementProblem, config: &AnnealConfig) -> Place
     let mut state = initial(problem, &mut *rng);
     if problem.fabric.chiplets.as_ref().is_some_and(|t|t.comm_offset.is_some()) { place_fixed_endpoints(problem, config, &mut state); }
     assert!(legal(problem, &state, true));
-    if std::env::var("HWSIM_CHIPLET_ANNEAL_MODE").as_deref() == Ok("two_stage") {
+    let mode = std::env::var("HWSIM_CHIPLET_ANNEAL_MODE").unwrap_or(DEFAULT_ANNEAL_MODE.into());
+    if mode == "two_stage" {
         return two_stage(problem, config, state, &mut *rng);
     }
     let initial_state = state.clone();
     let mut best_state = state.clone();
     let start = std::time::Instant::now();
-    let mode = std::env::var("HWSIM_CHIPLET_ANNEAL_MODE").unwrap_or(DEFAULT_ANNEAL_MODE.into());
     assert!(
         [
             "baseline",

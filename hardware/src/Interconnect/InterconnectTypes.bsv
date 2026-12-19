@@ -17,6 +17,7 @@ typedef UInt#(4) CreditCount;   // [T1] must be widened along with
 typedef struct {
     XLoc x;
     YLoc y;
+    Bool route_yx;
     ChannelMessageBits data;
 } DataWithTarget deriving (Bits, FShow);
 
@@ -25,6 +26,7 @@ typedef struct {
     YLoc src_y;
     XLoc x;
     YLoc y;
+    Bool route_yx;
     data_t data;
 } Flit#(type data_t) deriving (Bits, FShow);
 
@@ -44,6 +46,7 @@ typedef struct {
     YLoc src_y;
     XLoc x;
     YLoc y;
+    Bool route_yx;
     data_t data;
 } VCFlit#(type data_t) deriving (Bits, FShow);
 

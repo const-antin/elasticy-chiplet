@@ -78,14 +78,12 @@ pub fn hardware_groups_for_chiplets(chiplets: bool) -> Vec<GroupTemplate> {
             connections: vec![(-1, 0, cap), (0, 1, cap), (1, 2, cap), (2, 3, cap)],
         },
     ];
-    if std::env::var("HWSIM_HIERARCHICAL").as_deref() == Ok("1") {
+    if chiplets {
         groups.push(GroupTemplate {
             name: "COMM".to_string(),
             types: [vec![NodeType::Collective;10],vec![NodeType::ElementWise;2]].concat(),
             connections: vec![], // explicit sink-to-source routes, not a pipeline
         });
-    }
-    if chiplets {
         groups[0].name = "IO_3META_PMU".to_string();
         // Match the physical IO -> PMU -> Meta -> Meta -> Meta pipeline.
         // Buffering after metadata would encode routes for nonexistent stages.
@@ -141,9 +139,13 @@ pub(crate) fn pick_min_len_template_starting(
     templates: &[GroupTemplate],
     want0: NodeType,
 ) -> Option<GroupTemplate> {
+    let want_tile = crate::compiler::fabric::node_type_to_tile_type(&[want0]);
     templates
         .iter()
-        .filter(|t| t.types.first().copied() == Some(want0))
+        .filter(|t| {
+            t.types.first().copied() == Some(want0)
+                && crate::compiler::fabric::node_type_to_tile_type(&t.types) == want_tile
+        })
         .min_by_key(|t| t.types.len())
         .cloned()
 }

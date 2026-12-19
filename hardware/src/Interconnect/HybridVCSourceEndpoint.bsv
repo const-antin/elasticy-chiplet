@@ -13,10 +13,10 @@ import HybridVCTypes::*;
 interface HybridSourceEndpoint;
     // Optional once, before any control or data traffic; otherwise constructor identity.
     method Action set_location(Location location);
-    method Action open(Location target, GlobalPortID target_port, UInt#(8) request_ctr, HybridCounter age);
+    method Action open(Location target, GlobalPortID target_port, UInt#(8) request_ctr, HybridCounter age, Bool route_yx);
     // Preserve legacy raw scheduler forwarding; Terminate does not acquire,
     // cancel or otherwise mutate a transport connection.
-    method Action forward_termination(Location target, GlobalPortID target_port, UInt#(8) request_ctr);
+    method Action forward_termination(Location target, GlobalPortID target_port, UInt#(8) request_ctr, Bool route_yx);
     method Bool idle;
     method Bool can_put;
     method Action put(ChannelMessageBits payload);
@@ -65,11 +65,11 @@ module mkHybridSourceEndpoint#(Location initial_location, PortID source_port)(Hy
     method Action set_location(Location location) if(!isValid(relocated) && !active && generation==0);
         relocated<=tagged Valid location;
     endmethod
-    method Action open(Location target,GlobalPortID target_port,UInt#(8) request_ctr,HybridCounter age)
+    method Action open(Location target,GlobalPortID target_port,UInt#(8) request_ctr,HybridCounter age,Bool route_yx)
         if(!active && !stage.notEmpty && !responses.notEmpty);
         if(generation==maxBound) begin $display("FATAL streaming generation overflow");$finish(1);end
         let k=HybridConnectionKey {source:here,source_port:source_port,target:target,
-            target_port:target_port,generation:generation+1};
+            target_port:target_port,generation:generation+1,route_yx:route_yx};
         key<=k; generation<=generation+1; admitted<=0; ctr<=request_ctr;
         active<=True; ended<=False; close_sent<=False;
         // Admission acknowledgement, not target activation. All payload remains
@@ -77,9 +77,9 @@ module mkHybridSourceEndpoint#(Location initial_location, PortID source_port)(Hy
         responses.enq(pack(ChannelMessage {id:target_port,body:tagged Tag_Response
             ChannelMessageResponseType {responder_location:target,requester_port:source_port}}));
     endmethod
-    method Action forward_termination(Location target,GlobalPortID target_port,UInt#(8) request_ctr);
+    method Action forward_termination(Location target,GlobalPortID target_port,UInt#(8) request_ctr,Bool route_yx);
         let k=HybridConnectionKey {source:here,source_port:source_port,target:target,
-            target_port:target_port,generation:generation};
+            target_port:target_port,generation:generation,route_yx:route_yx};
         outgoing.enq(HybridControl {tag:HEndpointTerminate,key:k,setup_id:0,mode_epoch:0,count:0,
             age:0,allocation_epoch:0,vc:0,target:target,waiter:here,request_ctr:request_ctr,
             private_possible:False,upgrade:False,reverse_path:False,
@@ -126,10 +126,10 @@ import HybridVCTypes::*;
 interface HybridSourceEndpoint;
     // Optional once, before any control or data traffic; otherwise constructor identity.
     method Action set_location(Location location);
-    method Action open(Location target, GlobalPortID target_port, UInt#(8) request_ctr, HybridCounter age);
+    method Action open(Location target, GlobalPortID target_port, UInt#(8) request_ctr, HybridCounter age, Bool route_yx);
     // Preserve legacy raw scheduler forwarding; Terminate does not acquire,
     // cancel or otherwise mutate a transport connection.
-    method Action forward_termination(Location target, GlobalPortID target_port, UInt#(8) request_ctr);
+    method Action forward_termination(Location target, GlobalPortID target_port, UInt#(8) request_ctr, Bool route_yx);
     method Bool idle;
     method Bool can_put;
     method Action put(ChannelMessageBits payload);
@@ -316,13 +316,13 @@ module mkHybridSourceEndpoint#(Location initial_location, PortID source_port)(Hy
     endmethod
     // request_age is retained only in the application interface during migration;
     // no age is stored, transmitted, or used to select waiting work.
-    method Action open(Location target, GlobalPortID target_port, UInt#(8) request_ctr, HybridCounter request_age)
+    method Action open(Location target, GlobalPortID target_port, UInt#(8) request_ctr, HybridCounter request_age, Bool route_yx)
         if (life.idle && !stage.notEmpty && !responses.notEmpty && !isValid(mode_pending) &&
             !arm_pending && !isValid(waiter) && !commands.notEmpty && !events.notEmpty &&
             !incoming.notEmpty && !outgoing.notEmpty && !retry_pending && deferred==0);
         HybridGeneration generation=life.generation+1;
         HybridConnectionKey k=HybridConnectionKey {source:here,source_port:source_port,
-            target:target,target_port:target_port,generation:generation};
+            target:target,target_port:target_port,generation:generation,route_yx:route_yx};
         HybridControl c=emptyHybridControl;
         c.tag=HSetup; c.key=k; c.setup_id=attempt+1; c.target=here;
         c.target_upper=hybridUpper(here); c.waiter_upper=hybridUpper(here);
@@ -335,11 +335,11 @@ module mkHybridSourceEndpoint#(Location initial_location, PortID source_port)(Hy
         close_done<=False; cancel_sent<=False; waiter_cancel_sent<=False;
     endmethod
     method Bool idle=life.idle;
-    method Action forward_termination(Location target,GlobalPortID target_port,UInt#(8) request_ctr);
+    method Action forward_termination(Location target,GlobalPortID target_port,UInt#(8) request_ctr,Bool route_yx);
         HybridControl c=emptyHybridControl;
         c.tag=HEndpointTerminate;
         c.key=HybridConnectionKey {source:here,source_port:source_port,
-            target:target,target_port:target_port,generation:life.generation};
+            target:target,target_port:target_port,generation:life.generation,route_yx:route_yx};
         c.target=target; c.target_upper=hybridUpper(target); c.waiter_upper=hybridUpper(here); c.request_ctr=request_ctr;
         outgoing.enq(c);
     endmethod

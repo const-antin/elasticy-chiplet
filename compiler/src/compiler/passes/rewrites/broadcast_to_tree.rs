@@ -303,14 +303,21 @@ fn allocate_collective_slots(nodes: &mut [Box<dyn Node>]) -> (usize, usize) {
         }
     }
     candidates.sort_by_key(|c| (c.0, c.1));
+    let stream_slot_cap: usize = std::env::var("HWSIM_MAX_STREAM_IDS_PER_TYPE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(16);
     let mut used = HashSet::new();
+    let mut per_owner_count: HashMap<_, usize> = HashMap::new();
     let mut kept = 0;
     let mut spilled = 0;
     for (_, _, i, owner, context) in candidates {
         let meta = nodes[i].get_meta_mut();
-        if used.insert((owner, context)) {
+        let owner_slots = per_owner_count.entry(owner).or_insert(0);
+        if *owner_slots < stream_slot_cap && used.insert((owner, context)) {
             // A local fanout sibling must not inherit a same-tile pin onto PSG.
             meta.placement_group = None;
+            *owner_slots += 1;
             kept += 1;
         } else {
             meta.collective = false;
@@ -374,19 +381,12 @@ impl BroadcastToTreePass {
         if distributed_roots != 0 {
             eprintln!("Distributed chiplet broadcasts: {distributed_roots} roots, {receiver_sites} receiving sites");
         }
-        if std::env::var("HWSIM_HIERARCHICAL").as_deref() == Ok("1") {
-            // Hierarchy changes the physical transport, not the logical hop
-            // contract. Keep existing anchors and add relays for every other
-            // owned long stream before assigning scarce dedicated PSG slots.
-            new_nodes = route_neighbor_streams(new_nodes);
-            let (kept, spilled) = allocate_collective_slots(&mut new_nodes);
-            eprintln!("Hierarchical broadcast placement: {kept} mandatory PSG anchors, {spilled} additional metadata candidates");
-            new_nodes
-        } else if std::env::var("HWSIM_NEIGHBOR_STREAMS").as_deref() == Ok("1") {
-            route_neighbor_streams(new_nodes)
-        } else {
-            new_nodes
-        }
+        // Always hierarchical: keep existing anchors and add relays for every
+        // other owned long stream before assigning scarce dedicated PSG slots.
+        new_nodes = route_neighbor_streams(new_nodes);
+        let (kept, spilled) = allocate_collective_slots(&mut new_nodes);
+        eprintln!("Hierarchical broadcast placement: {kept} mandatory PSG anchors, {spilled} additional metadata candidates");
+        new_nodes
     }
 
     fn distributed_tree(
@@ -520,9 +520,7 @@ impl BroadcastToTreePass {
                     // An original root's cross-context tile pin is not a pin on newly created relays.
                     meta.placement_group = None;
                 }
-                if std::env::var("HWSIM_HIERARCHICAL").as_deref() == Ok("1") {
-                    meta.collective=outputs.get(&shard).is_some_and(|out| out.len()>1);
-                }
+                meta.collective=outputs.get(&shard).is_some_and(|out| out.len()>1);
                 let relay = Broadcast {
                     // A transit-only singleton must remain in the graph;
                     // deleting it would recreate a long-distance connection.

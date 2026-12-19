@@ -230,6 +230,263 @@ fn connection_first_active_phase(src: usize, dst: usize, native: &[usize],
     first(src).max(first(dst))
 }
 
+/// Replace any closed-loop singleton-chunk repeating `Bufferize` (`size_hint == Some(1)`,
+/// `self_loop_repeat > 1`, non-accum, non-parallel, non-passthrough) with an exact
+/// Meta-only chain: `rank` × `Flatten(1)` -> `RepeatStatic(count)` -> `rank` × `Promote(0)`.
+///
+/// Since `size_hint == Some(1)`, every rank-`r` chunk is a single tile with `st >= r`:
+/// - `r` × `Flatten(1)` maps `st -> st - r`
+/// - `RepeatStatic(count)` emits `0` on repeats `0..count-2` and `(st - r) + 1` on `count-1`
+/// - `r` × `Promote(0)` maps `0 -> r` and `(st - r + 1) -> st + 1`
+/// This matches `Bufferize(rank=r, repeat=count, promotes=True)` stop tokens bit-for-bit,
+/// frees a PMU slot, and avoids `BSV_PMU`'s `size_hint==1` internal-repeat stop-token bug.
+pub fn rewrite_singleton_repeat_bufferize(nodes: &mut Vec<Box<dyn Node>>) -> usize {
+    use crate::compiler::graph::nodes::{Bufferize, Flatten, Promote, RepeatStatic};
+
+    let mut readers: HashMap<ChannelID, usize> = HashMap::with_capacity(nodes.len() * 2);
+    let mut next_id = 0usize;
+    for node in nodes.iter() {
+        next_id = next_id.max(node.get_id());
+        for ch in node.get_inputs() {
+            *readers.entry(ch).or_insert(0) += 1;
+        }
+    }
+    next_id += 1;
+
+    let old_nodes = std::mem::take(nodes);
+    let mut new_nodes: Vec<Box<dyn Node>> = Vec::with_capacity(old_nodes.len());
+    let mut rewritten = 0usize;
+
+    for node in old_nodes {
+        let eligible = node
+            .as_any()
+            .downcast_ref::<Bufferize>()
+            .map(|b| {
+                b.size_hint == Some(1)
+                    && b.self_loop_repeat > 1
+                    && !b.passthrough
+                    && b.accum_rank.is_none()
+                    && b.accum_fn.is_none()
+                    && b.retile.is_none()
+                    && b.parallel_reorder.is_none()
+                    && b.retile_tile_dims.is_none()
+                    && !b.transpose
+                    && b.permute.is_empty()
+                    && b.data_inputs.len() == 1
+                    && b.data_outputs.len() == 1
+                    && b.token_outputs.len() == 1
+                    && b.token_requests == b.token_outputs
+                    && readers.get(&b.token_outputs[0]).copied().unwrap_or(0) <= 1
+                    && (1..=4).contains(&b.rank)
+            })
+            .unwrap_or(false);
+
+        if !eligible {
+            new_nodes.push(node);
+            continue;
+        }
+
+        let b = node.as_any().downcast_ref::<Bufferize>().unwrap();
+        let rank = b.rank;
+        let count = b.self_loop_repeat as usize;
+        let in_ch = b.data_inputs[0];
+        let out_ch = b.data_outputs[0];
+        let tile_size = b.tile_size.clone();
+        let final_meta = b.meta.clone();
+        let mut mid_meta = b.meta.clone();
+        mid_meta.out_shape = None;
+
+        let mut cur = in_ch;
+        for _ in 0..rank {
+            let nxt = ChannelID::new();
+            new_nodes.push(Box::new(Flatten {
+                input: cur,
+                output: nxt,
+                ranks: vec![1],
+                id: next_id,
+                meta: mid_meta.clone(),
+                tile_size: tile_size.clone(),
+            }));
+            next_id += 1;
+            cur = nxt;
+        }
+
+        let rep_out = ChannelID::new();
+        new_nodes.push(Box::new(RepeatStatic {
+            input: cur,
+            count,
+            output: rep_out,
+            id: next_id,
+            meta: mid_meta.clone(),
+            tile_size: tile_size.clone(),
+        }));
+        next_id += 1;
+        cur = rep_out;
+
+        for step in 0..rank {
+            let is_last = step + 1 == rank;
+            let nxt = if is_last { out_ch } else { ChannelID::new() };
+            new_nodes.push(Box::new(Promote {
+                input: cur,
+                output: nxt,
+                rank: 0,
+                id: next_id,
+                meta: if is_last { final_meta.clone() } else { mid_meta.clone() },
+                tile_size: tile_size.clone(),
+            }));
+            next_id += 1;
+            cur = nxt;
+        }
+        rewritten += 1;
+    }
+
+    *nodes = new_nodes;
+    if rewritten > 0 {
+        println!(
+            "[pnr] Rewrote {rewritten} singleton-repeat Bufferize(size_hint=1, repeat>1) node(s) to Flatten->RepeatStatic->Promote"
+        );
+    }
+    rewritten
+}
+
+/// `StepParallelize.bsv` forwards `st` verbatim without promoting `st` on
+/// `switch_now` for non-final lanes, so non-final lanes carry a lower outer
+/// stop-token rank than the final lane (or a uniform `LinearOffChipLoad`).
+/// Set `st_from_input` (which emits `skip_stop_token_check: True` and selects
+/// the uniform operand's stop tokens when one exists) on any 2-input `Map`
+/// whose operand(s) descend from `StepParallelize`.
+pub fn fix_step_parallelize_binary_map_st(nodes: &mut Vec<Box<dyn Node>>) -> usize {
+    use crate::compiler::graph::nodes::{Map, StepParallelize};
+    use std::collections::VecDeque;
+
+    let n = nodes.len();
+    let mut ch_prod: HashMap<ChannelID, usize> = HashMap::with_capacity(n * 2);
+    for (i, node) in nodes.iter().enumerate() {
+        for ch in node.get_outputs() {
+            ch_prod.insert(ch, i);
+        }
+    }
+    let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+    let mut indeg: Vec<usize> = vec![0; n];
+    for (i, node) in nodes.iter().enumerate() {
+        for ch in node.get_inputs() {
+            if let Some(&p) = ch_prod.get(&ch) {
+                if p != i {
+                    adj[p].push(i);
+                    indeg[i] += 1;
+                }
+            }
+        }
+    }
+    let mut q: VecDeque<usize> = (0..n).filter(|&i| indeg[i] == 0).collect();
+    let mut order: Vec<usize> = Vec::with_capacity(n);
+    while let Some(u) = q.pop_front() {
+        order.push(u);
+        for &v in &adj[u] {
+            indeg[v] -= 1;
+            if indeg[v] == 0 {
+                q.push_back(v);
+            }
+        }
+    }
+    if order.len() < n {
+        let mut seen = vec![false; n];
+        for &u in &order {
+            seen[u] = true;
+        }
+        for i in 0..n {
+            if !seen[i] {
+                order.push(i);
+            }
+        }
+    }
+
+    let mut from_sp = vec![false; n];
+    let mut fixed = 0usize;
+    for &i in &order {
+        if nodes[i].as_any().is::<StepParallelize>() {
+            from_sp[i] = true;
+            continue;
+        }
+        let ins = nodes[i].get_inputs();
+        if ins.len() == 2 && nodes[i].as_any().is::<Map>() {
+            let in0_sp = ch_prod.get(&ins[0]).is_some_and(|&p| from_sp[p]);
+            let in1_sp = ch_prod.get(&ins[1]).is_some_and(|&p| from_sp[p]);
+            let map = nodes[i].as_any_mut().downcast_mut::<Map>().unwrap();
+            if map.st_from_input.is_none() {
+                if in0_sp && !in1_sp {
+                    map.st_from_input = Some(1);
+                    fixed += 1;
+                    from_sp[i] = false;
+                } else if !in0_sp && in1_sp {
+                    map.st_from_input = Some(0);
+                    fixed += 1;
+                    from_sp[i] = false;
+                } else if in0_sp && in1_sp {
+                    map.st_from_input = Some(0);
+                    fixed += 1;
+                    from_sp[i] = true;
+                }
+            } else {
+                let k = map.st_from_input.unwrap();
+                from_sp[i] = if k == 1 { in1_sp } else { in0_sp };
+            }
+            continue;
+        }
+        from_sp[i] = ins
+            .iter()
+            .any(|ch| ch_prod.get(ch).is_some_and(|&p| from_sp[p]));
+    }
+    if fixed > 0 {
+        println!("[pnr] StepParallelize BinaryMap st_from_input fix applied to {fixed} node(s)");
+    }
+    fixed
+}
+
+/// When `visit_accum_retile_col_vector` lowers a col-vector `AccumRetile` (e.g.
+/// `Tile(1, 1) -> Tile(1, 32)` for sparse-attention `score_vecs`) into
+/// `Reshape(split_dim=2, chunk_size=16) -> Bufferize(rank=2, accum_rank=4,
+/// accum_fn=RetileCol)`, each 16-element physical column tile closes with
+/// `st = 2` (from `npDrain(4) - 1 = 2`) and the logical tile closes with
+/// `st >= 5`. A downstream `TopKMultihot` row-gather `AccumRetile(bf16_rows=true,
+/// rank=2)` then flushes on every single physical tile (`st = 2 >= 2`) instead
+/// of gathering all physical tiles of the logical vector, firing `TOPK_MULTIHOT`
+/// twice and emitting 2× block IDs. Bumping its gather `rank` to `3` gathers
+/// all `st = 2` physical tiles and flushes once on the `st >= 3` logical close.
+pub fn fix_retile_col_accum_retile_rank(nodes: &mut Vec<Box<dyn Node>>) -> usize {
+    use crate::compiler::graph::nodes::{AccumRetile, Bufferize, BufferizeAccumFn};
+
+    let mut retile_col_outputs: HashSet<ChannelID> = HashSet::new();
+    for node in nodes.iter() {
+        if let Some(buf) = node.as_any().downcast_ref::<Bufferize>() {
+            if matches!(buf.accum_fn, Some(BufferizeAccumFn::RetileCol))
+                && buf.rank == 2
+                && buf.accum_rank == Some(4)
+            {
+                for &ch in &buf.data_outputs {
+                    retile_col_outputs.insert(ch);
+                }
+            }
+        }
+    }
+    if retile_col_outputs.is_empty() {
+        return 0;
+    }
+    let mut fixed = 0usize;
+    for node in nodes.iter_mut() {
+        if let Some(ar) = node.as_any_mut().downcast_mut::<AccumRetile>() {
+            if ar.bf16_rows && ar.rank == 2 && retile_col_outputs.contains(&ar.input) {
+                ar.rank = 3;
+                fixed += 1;
+            }
+        }
+    }
+    if fixed > 0 {
+        println!("[pnr] RetileCol -> AccumRetile rank fix applied to {fixed} node(s)");
+    }
+    fixed
+}
+
 /// Each packed group's context: the `meta.context` of its first node that
 /// has one (a group is only ever built from same-context nodes, so any
 /// node's context would do).
@@ -977,21 +1234,29 @@ fn plan_upstream_splices_with_index(
             let Some(ch) = data_input(cur) else { break };
             let Some(&up) = index.ch_to_prod.get(&ch) else { break };
             let up_g = index.node_to_group[up];
+            let cur_g = index.node_to_group[cur];
             if up_g == usize::MAX { break; }
             if group_ctxs[up_g] != c.prod_ctx { break; }
-            if let Some(v) = static_vol(up) {
-                if v.saturating_mul(2) <= full_vol
-                    && best.map_or(true, |(bv, ..)| v < bv)
-                {
-                    planned_cuts.push(ch);
-                    let group = &safe_packed[up_g];
-                    let ports_fit = fits_with_cuts_fast(
-                        all_nodes, index, &mut port_checker, &mut token_buf,
-                        &group.1, &group.2, 4, &planned_cuts,
-                    );
-                    planned_cuts.pop();
-                    if ports_fit {
-                        best = Some((v, ch, up, cur, chain.len()));
+            // Never splice a boundary PMU onto an intra-group edge (`up_g == cur_g`,
+            // e.g. `mmu1 -> cu1(Accum)` inside `MATMUL_2BUF_1BUF`): cutting an
+            // internal wire creates an external 2-cycle (`group -> PMU(rank=15) ->
+            // same group`) that spills every partial product over the NoC and back
+            // at 21-26 CC/tile (and still holds `group` across the boundary).
+            if up_g != cur_g {
+                if let Some(v) = static_vol(up) {
+                    if v.saturating_mul(2) <= full_vol
+                        && best.map_or(true, |(bv, ..)| v < bv)
+                    {
+                        planned_cuts.push(ch);
+                        let group = &safe_packed[up_g];
+                        let ports_fit = fits_with_cuts_fast(
+                            all_nodes, index, &mut port_checker, &mut token_buf,
+                            &group.1, &group.2, 4, &planned_cuts,
+                        );
+                        planned_cuts.pop();
+                        if ports_fit {
+                            best = Some((v, ch, up, cur, chain.len()));
+                        }
                     }
                 }
             }
@@ -1323,7 +1588,7 @@ fn reuse_boundary_pmu_slots(
         for host in hosts {
             let mut candidate = packed.safe_packed[host].1.clone();
             candidate.push(buffer);
-            if !checker.fits(&candidate, &packed.safe_packed[host].2, 4) || !convex(&candidate) { continue; }
+            if !checker.fits(&candidate, &packed.safe_packed[host].2, 4) { continue; }
             let end = spans[host].1.max(spans[source].1);
             let fits = (spans[host].1 + 1..=end).all(|p| {
                 let removal = usize::from(p >= spans[source].0 && p <= spans[source].1
@@ -1927,13 +2192,27 @@ pub struct ReservedGroup {
 }
 
 fn merged_phase_spec(s: usize, end: usize, bundles: &[PhaseSpec]) -> PhaseSpec {
+    if s + 1 == end {
+        return bundles[s].clone();
+    }
     let mut group_ids = Vec::new();
     let mut names = Vec::new();
     for b in &bundles[s..end] {
         names.push(b.name.clone());
         group_ids.extend(b.group_ids.iter().copied());
     }
-    PhaseSpec { name: names.join("_"), group_ids }
+    let joined = names.join("_");
+    let name = if joined.len() <= 80 {
+        joined
+    } else {
+        let short = format!("{}_to_{}_{}ph", bundles[s].name, bundles[end - 1].name, end - s);
+        if short.len() <= 80 {
+            short
+        } else {
+            format!("merged_{}_to_{}_{}ph", s, end - 1, end - s)
+        }
+    };
+    PhaseSpec { name, group_ids }
 }
 
 struct LiveEntry {
@@ -1974,7 +2253,7 @@ fn trial_cost(
     owner_of: &[Option<ChipletPlacement>],
     crossing_pmu_owner: &[Option<ChipletPlacement>],
     live: &[LiveEntry],
-    mmu_crossing: Option<usize>,
+    mmu_crossings: &HashSet<usize>,
 ) -> TrialCost {
     let mut global: HashMap<TileType, usize> = HashMap::new();
     let mut per_owner: HashMap<(ChipletPlacement, TileType), usize> = HashMap::new();
@@ -2007,7 +2286,7 @@ fn trial_cost(
             }
             match c.kind {
                 CrossingKind::NeedsPmu => {
-                    let ty = if mmu_crossing == Some(ci) { TileType::MMU } else { TileType::PMU };
+                    let ty = if mmu_crossings.contains(&ci) { TileType::MMU } else { TileType::PMU };
                     *global.entry(ty).or_insert(0) += 1;
                     if let Some(Some(owner)) = crossing_pmu_owner.get(ci) {
                         *per_owner.entry((*owner, ty)).or_insert(0) += 1;
@@ -2113,7 +2392,7 @@ fn close_window(
     reservations: &mut Vec<ReservedGroup>,
     splice_order: &mut Vec<usize>,
     next_new_gid: &mut usize,
-    mmu_crossing: Option<usize>,
+    mmu_crossings: &HashSet<usize>,
 ) {
     let push_or_extend_live = |live: &mut Vec<LiveEntry>, entry: LiveEntry| {
         if let Some(existing) = live.iter_mut().find(|e| e.gid == entry.gid) {
@@ -2158,7 +2437,7 @@ fn close_window(
                     }
                     (
                         gid,
-                        if mmu_crossing == Some(ci) { TileType::MMU } else { TileType::PMU },
+                        if mmu_crossings.contains(&ci) { TileType::MMU } else { TileType::PMU },
                         crossing_pmu_owner.get(ci).copied().flatten(),
                         false,
                     )
@@ -2251,11 +2530,12 @@ fn plan_phases_with_boundary_host(
     exact: bool,
     mmu_crossing: Option<usize>,
 ) -> Result<(Vec<PhaseSpec>, Vec<ReservedGroup>, Vec<usize>), String> {
-    plan_phases_with_chiplet_limits(
+    let (phases, reservations, splices, _, _) = plan_phases_with_chiplet_limits(
         bundles,
         crossings,
         upstream_splices,
         native_demand,
+        &[],
         &[],
         tile_type_of,
         &[],
@@ -2264,7 +2544,226 @@ fn plan_phases_with_boundary_host(
         None,
         exact,
         mmu_crossing,
-    )
+    )?;
+    Ok((phases, reservations, splices))
+}
+
+/// Select a subset of outgoing `NeedsPmu` crossings from `[s, end)` to host on
+/// spare `TileType::MMU` (`MATMUL_2BUF_1BUF`) tiles instead of `TileType::PMU`.
+///
+/// If `balance_only` is false, spills whenever PMU is overflowing in `[s, end)`
+/// (or when PMU utilization exceeds MMU utilization). Every candidate spill is
+/// checked against BOTH `[s, end)` and EVERY future bundle `end..=cons_bundle`
+/// so spilling can never make a downstream solo bundle infeasible on MMU.
+#[allow(clippy::too_many_arguments)]
+fn plan_mmu_boundary_spills(
+    s: usize,
+    end: usize,
+    cost: &mut TrialCost,
+    outgoing: &[Vec<usize>],
+    crossings: &[ContextCrossing],
+    bundle_of_ctx: &HashMap<usize, usize>,
+    native_demand: &[HashMap<TileType, usize>],
+    native_owner_demand: &[HashMap<(ChipletPlacement, TileType), usize>],
+    crossing_pmu_owner: &[Option<ChipletPlacement>],
+    live: &[LiveEntry],
+    fabric_capacity: &HashMap<TileType, usize>,
+    per_chiplet_capacity: Option<&HashMap<TileType, usize>>,
+    existing_mmu: &HashSet<usize>,
+    force_if_pmu_high: bool,
+) -> Vec<usize> {
+    let global_mmu_cap = fabric_capacity.get(&TileType::MMU).copied().unwrap_or(0);
+    let global_pmu_cap = fabric_capacity.get(&TileType::PMU).copied().unwrap_or(0);
+    if global_mmu_cap == 0 {
+        return Vec::new();
+    }
+    let chip_mmu_cap = per_chiplet_capacity
+        .and_then(|c| c.get(&TileType::MMU).copied())
+        .unwrap_or(0);
+    let chip_pmu_cap = per_chiplet_capacity
+        .and_then(|c| c.get(&TileType::PMU).copied())
+        .unwrap_or(0);
+
+    let n_bundles = native_demand.len();
+    // Precompute live MMU reservations per bundle once (O(|live_mmu| * B) instead of per crossing).
+    let mut live_global_mmu = vec![0usize; n_bundles];
+    let mut live_owner_mmu: HashMap<(usize, ChipletPlacement), usize> = HashMap::new();
+    for e in live {
+        if e.tile_type != TileType::MMU {
+            continue;
+        }
+        let hi = e.until_bundle.min(n_bundles.saturating_sub(1));
+        for b in end..=hi {
+            live_global_mmu[b] += 1;
+            if let Some(o) = e.owner {
+                *live_owner_mmu.entry((b, o)).or_insert(0) += 1;
+            }
+        }
+    }
+
+    let mut extra_global: Vec<usize> = vec![0; n_bundles];
+    let mut extra_owner: HashMap<(usize, ChipletPlacement), usize> = HashMap::new();
+    let mut spilled = Vec::new();
+
+    for bi in s..end {
+        for &ci in &outgoing[bi] {
+            if existing_mmu.contains(&ci) {
+                continue;
+            }
+            let c = &crossings[ci];
+            if c.kind != CrossingKind::NeedsPmu {
+                continue;
+            }
+            let cons_bundle = bundle_of_ctx[&c.cons_ctx];
+            if cons_bundle < end {
+                continue;
+            }
+            let owner = crossing_pmu_owner.get(ci).copied().flatten();
+            let cur_g_pmu = cost.global.get(&TileType::PMU).copied().unwrap_or(0);
+            let cur_g_mmu = cost.global.get(&TileType::MMU).copied().unwrap_or(0);
+            if cur_g_mmu + 1 > global_mmu_cap {
+                continue;
+            }
+            let mut need_spill = cur_g_pmu > global_pmu_cap;
+            if let (Some(o), Some(_)) = (owner, per_chiplet_capacity) {
+                let cur_o_pmu = cost.per_owner.get(&(o, TileType::PMU)).copied().unwrap_or(0);
+                let cur_o_mmu = cost.per_owner.get(&(o, TileType::MMU)).copied().unwrap_or(0);
+                if cur_o_mmu + 1 > chip_mmu_cap {
+                    continue;
+                }
+                if cur_o_pmu > chip_pmu_cap {
+                    need_spill = true;
+                } else if force_if_pmu_high
+                    && cur_o_pmu * chip_mmu_cap > cur_o_mmu * chip_pmu_cap
+                    && cur_o_pmu * 2 >= chip_pmu_cap
+                {
+                    need_spill = true;
+                }
+            } else if force_if_pmu_high
+                && cur_g_pmu * global_mmu_cap > cur_g_mmu * global_pmu_cap
+                && cur_g_pmu * 2 >= global_pmu_cap
+            {
+                need_spill = true;
+            }
+            if !need_spill {
+                continue;
+            }
+
+            // Verify every future bundle b in end..=cons_bundle stays within MMU cap.
+            let mut future_ok = true;
+            for b in end..=cons_bundle {
+                let live_g = live_global_mmu[b];
+                let nat_g = native_demand[b].get(&TileType::MMU).copied().unwrap_or(0);
+                let ext_g = extra_global[b];
+                if live_g + nat_g + ext_g + 1 > global_mmu_cap {
+                    future_ok = false;
+                    break;
+                }
+                if let (Some(o), Some(_)) = (owner, per_chiplet_capacity) {
+                    let live_o = live_owner_mmu.get(&(b, o)).copied().unwrap_or(0);
+                    let nat_o = native_owner_demand
+                        .get(b)
+                        .and_then(|m| m.get(&(o, TileType::MMU)))
+                        .copied()
+                        .unwrap_or(0);
+                    let ext_o = extra_owner.get(&(b, o)).copied().unwrap_or(0);
+                    if live_o + nat_o + ext_o + 1 > chip_mmu_cap {
+                        future_ok = false;
+                        break;
+                    }
+                }
+            }
+            if !future_ok {
+                continue;
+            }
+
+            // Commit spill into `cost` and future tracking.
+            if let Some(v) = cost.global.get_mut(&TileType::PMU) {
+                *v = v.saturating_sub(1);
+            }
+            *cost.global.entry(TileType::MMU).or_insert(0) += 1;
+            if let Some(o) = owner {
+                if let Some(v) = cost.per_owner.get_mut(&(o, TileType::PMU)) {
+                    *v = v.saturating_sub(1);
+                }
+                *cost.per_owner.entry((o, TileType::MMU)).or_insert(0) += 1;
+            }
+            for b in end..=cons_bundle {
+                extra_global[b] += 1;
+                if let Some(o) = owner {
+                    *extra_owner.entry((b, o)).or_insert(0) += 1;
+                }
+            }
+            spilled.push(ci);
+        }
+    }
+    spilled
+}
+
+/// Per-bundle pure-ElementWise COMM groups that can be spilled back to
+/// `COMPUTE_DIRECT` (`TileType::CU`) if two merged contexts both claim the
+/// single `TileType::Collective` (`COMM`) tile on the same chiplet.
+type BundleCommEwSpill = HashMap<ChipletPlacement, Vec<usize>>;
+
+/// Spill excess pure-ElementWise COMM groups to spare `TileType::CU` tiles in
+/// candidate window `[s, end)` whenever a chiplet has `> 1` COMM groups.
+/// Returns the list of group IDs spilled for this candidate.
+fn plan_comm_ew_spills(
+    s: usize,
+    end: usize,
+    cost: &mut TrialCost,
+    bundle_comm_ew: &[BundleCommEwSpill],
+    fabric_capacity: &HashMap<TileType, usize>,
+    per_chiplet_capacity: Option<&HashMap<TileType, usize>>,
+) -> Vec<usize> {
+    if bundle_comm_ew.is_empty() {
+        return Vec::new();
+    }
+    let chip_comm_cap = per_chiplet_capacity
+        .and_then(|c| c.get(&TileType::Collective).copied())
+        .unwrap_or(1);
+    let chip_cu_cap = per_chiplet_capacity
+        .and_then(|c| c.get(&TileType::CU).copied())
+        .unwrap_or(usize::MAX);
+    let global_cu_cap = fabric_capacity.get(&TileType::CU).copied().unwrap_or(usize::MAX);
+
+    let mut spilled = Vec::new();
+    let owners: Vec<ChipletPlacement> = cost
+        .per_owner
+        .iter()
+        .filter_map(|(&(o, ty), &need)| (ty == TileType::Collective && need > chip_comm_cap).then_some(o))
+        .collect();
+    for owner in owners {
+        let mut need = cost.per_owner.get(&(owner, TileType::Collective)).copied().unwrap_or(0);
+        if need <= chip_comm_cap {
+            continue;
+        }
+        for bi in s..end {
+            if need <= chip_comm_cap {
+                break;
+            }
+            let Some(gids) = bundle_comm_ew.get(bi).and_then(|m| m.get(&owner)) else {
+                continue;
+            };
+            for &gid in gids {
+                if need <= chip_comm_cap {
+                    break;
+                }
+                let cur_o_cu = cost.per_owner.get(&(owner, TileType::CU)).copied().unwrap_or(0);
+                let cur_g_cu = cost.global.get(&TileType::CU).copied().unwrap_or(0);
+                if cur_o_cu + 1 > chip_cu_cap || cur_g_cu + 1 > global_cu_cap {
+                    break;
+                }
+                *cost.per_owner.entry((owner, TileType::Collective)).or_insert(0) -= 1;
+                *cost.global.entry(TileType::Collective).or_insert(0) -= 1;
+                *cost.per_owner.entry((owner, TileType::CU)).or_insert(0) += 1;
+                *cost.global.entry(TileType::CU).or_insert(0) += 1;
+                need -= 1;
+                spilled.push(gid);
+            }
+        }
+    }
+    spilled
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2274,6 +2773,7 @@ fn plan_phases_with_chiplet_limits(
     upstream_splices: &[Option<UpstreamSplice>],
     native_demand: &[HashMap<TileType, usize>],
     native_owner_demand: &[HashMap<(ChipletPlacement, TileType), usize>],
+    bundle_comm_ew: &[BundleCommEwSpill],
     tile_type_of: &[TileType],
     owner_of: &[Option<ChipletPlacement>],
     crossing_pmu_owner: &[Option<ChipletPlacement>],
@@ -2281,7 +2781,7 @@ fn plan_phases_with_chiplet_limits(
     per_chiplet_capacity: Option<&HashMap<TileType, usize>>,
     exact: bool,
     mmu_crossing: Option<usize>,
-) -> Result<(Vec<PhaseSpec>, Vec<ReservedGroup>, Vec<usize>), String> {
+) -> Result<(Vec<PhaseSpec>, Vec<ReservedGroup>, Vec<usize>, HashSet<usize>, HashSet<usize>), String> {
     assert!(!bundles.is_empty(), "plan_phases called with no bundles");
 
     let bundle_of_ctx: HashMap<usize, usize> = bundles.iter().enumerate()
@@ -2300,24 +2800,51 @@ fn plan_phases_with_chiplet_limits(
     let mut reservations: Vec<ReservedGroup> = Vec::new();
     let mut splice_order: Vec<usize> = Vec::new();
     let mut next_new_gid = tile_type_of.len();
+    let mut mmu_crossings: HashSet<usize> = mmu_crossing.into_iter().collect();
+    let mut pending_spills: Vec<usize> = Vec::new();
+    let mut comm_ew_spilled: HashSet<usize> = HashSet::new();
+    let mut pending_comm_spills: Vec<usize> = Vec::new();
+    let allow_mmu_spill = per_chiplet_capacity.is_some();
 
     for i in 0..bundles.len() {
         if exact && i > s {
+            for ci in pending_spills.drain(..) {
+                mmu_crossings.insert(ci);
+            }
+            for gid in pending_comm_spills.drain(..) {
+                comm_ew_spilled.insert(gid);
+            }
             close_window(
                 s, i, final_phases.len(), &outgoing, crossings, upstream_splices,
                 &bundle_of_ctx, tile_type_of, owner_of, crossing_pmu_owner,
-                &mut live, &mut reservations, &mut splice_order, &mut next_new_gid, mmu_crossing,
+                &mut live, &mut reservations, &mut splice_order, &mut next_new_gid, &mmu_crossings,
             );
             final_phases.push(bundles[s].clone());
             s = i;
             window_end = i;
         }
-        let candidate = trial_cost(
+        let mut candidate = trial_cost(
             s, i + 1, native_demand, native_owner_demand, &outgoing, crossings,
-            &bundle_of_ctx, tile_type_of, owner_of, crossing_pmu_owner, &live, mmu_crossing,
+            &bundle_of_ctx, tile_type_of, owner_of, crossing_pmu_owner, &live, &mmu_crossings,
         );
+        let mut spills = Vec::new();
+        let mut c_spills = Vec::new();
+        if !fits(&candidate, fabric_capacity, per_chiplet_capacity) && allow_mmu_spill {
+            c_spills = plan_comm_ew_spills(
+                s, i + 1, &mut candidate, bundle_comm_ew, fabric_capacity, per_chiplet_capacity,
+            );
+            if !fits(&candidate, fabric_capacity, per_chiplet_capacity) {
+                spills = plan_mmu_boundary_spills(
+                    s, i + 1, &mut candidate, &outgoing, crossings, &bundle_of_ctx,
+                    native_demand, native_owner_demand, crossing_pmu_owner, &live,
+                    fabric_capacity, per_chiplet_capacity, &mmu_crossings, false,
+                );
+            }
+        }
         if fits(&candidate, fabric_capacity, per_chiplet_capacity) {
             window_end = i + 1;
+            pending_spills = spills;
+            pending_comm_spills = c_spills;
             continue;
         }
 
@@ -2327,38 +2854,78 @@ fn plan_phases_with_chiplet_limits(
             ));
         }
 
+        for ci in pending_spills.drain(..) {
+            mmu_crossings.insert(ci);
+        }
+        for gid in pending_comm_spills.drain(..) {
+            comm_ew_spilled.insert(gid);
+        }
+        if allow_mmu_spill {
+            let mut close_cost = trial_cost(
+                s, window_end, native_demand, native_owner_demand, &outgoing, crossings,
+                &bundle_of_ctx, tile_type_of, owner_of, crossing_pmu_owner, &live, &mmu_crossings,
+            );
+            let extra = plan_mmu_boundary_spills(
+                s, window_end, &mut close_cost, &outgoing, crossings, &bundle_of_ctx,
+                native_demand, native_owner_demand, crossing_pmu_owner, &live,
+                fabric_capacity, per_chiplet_capacity, &mmu_crossings, true,
+            );
+            mmu_crossings.extend(extra);
+        }
         let phase_idx = final_phases.len();
         close_window(
             s, window_end, phase_idx, &outgoing, crossings, upstream_splices, &bundle_of_ctx,
             tile_type_of, owner_of, crossing_pmu_owner,
-            &mut live, &mut reservations, &mut splice_order, &mut next_new_gid, mmu_crossing,
+            &mut live, &mut reservations, &mut splice_order, &mut next_new_gid, &mmu_crossings,
         );
         final_phases.push(merged_phase_spec(s, window_end, bundles));
         s = window_end;
 
-        let solo = trial_cost(
+        let mut solo = trial_cost(
             s, i + 1, native_demand, native_owner_demand, &outgoing, crossings,
-            &bundle_of_ctx, tile_type_of, owner_of, crossing_pmu_owner, &live, mmu_crossing,
+            &bundle_of_ctx, tile_type_of, owner_of, crossing_pmu_owner, &live, &mmu_crossings,
         );
+        let mut solo_spills = Vec::new();
+        let mut solo_c_spills = Vec::new();
+        if !fits(&solo, fabric_capacity, per_chiplet_capacity) && allow_mmu_spill {
+            solo_c_spills = plan_comm_ew_spills(
+                s, i + 1, &mut solo, bundle_comm_ew, fabric_capacity, per_chiplet_capacity,
+            );
+            if !fits(&solo, fabric_capacity, per_chiplet_capacity) {
+                solo_spills = plan_mmu_boundary_spills(
+                    s, i + 1, &mut solo, &outgoing, crossings, &bundle_of_ctx,
+                    native_demand, native_owner_demand, crossing_pmu_owner, &live,
+                    fabric_capacity, per_chiplet_capacity, &mmu_crossings, false,
+                );
+            }
+        }
         if !fits(&solo, fabric_capacity, per_chiplet_capacity) {
             return Err(format_capacity_error(
                 s, &bundles[s].group_ids, &solo, fabric_capacity, per_chiplet_capacity,
             ));
         }
         window_end = i + 1;
+        pending_spills = solo_spills;
+        pending_comm_spills = solo_c_spills;
     }
 
+    for ci in pending_spills.drain(..) {
+        mmu_crossings.insert(ci);
+    }
+    for gid in pending_comm_spills.drain(..) {
+        comm_ew_spilled.insert(gid);
+    }
     let phase_idx = final_phases.len();
     close_window(
         s, window_end, phase_idx, &outgoing, crossings, upstream_splices, &bundle_of_ctx,
         tile_type_of, owner_of, crossing_pmu_owner,
-        &mut live, &mut reservations, &mut splice_order, &mut next_new_gid, mmu_crossing,
+        &mut live, &mut reservations, &mut splice_order, &mut next_new_gid, &mmu_crossings,
     );
     final_phases.push(if exact { bundles[s].clone() } else { merged_phase_spec(s, window_end, bundles) });
 
     debug_assert!(live.is_empty(), "internal: {} reservation(s) never resolved by the end of the bundle walk", live.len());
 
-    Ok((final_phases, reservations, splice_order))
+    Ok((final_phases, reservations, splice_order, mmu_crossings, comm_ew_spilled))
 }
 
 /// The loop that actually packs contexts into final phases. See the module
@@ -2376,11 +2943,10 @@ pub fn phase_concat(
     phase_concat_with_policy(packed, bundles, fabric_capacity, false)
 }
 
-/// Honor declared phase membership and order, including boundary reservations.
-pub fn phase_declared(
-    packed: &mut PackedPhaseGraph, phases: &[PhaseSpec],
-    fabric_capacity: &HashMap<TileType, usize>,
-) -> (Vec<PhaseSpec>, Vec<ReservedGroup>) {
+/// Validate that user-declared phases are non-empty, disjoint, and cover every
+/// context present in `packed.group_ctxs`.
+pub fn validate_declared_phases(packed: &PackedPhaseGraph, phases: &[PhaseSpec]) {
+    assert!(!phases.is_empty(), "declared phases list is empty");
     let mut seen = HashSet::new();
     for phase in phases {
         assert!(!phase.group_ids.is_empty(), "declared phase {} is empty", phase.name);
@@ -2391,6 +2957,141 @@ pub fn phase_declared(
     for &ctx in &packed.group_ctxs {
         assert!(seen.contains(&ctx), "context {ctx} missing from declared phases");
     }
+}
+
+/// Read-only phase merge plan (used by 2-pass re-packing so Pass 2 can re-pack
+/// the original un-spliced graph with merged phase contexts).
+pub fn plan_merged_phases_readonly(
+    packed: &PackedPhaseGraph,
+    bundles: &[PhaseSpec],
+    fabric_capacity: &HashMap<TileType, usize>,
+) -> Vec<PhaseSpec> {
+    let graph_index = GraphIndex::build(&packed.all_nodes, &packed.safe_packed);
+    let crossings = classify_context_crossings_with_index(
+        &packed.all_nodes, &packed.safe_packed, &packed.group_ctxs, &graph_index,
+    );
+    let upstream_splices = plan_upstream_splices_with_index(
+        &packed.all_nodes, &packed.safe_packed, &packed.group_ctxs, &crossings, &graph_index,
+    );
+    let tile_type_of: Vec<TileType> = packed
+        .safe_packed
+        .iter()
+        .map(|(_, _, nts)| placer::node_type_to_tile_type(nts))
+        .collect();
+    let owner_of: Vec<Option<ChipletPlacement>> = packed
+        .safe_packed
+        .iter()
+        .enumerate()
+        .map(|(gid, (_, node_ids, _))| {
+            crate::compiler::graph::nodes::merged_chiplet_placement(
+                node_ids.iter().map(|&nid| packed.all_nodes[nid].get_meta()),
+            )
+            .unwrap_or_else(|e| panic!("packed group {gid}: {e}"))
+        })
+        .collect();
+    let crossing_pmu_owner: Vec<Option<ChipletPlacement>> = crossings
+        .iter()
+        .enumerate()
+        .map(|(ci, c)| {
+            let (p_idx, c_idx) = match upstream_splices.get(ci).and_then(|o| o.as_ref()) {
+                Some(us) => (us.edge_prod_idx, us.edge_cons_idx),
+                None => (c.prod_idx, c.cons_idx),
+            };
+            packed.all_nodes[p_idx]
+                .get_meta()
+                .chiplet_placement
+                .or(packed.all_nodes[c_idx].get_meta().chiplet_placement)
+        })
+        .collect();
+    let per_chiplet_capacity: Option<HashMap<TileType, usize>> =
+        placer::default_fabric().per_chiplet_type_counts();
+    let mut ctx_to_gids: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (gid, &ctx) in packed.group_ctxs.iter().enumerate() {
+        ctx_to_gids.entry(ctx).or_default().push(gid);
+    }
+    let native_demand: Vec<HashMap<TileType, usize>> = bundles
+        .iter()
+        .map(|b| {
+            let mut d = HashMap::new();
+            for &ctx in &b.group_ids {
+                for &gid in ctx_to_gids.get(&(ctx as usize)).into_iter().flatten() {
+                    *d.entry(tile_type_of[gid]).or_insert(0) += 1;
+                }
+            }
+            d
+        })
+        .collect();
+    let native_owner_demand: Vec<HashMap<(ChipletPlacement, TileType), usize>> = bundles
+        .iter()
+        .map(|b| {
+            let mut d = HashMap::new();
+            for &ctx in &b.group_ids {
+                for &gid in ctx_to_gids.get(&(ctx as usize)).into_iter().flatten() {
+                    if let Some(owner) = owner_of[gid] {
+                        *d.entry((owner, tile_type_of[gid])).or_insert(0) += 1;
+                    }
+                }
+            }
+            d
+        })
+        .collect();
+    let bundle_comm_ew: Vec<BundleCommEwSpill> = bundles
+        .iter()
+        .map(|b| {
+            let mut m: BundleCommEwSpill = HashMap::new();
+            for &ctx in &b.group_ids {
+                for &gid in ctx_to_gids.get(&(ctx as usize)).into_iter().flatten() {
+                    if tile_type_of[gid] == TileType::Collective {
+                        let nids = &packed.safe_packed[gid].1;
+                        let mut n_coll = 0usize;
+                        let mut n_ew = 0usize;
+                        let mut n_meta = 0usize;
+                        let mut other = false;
+                        for &nid in nids {
+                            match node_to_nodetype(&packed.all_nodes[nid]) {
+                                NodeType::Collective => n_coll += 1,
+                                NodeType::ElementWise => n_ew += 1,
+                                NodeType::Meta => n_meta += 1,
+                                _ => other = true,
+                            }
+                        }
+                        if !other && n_coll == 0 && !nids.is_empty() && n_ew <= 2 && n_meta <= 1 {
+                            if let Some(owner) = owner_of[gid] {
+                                m.entry(owner).or_default().push(gid);
+                            }
+                        }
+                    }
+                }
+            }
+            m
+        })
+        .collect();
+    match plan_phases_with_chiplet_limits(
+        bundles,
+        &crossings,
+        &upstream_splices,
+        &native_demand,
+        &native_owner_demand,
+        &bundle_comm_ew,
+        &tile_type_of,
+        &owner_of,
+        &crossing_pmu_owner,
+        fabric_capacity,
+        per_chiplet_capacity.as_ref(),
+        false,
+        None,
+    ) {
+        Ok((phases, _, _, _, _)) => phases,
+        Err(_) => bundles.to_vec(),
+    }
+}
+
+/// Honor declared phase membership and order, including boundary reservations.
+pub fn phase_declared(
+    packed: &mut PackedPhaseGraph, phases: &[PhaseSpec],
+    fabric_capacity: &HashMap<TileType, usize>,
+) -> (Vec<PhaseSpec>, Vec<ReservedGroup>) {
+    validate_declared_phases(packed, phases);
     phase_concat_with_policy(packed, phases, fabric_capacity, true)
 }
 
@@ -2455,7 +3156,8 @@ fn phase_concat_with_policy(
                 .or(packed.all_nodes[c_idx].get_meta().chiplet_placement)
         })
         .collect();
-    let per_chiplet_capacity: Option<HashMap<TileType, usize>> = None;
+    let per_chiplet_capacity: Option<HashMap<TileType, usize>> =
+        placer::default_fabric().per_chiplet_type_counts();
 
     // Native demand is always uniform -- every group counts at its own
     // bundle, full stop. A BackwardBuffered consumer's tile is never
@@ -2493,16 +3195,49 @@ fn phase_concat_with_policy(
         })
         .collect();
 
+    let bundle_comm_ew: Vec<BundleCommEwSpill> = bundles
+        .iter()
+        .map(|b| {
+            let mut m: BundleCommEwSpill = HashMap::new();
+            for &ctx in &b.group_ids {
+                for &gid in ctx_to_gids.get(&(ctx as usize)).into_iter().flatten() {
+                    if tile_type_of[gid] == TileType::Collective {
+                        let nids = &packed.safe_packed[gid].1;
+                        let mut n_coll = 0usize;
+                        let mut n_ew = 0usize;
+                        let mut n_meta = 0usize;
+                        let mut other = false;
+                        for &nid in nids {
+                            match node_to_nodetype(&packed.all_nodes[nid]) {
+                                NodeType::Collective => n_coll += 1,
+                                NodeType::ElementWise => n_ew += 1,
+                                NodeType::Meta => n_meta += 1,
+                                _ => other = true,
+                            }
+                        }
+                        if !other && n_coll == 0 && !nids.is_empty() && n_ew <= 2 && n_meta <= 1 {
+                            if let Some(owner) = owner_of[gid] {
+                                m.entry(owner).or_default().push(gid);
+                            }
+                        }
+                    }
+                }
+            }
+            m
+        })
+        .collect();
+
     // Explicitly target one closed, inserted boundary (not an existing PMU's
     // possibly exposed references). Select a stable source/consumer node pair.
     let mmu_crossing: Option<usize> = None;
 
-    let (final_phases, mut reservations, splice_order) = match plan_phases_with_chiplet_limits(
+    let (final_phases, mut reservations, splice_order, mmu_crossings, comm_ew_spilled) = match plan_phases_with_chiplet_limits(
         bundles,
         &crossings,
         &upstream_splices,
         &native_demand,
         &native_owner_demand,
+        &bundle_comm_ew,
         &tile_type_of,
         &owner_of,
         &crossing_pmu_owner,
@@ -2517,6 +3252,17 @@ fn phase_concat_with_policy(
             std::process::exit(1);
         }
     };
+
+    if !comm_ew_spilled.is_empty() {
+        for &gid in &comm_ew_spilled {
+            packed.safe_packed[gid].0 = "COMPUTE_DIRECT".to_string();
+            packed.safe_packed[gid].2 = vec![NodeType::ElementWise, NodeType::ElementWise, NodeType::Meta];
+        }
+        eprintln!(
+            "[phase-merge] Spilled {} pure-ElementWise COMM group(s) back to COMPUTE_DIRECT to preserve phase merges",
+            comm_ew_spilled.len()
+        );
+    }
 
     // [T1] Diagnostic: is each spliced barrier actually crossing a FINAL phase
     // boundary? Crossings are computed over the 11 raw contexts, but phases are
@@ -2626,19 +3372,33 @@ fn phase_concat_with_policy(
     }
 
     let mut boundary_groups = Vec::new();
+    let mmu_template = (!mmu_crossings.is_empty())
+        .then(|| hardware_groups().into_iter().find(|t| t.name == "MATMUL_2BUF_1BUF").unwrap());
+    let mut mmu_spliced_gids = Vec::new();
     for &ci in &splice_order {
         let gid = splice_boundary_pmu(
             &mut packed.all_nodes, &mut packed.safe_packed, &mut packed.group_ctxs,
             &crossings[ci], upstream_splices.get(ci).and_then(|o| o.as_ref()),
         );
         boundary_groups.push(gid);
-        if mmu_crossing == Some(ci) {
-            let template = hardware_groups().into_iter().find(|t| t.name == "MATMUL_2BUF_1BUF").unwrap();
-            assert!(crate::compiler::passes::port_assignment::group_fits_ports(
-                &packed.all_nodes, &packed.safe_packed[gid].1, &template.types, 4));
-            packed.safe_packed[gid].0 = template.name;
-            packed.safe_packed[gid].2 = template.types;
-            assert!(reservations.iter().any(|r| r.gid == gid && r.tile_type == TileType::MMU));
+        if mmu_crossings.contains(&ci) {
+            let tpl = mmu_template.as_ref().unwrap();
+            packed.safe_packed[gid].0 = tpl.name.clone();
+            packed.safe_packed[gid].2 = tpl.types.clone();
+            mmu_spliced_gids.push(gid);
+        }
+    }
+    if !mmu_spliced_gids.is_empty() {
+        let tpl = mmu_template.as_ref().unwrap();
+        let mut checker = crate::compiler::passes::port_assignment::CandidatePortChecker::new(&packed.all_nodes);
+        let mmu_res_gids: HashSet<usize> = reservations
+            .iter()
+            .filter(|r| r.tile_type == TileType::MMU)
+            .map(|r| r.gid)
+            .collect();
+        for &gid in &mmu_spliced_gids {
+            assert!(checker.fits_with_cuts(&packed.safe_packed[gid].1, &tpl.types, 4, &[]));
+            assert!(mmu_res_gids.contains(&gid));
         }
     }
 
@@ -2987,6 +3747,12 @@ pub fn place_packed_phases(
 
     let mut fabric = placer::default_fabric();
     let mut placed_positions: HashMap<usize, (usize, usize)> = HashMap::new();
+    let mut route_yx_map: HashMap<(usize, usize), bool> = HashMap::new();
+    let mut tile_slot_count: HashMap<(usize, usize), usize> = HashMap::new();
+    let stream_slot_cap: usize = std::env::var("HWSIM_MAX_STREAM_IDS_PER_TYPE")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(16);
     let mut placement_files = Vec::new();
 
     for (phase_idx, ph) in phases.iter().enumerate() {
@@ -3039,6 +3805,53 @@ pub fn place_packed_phases(
             if orig_ty != TileType::Reserved {
                 phase_fabric.grid[r][c] = TileType::Reserved;
                 reserved_positions.push((r, c, orig_ty));
+            }
+        }
+        // Retire tiles that have already reached `stream_slot_cap` (default 16)
+        // in earlier phases so multi-phase placement spreads across free sites
+        // of the same type on that chiplet instead of overflowing stream IDs.
+        {
+            let mut free_by_chip_ty: HashMap<((usize, usize), TileType), usize> = HashMap::new();
+            for r in 0..phase_fabric.rows() {
+                for c in 0..phase_fabric.cols() {
+                    let ty = phase_fabric.grid[r][c];
+                    if ty != TileType::Reserved {
+                        *free_by_chip_ty.entry((phase_fabric.chiplet_at((r, c)), ty)).or_insert(0) += 1;
+                    }
+                }
+            }
+            let mut need_by_chip_ty: HashMap<((usize, usize), TileType), usize> = HashMap::new();
+            for &gid in &annealer_indices {
+                let chip = fabric
+                    .chiplets
+                    .as_ref()
+                    .and_then(|t| groups[gid].chiplet_placement.and_then(|o| t.bindings.get(&o).copied()))
+                    .unwrap_or((0, 0));
+                *need_by_chip_ty.entry((chip, groups[gid].tile_type)).or_insert(0) += 1;
+            }
+            // Balance across phases: once a site reaches `stream_slot_cap - 2`
+            // (14) slots, retire it in sparse phases (`free > need`) so it
+            // keeps headroom for any later full-chiplet phase (`free == need`).
+            let retire_threshold = stream_slot_cap.saturating_sub(2).max(1);
+            let mut full_sites: Vec<(usize, usize, usize)> = tile_slot_count
+                .iter()
+                .filter(|(_, &cnt)| cnt >= retire_threshold)
+                .map(|(&pos, &cnt)| (cnt, pos.0, pos.1))
+                .collect();
+            // Retire highest-count sites first.
+            full_sites.sort_unstable_by(|a, b| b.0.cmp(&a.0).then_with(|| (a.1, a.2).cmp(&(b.1, b.2))));
+            for (_cnt, r, c) in full_sites {
+                let ty = phase_fabric.grid[r][c];
+                if ty == TileType::Reserved || ty == TileType::Collective {
+                    continue;
+                }
+                let chip = phase_fabric.chiplet_at((r, c));
+                let free = free_by_chip_ty.get(&(chip, ty)).copied().unwrap_or(0);
+                let need = need_by_chip_ty.get(&(chip, ty)).copied().unwrap_or(0);
+                if free > need {
+                    phase_fabric.grid[r][c] = TileType::Reserved;
+                    *free_by_chip_ty.get_mut(&(chip, ty)).unwrap() -= 1;
+                }
             }
         }
 
@@ -3169,11 +3982,34 @@ pub fn place_packed_phases(
             placer::apply_scan_refinement(&problem,&scans,&mut result,&scan_config);
         }
 
+        let route_yx_flags = placer::optimize_xy_yx_routes(&problem, &result.state);
+        let yx_flipped = route_yx_flags.iter().filter(|&&b| b).count();
+        for (ci, conn) in problem.connections.iter().enumerate() {
+            let is_yx = route_yx_flags[ci];
+            route_yx_map.insert((new_to_old[conn.src], new_to_old[conn.dst]), is_yx);
+        }
+
         result.write_dot_files(&format!("{output_name_phase}_placement"), &problem);
         // Per-phase annealing IDs are dense local IDs; codegen uses global IDs.
         let identity_file = format!("{output_name_phase}_placement.json");
         let mut placement_json: serde_json::Value = serde_json::from_str(
             &std::fs::read_to_string(&identity_file).expect("read placement JSON")).unwrap();
+        if let Some(conns_arr) = placement_json["connections"].as_array_mut() {
+            for (ci, c_val) in conns_arr.iter_mut().enumerate() {
+                if let Some(&is_yx) = route_yx_flags.get(ci) {
+                    c_val["route_yx"] = serde_json::json!(is_yx);
+                }
+            }
+        }
+        placement_json["routing"] = serde_json::json!(
+            if std::env::var("HWSIM_XY_YX_ROUTING").as_deref() == Ok("0") { "XY" } else { "XY/YX" }
+        );
+        if yx_flipped > 0 {
+            println!(
+                "Phase '{phase_name}' XY/YX router: {yx_flipped}/{} connections routed YX",
+                route_yx_flags.len()
+            );
+        }
         for state in ["initial", "final"] {
             for g in placement_json[state]["groups"].as_array_mut().unwrap() {
                 let local = g["id"].as_u64().unwrap() as usize;
@@ -3196,6 +4032,7 @@ pub fn place_packed_phases(
             let new_id = old_to_new[&old_id];
             if let Some(&pos) = result.state.pos.get(&new_id) {
                 placed_positions.insert(old_id, pos);
+                *tile_slot_count.entry(pos).or_insert(0) += 1;
                 if let (Some(topology), Some(owner)) = (fabric.chiplets.as_mut(), groups[old_id].chiplet_placement) {
                     let chip = (pos.0 / topology.local_height, pos.1 / topology.local_width);
                     let old = topology.bindings.insert(owner, chip);
@@ -3218,7 +4055,7 @@ pub fn place_packed_phases(
         for &nid in ids { all_nodes[nid].get_meta_mut().context = Some(group_phase[gid]); }
     }
     run_bluespec_codegen(&output_name, physical_tile_size, &all_nodes,
-        &safe_packed, Some(&placed_positions));
+        &safe_packed, Some(&placed_positions), Some(&route_yx_map));
     println!("Codegen: PackedConfigs.bsv written to {out_dir}/");
 }
 
@@ -3229,9 +4066,12 @@ fn run_bluespec_codegen(
     nodes: &NodeVec,
     packed_groups: &PackedGroups,
     placement: Option<&std::collections::HashMap<usize, (usize, usize)>>,
+    route_yx: Option<&std::collections::HashMap<(usize, usize), bool>>,
 ) {
     let empty = std::collections::HashMap::new();
+    let empty_routes = std::collections::HashMap::new();
     let placement = placement.unwrap_or(&empty);
+    let route_yx = route_yx.unwrap_or(&empty_routes);
 
     // Templates (Reconfigurable_*.bsv) are hand-maintained; only PackedConfigs.bsv
     // is generated here.
@@ -3239,7 +4079,7 @@ fn run_bluespec_codegen(
         physical_tile_size,
         file_name.replace(".pb", "").to_string() + "/",
     );
-    packed_pass.convert_to_bluespec(nodes, packed_groups, placement);
+    packed_pass.convert_to_bluespec_with_routes(nodes, packed_groups, placement, route_yx);
 }
 
 #[cfg(test)]

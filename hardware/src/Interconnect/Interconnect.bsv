@@ -217,7 +217,7 @@ module mkInputUnit#(
 
     method ActionValue#(DataFlit) get_next();        
         data_in.deq;
-        return DataFlit { data: data_in.first.data, src_x: fromInteger(x), src_y: fromInteger(y), x: data_in.first.x, y: data_in.first.y };
+        return DataFlit { data: data_in.first.data, src_x: fromInteger(x), src_y: fromInteger(y), x: data_in.first.x, y: data_in.first.y, route_yx: data_in.first.route_yx };
     endmethod
 
     method Action put_credit(CreditFlit credit);
@@ -303,7 +303,8 @@ module mkOutputUnit#(Integer x, Integer y, Integer num_credits, Bit#(4) port_id)
                         src_x: fromInteger(x),
                         src_y: fromInteger(y),
                         x: data.src_x,
-                        y: data.src_y
+                        y: data.src_y,
+                        route_yx: data.route_yx
                     });
                 end 
             end
@@ -329,7 +330,8 @@ module mkOutputUnit#(Integer x, Integer y, Integer num_credits, Bit#(4) port_id)
                         src_x: fromInteger(x),
                         src_y: fromInteger(y),
                         x: data.src_x,
-                        y: data.src_y
+                        y: data.src_y,
+                        route_yx: data.route_yx
                     });
                 end 
             end
