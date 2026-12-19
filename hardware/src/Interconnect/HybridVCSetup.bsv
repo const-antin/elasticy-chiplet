@@ -22,15 +22,7 @@ interface HybridSetupNode#(numeric type pending_capacity);
 endinterface
 
 function Location hybridStep(Location here, Location target, Bool reverse_path);
-    Location next = here;
-    case (hybridRoute(here, target, reverse_path))
-        HNorth: next.y = here.y - 1;
-        HSouth: next.y = here.y + 1;
-        HWest: next.x = here.x - 1;
-        HEast: next.x = here.x + 1;
-        default: next = here;
-    endcase
-    return next;
+    return hybridNextHop(here, target, reverse_path);
 endfunction
 
 function HybridControl setupReverse(HybridControl c, Location here, HybridControlTag tag);

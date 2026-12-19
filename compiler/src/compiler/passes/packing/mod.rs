@@ -19,6 +19,7 @@ mod pmu_internal_ports_tests;
 #[cfg(test)]
 mod regression_tests;
 
+#[allow(dead_code)]
 fn compatible_chiplet_owners<'a>(
     nodes: &[Box<dyn Node>],
     ids: impl IntoIterator<Item = &'a usize>,
@@ -147,6 +148,68 @@ pub(crate) fn pick_min_len_template_starting(
         .cloned()
 }
 
+fn internal_topo_order_fast(
+    out_edges: &[Vec<(usize, ChannelID)>],
+    nodes: &[usize],
+) -> Vec<usize> {
+    let k = nodes.len();
+    if k <= 1 {
+        return nodes.to_vec();
+    }
+    debug_assert!(nodes.windows(2).all(|w| w[0] <= w[1]));
+    let mut adj_mask = [0u32; 32];
+    let mut indeg = [0u8; 32];
+    for (i, &u) in nodes.iter().enumerate() {
+        for &(dst, _) in &out_edges[u] {
+            if dst != u {
+                if let Some(j) = nodes.iter().position(|&x| x == dst) {
+                    let bit = 1u32 << j;
+                    if (adj_mask[i] & bit) == 0 {
+                        adj_mask[i] |= bit;
+                        indeg[j] += 1;
+                    }
+                }
+            }
+        }
+    }
+    let mut queue = [0usize; 32];
+    let mut head = 0usize;
+    let mut tail = 0usize;
+    for j in 0..k {
+        if indeg[j] == 0 {
+            queue[tail] = j;
+            tail += 1;
+        }
+    }
+    let mut out = Vec::with_capacity(k);
+    let mut placed_mask = 0u32;
+    while head < tail {
+        let u_idx = queue[head];
+        head += 1;
+        out.push(nodes[u_idx]);
+        placed_mask |= 1u32 << u_idx;
+        let mut m = adj_mask[u_idx];
+        while m != 0 {
+            let j = m.trailing_zeros() as usize;
+            m &= m - 1;
+            indeg[j] -= 1;
+            if indeg[j] == 0 {
+                queue[tail] = j;
+                tail += 1;
+            }
+        }
+    }
+    if out.len() < k {
+        for j in 0..k {
+            if (placed_mask & (1u32 << j)) == 0 {
+                out.push(nodes[j]);
+            }
+        }
+    }
+    out
+}
+
+#[allow(dead_code)]
 fn internal_topo_order(ctx: &GraphPackingCtx, nodes: &[usize]) -> Vec<usize> {
     let set: HashSet<usize> = nodes.iter().copied().collect();
     let mut adj: HashMap<usize, Vec<usize>> = HashMap::new();
@@ -205,13 +268,34 @@ fn layout_on_template(
         return super::port_assignment::scan_layout(ctx.graph,topo,&[])
             .map(|l|l.slots.into_iter().flatten().collect());
     }
-    let mut slots = vec![None; template.types.len()];
+    let is_comm = template.name == "COMM";
+    let tlen = template.types.len();
+    if tlen <= 32 {
+        let mut slots = [None; 32];
+        for &node in topo {
+            let nt = ctx.node_types[node];
+            let slot = template
+                .types
+                .iter()
+                .enumerate()
+                .position(|(i, &ty)| (ty == nt || (is_comm && ty == NodeType::Collective && nt == NodeType::Meta)) && slots[i].is_none())?;
+            slots[slot] = Some(node);
+        }
+        let mut out = Vec::with_capacity(topo.len());
+        for s in &slots[..tlen] {
+            if let Some(n) = *s {
+                out.push(n);
+            }
+        }
+        return Some(out);
+    }
+    let mut slots = vec![None; tlen];
     for &node in topo {
         let slot = template
             .types
             .iter()
             .enumerate()
-            .position(|(i, &ty)| (ty == ctx.node_types[node] || (template.name=="COMM" && ty==NodeType::Collective && ctx.node_types[node]==NodeType::Meta)) && slots[i].is_none())?;
+            .position(|(i, &ty)| (ty == ctx.node_types[node] || (is_comm && ty==NodeType::Collective && ctx.node_types[node]==NodeType::Meta)) && slots[i].is_none())?;
         slots[slot] = Some(node);
     }
     Some(slots.into_iter().flatten().collect())
@@ -254,7 +338,7 @@ pub fn write_packing_dot(file_name: &str, nodes: &NodeVec, packed_groups: &Packe
 
     let mut dot_gen = DotGenerator::new(false);
     dot_gen.generate_dot_graph(nodes, None);
-    let mut dot_content = dot_gen.to_string();
+    let dot_content = dot_gen.to_string();
 
     // Generate a unique color for each group using HSV color space
     fn generate_color(index: usize, total: usize) -> String {
@@ -328,27 +412,43 @@ pub fn write_packing_dot(file_name: &str, nodes: &NodeVec, packed_groups: &Packe
 
     println!("Non-singleton groups: {}", non_singleton_groups.len());
 
-    // Modify the DOT content to highlight packed nodes
-    for (&node_idx, &(group_idx, group_size)) in &node_to_group {
-        let color = if group_size == 1 {
-            "lightgrey".to_string()
+    // Precompute per-group color in O(G) instead of O(N*G).
+    let mut group_colors: Vec<String> = Vec::with_capacity(packed_groups.len());
+    let mut non_singleton_pos = 0usize;
+    let total_non_singleton = non_singleton_groups.len();
+    for (_name, indices, _types) in packed_groups {
+        if indices.len() == 1 {
+            group_colors.push("lightgrey".to_string());
         } else {
-            let position = non_singleton_groups
-                .iter()
-                .position(|&g| g == group_idx)
-                .unwrap();
-            generate_color(position, non_singleton_groups.len())
+            group_colors.push(generate_color(non_singleton_pos, total_non_singleton));
+            non_singleton_pos += 1;
+        }
+    }
+
+    // Single-pass O(file_size) scan to collect all node insertions in ascending offset order,
+    // matching `dot_content.find(&format!("  {} [label=", node_idx))` + `find("\"];")` byte-for-byte.
+    let bytes = dot_content.as_bytes();
+    let mut insertions: Vec<(usize, usize)> = Vec::with_capacity(node_to_group.len());
+    let mut seen_nodes: HashSet<usize> = HashSet::with_capacity(node_to_group.len());
+    for (label_pos, _) in dot_content.match_indices(" [label=") {
+        let mut num_start = label_pos;
+        while num_start > 0 && bytes[num_start - 1].is_ascii_digit() {
+            num_start -= 1;
+        }
+        if num_start == label_pos || num_start < 2 || &bytes[num_start - 2..num_start] != b"  " {
+            continue;
+        }
+        let Ok(node_idx) = dot_content[num_start..label_pos].parse::<usize>() else {
+            continue;
         };
-
-        let search_pattern = format!("  {} [label=", node_idx);
-
-        if let Some(start_pos) = dot_content.find(&search_pattern) {
+        if let Some(&(group_idx, group_size)) = node_to_group.get(&node_idx) {
+            if !seen_nodes.insert(node_idx) {
+                continue;
+            }
+            let start_pos = num_start - 2;
             if let Some(relative_end) = dot_content[start_pos..].find("\"];") {
-                let end_pos = start_pos + relative_end;
-                let insertion_point = end_pos + 1;
-                let style_attrs = format!(", style=filled, fillcolor=\"{}\", penwidth=2", color);
-                dot_content.insert_str(insertion_point, &style_attrs);
-
+                let insertion_point = start_pos + relative_end + 1;
+                insertions.push((insertion_point, group_idx));
                 if group_idx % 20 == 0 {
                     println!(
                         "  Highlighted node {} (group {}, size {})",
@@ -358,10 +458,25 @@ pub fn write_packing_dot(file_name: &str, nodes: &NodeVec, packed_groups: &Packe
             } else {
                 println!("  Could not find closing bracket for node {}", node_idx);
             }
-        } else {
+        }
+    }
+    for &node_idx in node_to_group.keys() {
+        if !seen_nodes.contains(&node_idx) {
             println!("  Could not find node {} in DOT content", node_idx);
         }
     }
+
+    let mut out = String::with_capacity(dot_content.len() + insertions.len() * 48);
+    let mut cursor = 0usize;
+    for (ins_pos, group_idx) in insertions {
+        out.push_str(&dot_content[cursor..ins_pos]);
+        out.push_str(", style=filled, fillcolor=\"");
+        out.push_str(&group_colors[group_idx]);
+        out.push_str("\", penwidth=2");
+        cursor = ins_pos;
+    }
+    out.push_str(&dot_content[cursor..]);
+    let dot_content = out;
 
     println!("\nWriting highlighted DOT graph...");
     let dot_path = format!("{}_packing.dot", file_name);

@@ -1,0 +1,202 @@
+name: GEMV 4kx4kx16 TP=2 Roofline CI (GRID_N=2)
+
+on:
+  push:
+    branches:
+      - chiplet-main
+      - main
+  workflow_dispatch:
+    inputs:
+      min_roofline_pct:
+        description: "Minimum required roofline utilization (%)"
+        required: false
+        default: "90.0"
+
+concurrency:
+  group: gemv-roofline-ci-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  PYO3_USE_ABI3_FORWARD_COMPATIBILITY: "1"
+  TMPDIR: /local/ssd/scratch/hossfeld/tmp
+  CARGO_TARGET_DIR: /local/ssd/scratch/hossfeld/cargo-target
+  CARGO_HOME: /local/ssd/scratch/hossfeld/cargo-home
+
+jobs:
+  gemv-ooc-unrestricted:
+    name: GEMV OOC (Unrestricted, >=90%)
+    runs-on: [self-hosted, lagos, elasticy-chiplet]
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Initialize submodules
+        run: |
+          git submodule update --init hardware/bsc-contrib compiler/step_perf_ir step_tl
+          git -C step_tl submodule update --init step_perf_ir
+      - name: Run GEMV OOC (Unrestricted)
+        run: |
+          mkdir -p "$TMPDIR" ci-out/ooc-unrestricted /local/ssd/scratch/hossfeld/ci-cache/operators-artifacts hardware/sim/operators
+          rm -rf hardware/sim/operators/artifacts
+          ln -sfn /local/ssd/scratch/hossfeld/ci-cache/operators-artifacts hardware/sim/operators/artifacts
+          python3 hardware/sim/dam/setup_dam.py
+          python3 scripts/ci_gemv_roofline.py \
+            --mode ooc-unrestricted \
+            --out-dir "$PWD/ci-out/ooc-unrestricted" \
+            --result-json "$PWD/ci-out/ooc-unrestricted-result.json" \
+            --min-roofline-pct "${{ inputs.min_roofline_pct || '90.0' }}" \
+            --threads 16 \
+            --timeout-secs 7200
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gemv-ooc-unrestricted
+          path: |
+            ci-out/ooc-unrestricted-result.json
+            ci-out/ooc-unrestricted-roofline_over_time.svg
+            ci-out/ooc-unrestricted-roofline_over_time.html
+            ci-out/ooc-unrestricted-roofline_over_time.json
+          if-no-files-found: ignore
+
+  gemv-ooc-2credits:
+    name: GEMV OOC (2 Read Credits/cyc, >=90%)
+    runs-on: [self-hosted, lagos, elasticy-chiplet]
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Initialize submodules
+        run: |
+          git submodule update --init hardware/bsc-contrib compiler/step_perf_ir step_tl
+          git -C step_tl submodule update --init step_perf_ir
+      - name: Run GEMV OOC (2 Read Credits/cyc)
+        run: |
+          mkdir -p "$TMPDIR" ci-out/ooc-2credits /local/ssd/scratch/hossfeld/ci-cache/operators-artifacts hardware/sim/operators
+          rm -rf hardware/sim/operators/artifacts
+          ln -sfn /local/ssd/scratch/hossfeld/ci-cache/operators-artifacts hardware/sim/operators/artifacts
+          python3 hardware/sim/dam/setup_dam.py
+          python3 scripts/ci_gemv_roofline.py \
+            --mode ooc-2credits \
+            --out-dir "$PWD/ci-out/ooc-2credits" \
+            --result-json "$PWD/ci-out/ooc-2credits-result.json" \
+            --min-roofline-pct "${{ inputs.min_roofline_pct || '90.0' }}" \
+            --threads 16 \
+            --timeout-secs 7200
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gemv-ooc-2credits
+          path: |
+            ci-out/ooc-2credits-result.json
+            ci-out/ooc-2credits-roofline_over_time.svg
+            ci-out/ooc-2credits-roofline_over_time.html
+            ci-out/ooc-2credits-roofline_over_time.json
+          if-no-files-found: ignore
+
+  gemv-placed-credits:
+    name: GEMV Placed GRID_N=2 (2R/1W Credits, >=90%)
+    runs-on: [self-hosted, lagos, elasticy-chiplet]
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Initialize submodules
+        run: |
+          git submodule update --init hardware/bsc-contrib compiler/step_perf_ir step_tl
+          git -C step_tl submodule update --init step_perf_ir
+      - name: Run GEMV Placed (GRID_N=2, 2R/1W Credits)
+        run: |
+          mkdir -p "$TMPDIR" ci-out/placed-credits /local/ssd/scratch/hossfeld/ci-cache/dam-node-cache hardware/sim/dam/artifacts
+          rm -rf hardware/sim/dam/artifacts/node-cache
+          ln -sfn /local/ssd/scratch/hossfeld/ci-cache/dam-node-cache hardware/sim/dam/artifacts/node-cache
+          python3 hardware/sim/dam/setup_dam.py
+          python3 scripts/ci_gemv_roofline.py \
+            --mode placed-credits \
+            --out-dir "$PWD/ci-out/placed-credits" \
+            --result-json "$PWD/ci-out/placed-credits-result.json" \
+            --min-roofline-pct "${{ inputs.min_roofline_pct || '90.0' }}" \
+            --opt-level 2 \
+            --timeout-secs 7200
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gemv-placed-credits
+          path: |
+            ci-out/placed-credits-result.json
+            ci-out/placed-credits-roofline_over_time.svg
+            ci-out/placed-credits-roofline_over_time.html
+            ci-out/placed-credits-roofline_over_time.json
+          if-no-files-found: ignore
+
+  gemv-placed-hbm2:
+    name: GEMV Placed GRID_N=2 (HBM2 Ramulator2, >=90%)
+    runs-on: [self-hosted, lagos, elasticy-chiplet]
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - name: Initialize submodules
+        run: |
+          git submodule update --init hardware/bsc-contrib compiler/step_perf_ir step_tl
+          git -C step_tl submodule update --init step_perf_ir
+      - name: Run GEMV Placed (GRID_N=2, HBM2 Ramulator2)
+        run: |
+          mkdir -p "$TMPDIR" ci-out/placed-hbm2 \
+            /local/ssd/scratch/hossfeld/ci-cache/dam-node-cache \
+            /local/ssd/scratch/hossfeld/ci-cache/ramulator2 \
+            /local/ssd/scratch/hossfeld/ci-cache/hbm2-gate \
+            hardware/sim/dam/artifacts
+          rm -rf hardware/sim/dam/artifacts/node-cache
+          ln -sfn /local/ssd/scratch/hossfeld/ci-cache/dam-node-cache hardware/sim/dam/artifacts/node-cache
+          python3 hardware/sim/dam/setup_dam.py
+          RAMULATOR_ROOT=/local/ssd/scratch/hossfeld/ci-cache/ramulator2 \
+          HBM2_GATE_DIR=/local/ssd/scratch/hossfeld/ci-cache/hbm2-gate \
+          python3 scripts/ci_gemv_roofline.py \
+            --mode placed-hbm2 \
+            --out-dir "$PWD/ci-out/placed-hbm2" \
+            --result-json "$PWD/ci-out/placed-hbm2-result.json" \
+            --min-roofline-pct "${{ inputs.min_roofline_pct || '90.0' }}" \
+            --opt-level 2 \
+            --timeout-secs 7200
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gemv-placed-hbm2
+          path: |
+            ci-out/placed-hbm2-result.json
+            ci-out/placed-hbm2-roofline_over_time.svg
+            ci-out/placed-hbm2-roofline_over_time.html
+            ci-out/placed-hbm2-roofline_over_time.json
+          if-no-files-found: ignore
+
+  summary:
+    name: GEMV Roofline CI Summary & Report
+    runs-on: [self-hosted, lagos, elasticy-chiplet]
+    needs: [gemv-ooc-unrestricted, gemv-ooc-2credits, gemv-placed-credits, gemv-placed-hbm2]
+    if: always()
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: ci-results
+          merge-multiple: true
+      - name: Publish cycle count & roofline summary
+        run: |
+          python3 scripts/ci_gemv_roofline.py --mode summarize --out-dir "$PWD/ci-results"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gemv-roofline-report
+          path: |
+            ci-results/*-result.json
+            ci-results/*-roofline_over_time.svg
+            ci-results/*-roofline_over_time.html
+            ci-results/*-roofline_over_time.json
+            ci-results/gemv_roofline_summary.html
+          if-no-files-found: ignore

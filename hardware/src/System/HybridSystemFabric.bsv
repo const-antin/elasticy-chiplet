@@ -67,7 +67,7 @@ module mkHybridSystemDestination#(Location here, PortID port)
 `ifdef HYBRID_STREAMING_SETUP
         min(14, valueOf(HybridDestinationSlots))
 `else
-        min(2, valueOf(HybridDestinationSlots))
+        min(24, valueOf(HybridDestinationSlots))
 `endif
     );
     return destination;

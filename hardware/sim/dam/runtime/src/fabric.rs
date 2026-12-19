@@ -94,6 +94,12 @@ struct Config {
     epoch_cycles: u64,
     #[serde(default = "quiet_cycles")]
     quiet_cycles: u64,
+    /// Optional minimum cycle before broadcasting `sys.start` (opcode 2).
+    /// Lets hardware reset scrub loops (e.g. PMU v2p/ec BRAM initialization)
+    /// finish before the workload begins so startup init does not skew
+    /// steady-state throughput measurements.
+    #[serde(default)]
+    min_start_cycle: u64,
     /// Chip-wide off-chip refill per cycle, defaulting to the hardware's
     /// OFFCHIP_READ/WRITE_REFILL_PER_CYCLE. Exposed so a sweep can throttle the
     /// single pool and show the bound actually binds: at the stock rate this
@@ -987,7 +993,9 @@ pub fn run(path: &Path) -> Result<()> {
     }
     let max_per_node_configs = per_node_configs.iter().map(|v| v.len()).max().unwrap_or(0);
     let bandwidth_start = 8 * count as u64;
-    let start_cycle = (9 + max_per_node_configs as u64).max(bandwidth_start + 1);
+    let start_cycle = (9 + max_per_node_configs as u64)
+        .max(bandwidth_start + 1)
+        .max(config.min_start_cycle);
     ensure!(
         config.max_cycles < u64::MAX / clock_scale - config.epoch_cycles
             && config.max_cycles > start_cycle
