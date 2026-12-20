@@ -334,13 +334,6 @@ module mkBSV_PMU#(
         end
     endrule
 
-    function Bit#(9) accumLinkHash(PageHandle p);
-        Bit#(9) v9 = pack(p.vp)[8:0];
-        Bit#(9) x9 = resize(pack(p.x));
-        Bit#(9) y9 = resize(pack(p.y));
-        return v9 ^ (x9 << 3) ^ (y9 << 6);
-    endfunction
-
     // ------------------------------------------------------------------------
     // 2. Configuration State & SmallPool Private Page Cushion
     // ------------------------------------------------------------------------
@@ -379,8 +372,12 @@ module mkBSV_PMU#(
     Reg#(Maybe#(Tuple3#(TaggedPage, FrameOffset, Bool))) rg_open_page <- mkConfigReg(tagged Invalid);
     Reg#(Maybe#(Tuple2#(TaggedPage, FrameOffset)))       rg_prev_tail <- mkConfigReg(tagged Invalid);
 
-    RegFile#(Bit#(8), PageSlotId)               row_head_rf      <- mkRegFileFull;
-    RegFile#(Bit#(9), PageHandle)               accum_next_pg_rf <- mkRegFileFull;
+    RegFile#(Bit#(8), PageSlotId)               row_head_rf         <- mkRegFileFull;
+    // Collision-free sequential page-link table for active accumulation group (8,192 pages = 65,536 tiles)
+    RegFile#(Bit#(13), PageHandle)              accum_seq_pg_rf     <- mkRegFileFull;
+    Reg#(Bit#(13))                              rg_accum_wr_pg_idx  <- mkConfigReg(0);
+    Reg#(Bit#(13))                              rg_accum_rd_pg_idx  <- mkConfigReg(0);
+    RWire#(Tuple2#(Bit#(13), Bit#(13)))         w_accum_pg_idx_set  <- mkRWire;
     RegFile#(Bit#(7), Tuple2#(TaggedPage, FrameOffset)) shuf_prev_tail_rf <- mkRegFileFull;
     Reg#(Bit#(128))                             rg_shuf_has_tail <- mkConfigReg(0);
     Reg#(Bit#(128))                             rg_top_shuf_mask <- mkConfigReg(0);
@@ -496,7 +493,7 @@ module mkBSV_PMU#(
     PulseWire                                   pw_tok_out_ack        <- mkPulseWire;
 
     PulseWire                                   pw_cap_final_read     <- mkPulseWire;
-    PulseWire                                   pw_cap_pool_final_rd  <- mkPulseWire;
+    PulseWire                                   pw_cap_pool_final_rd  <- mkPulseWireOR;
     PulseWire                                   pw_cap_par_issue      <- mkPulseWire;
     PulseWire                                   pw_cap_mat_retired    <- mkPulseWire;
     Wire#(UInt#(2))                             w_rem_chunk_refunds   <- mkDWire(0);
@@ -547,9 +544,12 @@ module mkBSV_PMU#(
     rule canon_rob_ptrs (pw_rob_clear || isValid(w_rob_enq.wget) || pw_rob_deq
                          || isValid(w_retire_enq.wget) || pw_retire_deq
                          || isValid(w_rt2d_batch_enq.wget) || pw_rt2d_batch_deq
-                         || pw_small_chunk_alloc || pw_cap_pool_final_rd);
+                         || pw_small_chunk_alloc || pw_cap_pool_final_rd
+                         || isValid(w_accum_pg_idx_set.wget));
         if (pw_rob_clear) begin
             rg_small_live_cnt  <= 0;
+            rg_accum_wr_pg_idx <= 0;
+            rg_accum_rd_pg_idx <= 0;
             rg_rob_head        <= 0;
             rg_rob_tail        <= 0;
             rg_rob_cnt         <= 0;
@@ -600,6 +600,10 @@ module mkBSV_PMU#(
             rg_retire_cnt     <= rg_retire_cnt + (do_ret_enq ? 1 : 0) - (pw_retire_deq ? 1 : 0);
             rg_rt2d_batch_cnt <= rg_rt2d_batch_cnt + (do_rtb_enq ? 1 : 0) - (pw_rt2d_batch_deq ? 1 : 0);
             rg_small_live_cnt <= rg_small_live_cnt + (pw_small_chunk_alloc ? 1 : 0) - (pw_cap_pool_final_rd ? 1 : 0);
+            if (w_accum_pg_idx_set.wget matches tagged Valid {.nwidx, .nridx}) begin
+                rg_accum_wr_pg_idx <= nwidx;
+                rg_accum_rd_pg_idx <= nridx;
+            end
         end
     endrule
 
@@ -1079,15 +1083,20 @@ module mkBSV_PMU#(
                         rt_rep_last: False
                     };
 
-                    Bool can_do_issue = (plan.op == TRAV_PT_RESOLVE) || vsc_rd_ready;
+                    Bool tail_cap_ok  = (rg_small_ready && !rg_small_collapses)
+                                        || rg_mode_cfg.passthrough || rg_par_active
+                                        || !plan.is_final_chunk_read
+                                        || (rg_small_ready ? (rg_rob_cnt < 4)
+                                                           : (rg_rob_cnt < fromInteger(valueOf(FRAMES_PER_SET))));
+                    Bool can_do_issue = ((plan.op == TRAV_PT_RESOLVE) || vsc_rd_ready) && tail_cap_ok;
                     if (can_do_issue) begin
                         if (plan.op == TRAV_PT_RESOLVE) begin
                             w_rob_enq.wset(tuple2(meta, True));
                         end else begin
                             Bool is_sram = vsc.portMode.is_onchip_sram(plan.target_slot.page);
                             if (is_sram && plan.is_final_chunk_read) begin
-                                if (rg_small_ready) pw_cap_pool_final_rd.send();
-                                else                pw_cap_final_read.send();
+                                if (!rg_small_ready)         pw_cap_final_read.send();
+                                else if (rg_small_collapses) pw_cap_pool_final_rd.send();
                             end
                             if (is_sram && plan.is_final_par_tile) begin
                                 pw_cap_par_issue.send();
@@ -1306,6 +1315,7 @@ module mkBSV_PMU#(
                         rag.notify_stream_end_loc(rg_last_stored_slot);
                         rg_open_page <= tagged Invalid;
                         rg_prev_tail <= tagged Invalid;
+                        w_accum_pg_idx_set.wset(tuple2(0, 0));
 
                         if (rg_rt_active) begin
                             pw_set_rt_eos.send();
@@ -1351,17 +1361,35 @@ module mkBSV_PMU#(
                             False, False, rg_mode_cfg.evict_pri
                         );
 
-                        // Successor cursor for non-2D accum RMW (uses dedicated accum_next_pg_rf, 0 vpd port sharing!)
+                        // Successor cursor for non-2D accum RMW (collision-free ordinal page table, 0 coordinate/VP aliasing!)
                         Maybe#(PageSlotId) nxt_acc = tagged Invalid;
-                        if (!rg_rt_use_mem_stage && plan.kind == WRITE_ACCUM_RMW) begin
-                            if (rg_mode_cfg.small_enabled || eff_slot.offset < 7) begin
-                                nxt_acc = tagged Valid PageSlotId {
-                                    page: eff_slot.page, offset: eff_slot.offset + 1
-                                };
+                        if (!rg_rt_use_mem_stage) begin
+                            if (plan.kind == WRITE_ACCUM_DRAIN) begin
+                                w_accum_pg_idx_set.wset(tuple2(0, 0));
                             end else begin
-                                nxt_acc = tagged Valid PageSlotId {
-                                    page: accum_next_pg_rf.sub(accumLinkHash(eff_slot.page)), offset: 0
-                                };
+                                StopToken ar_cur  = fromMaybe(0, rg_mode_cfg.accum_rank);
+                                Bool par_l2b_cur  = (fromMaybe(unpack(0), rg_mode_cfg.parallel_cfg).mode == Linear_To_Blocked);
+                                StopToken eff_rk  = rg_par_active ? (par_l2b_cur ? 1 : 2) : pcNpSub(ar_cur);
+                                StopEval  se_rmw  = processStopToken(in_st, eff_rk);
+                                Bool      rew_p   = rg_par_active ? (in_st >= ar_cur - 1) : se_rmw.emit;
+
+                                if (rg_mode_cfg.small_enabled || eff_slot.offset < 7) begin
+                                    nxt_acc = tagged Valid PageSlotId {
+                                        page: eff_slot.page, offset: eff_slot.offset + 1
+                                    };
+                                end else begin
+                                    nxt_acc = tagged Valid PageSlotId {
+                                        page: accum_seq_pg_rf.sub(rg_accum_rd_pg_idx), offset: 0
+                                    };
+                                end
+
+                                if (rew_p) begin
+                                    w_accum_pg_idx_set.wset(tuple2(rg_accum_wr_pg_idx, 0));
+                                end else if (rg_par_active && se_rmw.emit) begin
+                                    w_accum_pg_idx_set.wset(tuple2(rg_accum_wr_pg_idx, rg_accum_rd_pg_idx + 1));
+                                end else if (!rg_mode_cfg.small_enabled && eff_slot.offset == 7) begin
+                                    w_accum_pg_idx_set.wset(tuple2(rg_accum_wr_pg_idx, rg_accum_rd_pg_idx + 1));
+                                end
                             end
                         end
 
@@ -1536,6 +1564,8 @@ module mkBSV_PMU#(
                         Bool wr_ok      = vsc_wr_ready;
 
                         if (alloc_ok && link_ok && wr_ok) begin
+                            Bool track_accum_seq = isValid(rg_mode_cfg.accum_rank) && !rg_mode_cfg.small_enabled;
+                            Bool has_prev_link   = isValid(rg_prev_tail);
                             TaggedPage  cur_tpg  = open_tpg;
                             FrameOffset cur_off  = open_off;
                             Maybe#(Tuple2#(TaggedPage, FrameOffset)) vpd_link = tagged Invalid;
@@ -1555,7 +1585,8 @@ module mkBSV_PMU#(
                                 cur_off = 0;
                                 if (rg_prev_tail matches tagged Valid {.pt_tpg, .pt_idx}) begin
                                     vpd_link = tagged Valid tuple2(pt_tpg, pt_idx);
-                                    accum_next_pg_rf.upd(accumLinkHash(pt_tpg.page), npg);
+                                    if (track_accum_seq)
+                                        accum_seq_pg_rf.upd(rg_accum_wr_pg_idx, npg);
                                     vsc.portMode.link_or_seal_page(
                                         pt_tpg.page, pt_idx,
                                         tagged Valid npg, False, False, rg_mode_cfg.evict_pri
@@ -1607,7 +1638,7 @@ module mkBSV_PMU#(
                                 else               norm_store_tok_q.enq(td);
                             end
 
-                            // Update open page / prev_tail for next tile
+                            // Update open page / prev_tail / sequential accum ordinal for next tile
                             if (plan.close_chunk) begin
                                 rg_open_page <= tagged Invalid;
                                 rg_prev_tail <= tagged Invalid;
@@ -1617,6 +1648,17 @@ module mkBSV_PMU#(
                             end else begin
                                 rg_open_page <= tagged Valid tuple3(cur_tpg, cur_off + 1, True);
                                 rg_prev_tail <= tagged Valid tuple2(cur_tpg, cur_off);
+                            end
+
+                            if (track_accum_seq) begin
+                                if (plan.emit_token) begin
+                                    w_accum_pg_idx_set.wset(tuple2(0, 0));
+                                end else if (!have_open && has_prev_link) begin
+                                    Bit#(13) step_w = plan.close_chunk ? 2 : 1;
+                                    w_accum_pg_idx_set.wset(tuple2(rg_accum_wr_pg_idx + step_w, 0));
+                                end else if (plan.close_chunk) begin
+                                    w_accum_pg_idx_set.wset(tuple2(rg_accum_wr_pg_idx + 1, 0));
+                                end
                             end
 
                             rg_last_data_gid      <= cm.id;
@@ -1898,6 +1940,8 @@ module mkBSV_PMU#(
             if (rg_small_ready) begin
                 if (small_pool_q.notFull)
                     small_pool_q.enq(ret.page);
+                if (!rg_small_collapses)
+                    pw_cap_pool_final_rd.send();
                 vpd.notify_page_retired(ret.page);
             end else begin
                 // For pt_resolve (head_idx == 1 in passthrough/rt1d), VSC had no issue_mode_read

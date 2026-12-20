@@ -458,15 +458,18 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
     UInt#(9)  cap_sram  = truncate(onchip_fl.capacity());
     UInt#(11) free_oc   = fromInteger(valueOf(OFFCHIP_SETS)) - rg_oc_used_cnt;
     Bool      fl_ready  = onchip_fl.initialized();
+    UInt#(11) free_vp   = fl_ready ? (fromInteger(valueOf(LOCAL_BANK_HANDLES)) - rg_h_used_cnt) : 0;
     Bool      has_vp    = fl_ready && (rg_h_used_cnt < fromInteger(valueOf(LOCAL_BANK_HANDLES)));
 
     Reg#(UInt#(9))  rg_free_sram_snap  <- mkConfigReg(0);
     Reg#(UInt#(9))  rg_cap_sram_snap   <- mkConfigReg(fromInteger(valueOf(SETS)));
     Reg#(UInt#(11)) rg_free_oc_snap    <- mkConfigReg(0);
     Reg#(Bool)      rg_fl_ready_snap   <- mkConfigReg(False);
-    Reg#(Bool)      rg_has_vp_snap     <- mkConfigReg(False);
+    Reg#(UInt#(11)) rg_free_vp_snap    <- mkConfigReg(0);
     Reg#(Bool)      rg_evict_pend_snap <- mkConfigReg(False);
-    Reg#(Bool)      rg_snap_fresh      <- mkConfigReg(False);
+    Reg#(Bool)      rg_snap_sram_dec   <- mkConfigReg(False);
+    Reg#(Bool)      rg_snap_oc_dec     <- mkConfigReg(False);
+    Reg#(Bool)      rg_snap_vp_dec     <- mkConfigReg(False);
 
     UInt#(9) spec_sram_reserve = rg_reserve_cfg.override_en
         ? zeroExtend(rg_reserve_cfg.local_sram_reserve_sets)
@@ -503,14 +506,19 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
     Bool can_sram_spec   = has_vp && (free_sram > spec_sram_reserve);
     Bool can_oc_any      = has_vp && (free_oc > 0);
 
-    Bool can_sram_pin_snap  = rg_has_vp_snap && (rg_free_sram_snap > 0);
-    Bool can_sram_mode_snap = rg_has_vp_snap && (rg_free_sram_snap > mode_sram_reserve_snap);
-    Bool can_sram_spec_snap = rg_has_vp_snap && (rg_free_sram_snap > spec_sram_reserve_snap);
-    Bool can_oc_any_snap    = rg_has_vp_snap && (rg_free_oc_snap > 0);
+    UInt#(9)  eff_free_sram_snap = (rg_snap_sram_dec && rg_free_sram_snap > 0) ? (rg_free_sram_snap - 1) : rg_free_sram_snap;
+    UInt#(11) eff_free_oc_snap   = (rg_snap_oc_dec   && rg_free_oc_snap   > 0) ? (rg_free_oc_snap   - 1) : rg_free_oc_snap;
+    UInt#(11) eff_free_vp_snap   = (rg_snap_vp_dec   && rg_free_vp_snap   > 0) ? (rg_free_vp_snap   - 1) : rg_free_vp_snap;
+    Bool      eff_has_vp_snap    = rg_fl_ready_snap && (eff_free_vp_snap > 0);
+
+    Bool can_sram_pin_snap  = eff_has_vp_snap && (eff_free_sram_snap > 0);
+    Bool can_sram_mode_snap = eff_has_vp_snap && (eff_free_sram_snap > mode_sram_reserve_snap);
+    Bool can_sram_spec_snap = eff_has_vp_snap && (eff_free_sram_snap > spec_sram_reserve_snap);
+    Bool can_oc_any_snap    = eff_has_vp_snap && (eff_free_oc_snap > 0);
 
     function Bool checkCanAllocSnap(VTMAllocPolicy pol, Bool is_spec);
         Bool ok = False;
-        if (rg_snap_fresh && rg_fl_ready_snap && !rg_evicting && !rg_evict_pend_snap) begin
+        if (rg_fl_ready_snap && !rg_evicting && !rg_evict_pend_snap) begin
             case (pol)
                 ALLOC_PIN_LOCAL:     ok = can_sram_pin_snap;
                 ALLOC_NO_OFFCHIP:    ok = is_spec ? can_sram_spec_snap : can_sram_mode_snap;
@@ -565,14 +573,15 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
     // (Single rule owning background freelist mutations; alloc_handle is method)
     // ------------------------------------------------------------------------
     PulseWire pw_local_alloc_called <- mkPulseWire;
-    PulseWire pw_bg_fl_mutated      <- mkPulseWire;
+    PulseWire pw_sram_alloc_called  <- mkPulseWire;
+    PulseWire pw_oc_alloc_called    <- mkPulseWire;
+    PulseWire pw_vp_alloc_called    <- mkPulseWire;
 
     rule exec_bg_lifecycle (fl_ready && !pw_local_alloc_called
                             && (rg_evict_done_pend[1] || l_free_q.notEmpty
                                 || n_dealloc_q.notEmpty || n_sreq_q.notEmpty));
         if (rg_evict_done_pend[1] && evicted_h_q.notFull) begin
             // Complete pre-credited lazy eviction LOC_ONCHIP -> LOC_OFFCHIP
-            pw_bg_fl_mutated.send();
             bank_map.upd(clampBankHandle(rg_evict_handle), VPMapping { kind: LOC_OFFCHIP, set: rg_evict_dst_set });
             rg_handle_sram_bmap  <= updBankBit(rg_handle_sram_bmap, rg_evict_handle, False);
             rg_handle_is_oc_bmap <= updBankBit(rg_handle_is_oc_bmap, rg_evict_handle, True);
@@ -587,7 +596,6 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
             Bool block_free = (rg_evicting && rg_evict_handle == h)
                            || (rg_rmw_state[2] != RMW_IDLE && rg_rmw_cur[2].handle == h);
             if (!block_free) begin
-                pw_bg_fl_mutated.send();
                 if (pick_l) l_free_q.deq; else n_dealloc_q.deq;
                 if (testBankBit(rg_handle_valid_bmap, h)) begin
                     BankHandle sh = clampBankHandle(h);
@@ -611,9 +619,10 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
             Bool can_donate = !rg_local_only && !rg_active_store_busy
                            && has_vp && (free_sram > mode_sram_reserve);
             if (can_donate) begin
-                pw_bg_fl_mutated.send();
                 let m_s <- onchip_fl.alloc();
                 if (m_s matches tagged Valid .s) begin
+                    pw_sram_alloc_called.send();
+                    pw_vp_alloc_called.send();
                     BankHandle h <- allocBankHandle();
                     VirtualPointer v = unpack(truncate(h));
                     bank_map.upd(h, VPMapping { kind: LOC_ONCHIP, set: s });
@@ -651,7 +660,7 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
                              || rg_cap_sram_snap != cap_sram
                              || rg_free_oc_snap != free_oc
                              || rg_fl_ready_snap != fl_ready
-                             || rg_has_vp_snap != has_vp
+                             || rg_free_vp_snap != free_vp
                              || rg_evict_pend_snap != rg_evict_done_pend[0]
                              || rg_oc_wr_want || rg_oc_rd_want
                              || rg_evicting || rg_rmw_state[0] != RMW_IDLE
@@ -662,7 +671,7 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
         rg_cap_sram_snap   <= cap_sram;
         rg_free_oc_snap    <= free_oc;
         rg_fl_ready_snap   <= fl_ready;
-        rg_has_vp_snap     <= has_vp;
+        rg_free_vp_snap    <= free_vp;
         rg_evict_pend_snap <= rg_evict_done_pend[0];
         Bool want_oc_wr = (rg_evicting && !rg_evict_done_pend[0] && !rg_evict_wr_cred[0] && !rg_evict_rd_Flight[0])
                        || (rg_rmw_state[0] == RMW_WAIT_OCWR);
@@ -793,8 +802,23 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
             end
         end
 
+        // 1b. Independent II=1 local RMW ingestion into rmw_local_q (0 RegFile/BRAM ports!)
+        if (rg_l_wr_q[0] matches tagged Valid .rmw_lreq &&& rmw_lreq.rmw_op.kind != RMW_OVERWRITE) begin
+            Bool rmw_evict_conflict = rg_evicting && (rg_evict_handle == rmw_lreq.handle);
+            if (!rmw_evict_conflict && rmw_local_q.notFull) begin
+                rg_l_wr_q[0] <= tagged Invalid;
+                rmw_local_q.enq(RmwWorkItem {
+                    is_remote: False, origin_x: px, origin_y: py,
+                    handle: rmw_lreq.handle, offset: rmw_lreq.offset, in_tile: rmw_lreq.tile,
+                    rmw_op: rmw_lreq.rmw_op, needs_succ: False,
+                    page_complete: rmw_lreq.page_complete, terminal_none: rmw_lreq.terminal_none,
+                    evict_pri: rmw_lreq.evict_pri
+                });
+            end
+        end
+
         // Select single candidate handle for this cycle's write/prog commit (1 RegFile port!)
-        Bit#(3) sel = 0; // 1=rmw_sram, 2=rmw_oc, 3=local_wr, 4=donor_wr, 5=prog_seal
+        Bit#(3) sel = 0; // 1=rmw_sram, 2=rmw_oc, 3=local_wr_overwrite, 4=donor_wr, 5=prog_seal
         BankHandle cand_h = 0;
         if (rw_rmw_sram_commit.wget matches tagged Valid {.rh, .*, .*, .*}) begin
             sel = 1;
@@ -802,7 +826,7 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
         end else if (rw_rmw_oc_commit.wget matches tagged Valid {.rh2, .*, .*, .*} &&& !used_oc_a) begin
             sel = 2;
             cand_h = rh2;
-        end else if (rg_l_wr_q[0] matches tagged Valid .lreq) begin
+        end else if (rg_l_wr_q[0] matches tagged Valid .lreq &&& lreq.rmw_op.kind == RMW_OVERWRITE) begin
             sel = 3;
             cand_h = lreq.handle;
         end else if (n_store_q.notEmpty) begin
@@ -853,18 +877,7 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
             LocalBankWriteReq lreq = fromMaybe(?, rg_l_wr_q[0]);
             Bool evict_conflict = rg_evicting && (rg_evict_handle == cand_h);
             if (!evict_conflict) begin
-                if (lreq.rmw_op.kind != RMW_OVERWRITE) begin
-                    if (rmw_local_q.notFull) begin
-                        rg_l_wr_q[0] <= tagged Invalid;
-                        rmw_local_q.enq(RmwWorkItem {
-                            is_remote: False, origin_x: px, origin_y: py,
-                            handle: cand_h, offset: lreq.offset, in_tile: lreq.tile,
-                            rmw_op: lreq.rmw_op, needs_succ: False,
-                            page_complete: lreq.page_complete, terminal_none: lreq.terminal_none,
-                            evict_pri: lreq.evict_pri
-                        });
-                    end
-                end else if (cm.kind == LOC_ONCHIP && !used_sram_a) begin
+                if (cm.kind == LOC_ONCHIP && !used_sram_a) begin
                     rg_l_wr_q[0] <= tagged Invalid;
                     Bit#(ON_ADDR_W) ona = calcOnAddr(cm.set, lreq.offset);
                     mem_bram.a.put(True, ona, pack(lreq.tile));
@@ -1344,7 +1357,9 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
     (* fire_when_enabled, no_implicit_conditions *)
     rule canon_bram_pipes (isValid(rw_sram_pb_rd.wget) || isValid(rg_sram_pb_stage)
                            || isValid(rw_oc_pb_rd.wget) || isValid(rg_oc_pb_stage)
-                           || (rg_snap_fresh != (rg_inited && !pw_local_alloc_called && !pw_bg_fl_mutated)));
+                           || (rg_snap_sram_dec != (rg_inited && pw_sram_alloc_called))
+                           || (rg_snap_oc_dec   != (rg_inited && pw_oc_alloc_called))
+                           || (rg_snap_vp_dec   != (rg_inited && pw_vp_alloc_called)));
         if (rw_sram_pb_rd.wget matches tagged Valid {.raddr, .rmeta}) begin
             rg_sram_pb_stage <= tagged Valid rmeta;
             if (rw_sram_pa_wr.wget matches tagged Valid {.waddr, .wdata} &&& waddr == raddr)
@@ -1366,7 +1381,9 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
             rg_oc_pb_stage <= tagged Invalid;
             rg_oc_pb_fwd   <= tagged Invalid;
         end
-        rg_snap_fresh <= rg_inited && !pw_local_alloc_called && !pw_bg_fl_mutated;
+        rg_snap_sram_dec <= rg_inited && pw_sram_alloc_called;
+        rg_snap_oc_dec   <= rg_inited && pw_oc_alloc_called;
+        rg_snap_vp_dec   <= rg_inited && pw_vp_alloc_called;
     endrule
 
     // ------------------------------------------------------------------------
@@ -1384,16 +1401,17 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
 
     interface LocalBankServerPortIfc portL;
         method LocalBankStatusSnapBits status_snap();
+            Bool l_wr_is_rmw = (rg_l_wr_q[0] matches tagged Valid .lw ? (lw.rmw_op.kind != RMW_OVERWRITE) : False);
             return pack(LocalBankStatusSnap {
-                free_sram_sets:     rg_free_sram_snap,
+                free_sram_sets:     eff_free_sram_snap,
                 sram_capacity_sets: rg_cap_sram_snap,
-                free_oc_sets:       rg_free_oc_snap,
+                free_oc_sets:       eff_free_oc_snap,
                 can_alloc_elastic:  checkCanAllocSnap(ALLOC_ELASTIC_3TIER, False),
                 can_alloc_no_oc:    checkCanAllocSnap(ALLOC_NO_OFFCHIP, False),
                 can_alloc_pin:      checkCanAllocSnap(ALLOC_PIN_LOCAL, False),
                 can_alloc_loc_oc:   checkCanAllocSnap(ALLOC_LOCAL_PLUS_OC, False),
                 can_alloc_spec_ooo: checkCanAllocSnap(ALLOC_NO_OFFCHIP, True),
-                rmw_busy:           (rg_rmw_state[0] != RMW_IDLE) || rmw_local_q.notEmpty || rmw_remote_q.notEmpty
+                rmw_busy:           l_wr_is_rmw || (rg_rmw_state[0] != RMW_IDLE) || rmw_local_q.notEmpty || rmw_remote_q.notEmpty
             });
         endmethod
 
@@ -1416,6 +1434,8 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
             if (allow_sram) begin
                 let m_s <- onchip_fl.alloc();
                 if (m_s matches tagged Valid .s) begin
+                    pw_sram_alloc_called.send();
+                    pw_vp_alloc_called.send();
                     BankHandle h <- allocBankHandle();
                     bank_map.upd(h, VPMapping { kind: LOC_ONCHIP, set: s });
                     rg_handle_valid_bmap <= updBankBit(rg_handle_valid_bmap, h, True);
@@ -1426,6 +1446,7 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
                     res = tagged Valid tuple2(h, True);
                 end
             end else if (allow_oc) begin
+                pw_oc_alloc_called.send();
                 PMUSetId ocs <- allocOcSet();
                 if (findEvictVictim(pri) matches tagged Valid {.vrank, .vset}) begin
                     BankHandle vh = set_owner_rf.sub(truncate(pack(vset)));
@@ -1435,6 +1456,7 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
                     rg_evict_dst_set <= ocs;
                     rg_evict_handle  <= vh;
                 end else begin
+                    pw_vp_alloc_called.send();
                     BankHandle h <- allocBankHandle();
                     bank_map.upd(h, VPMapping { kind: LOC_OFFCHIP, set: ocs });
                     rg_handle_valid_bmap <= updBankBit(rg_handle_valid_bmap, h, True);

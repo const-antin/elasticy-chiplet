@@ -123,6 +123,27 @@ function Bool hasMutBufHazard(Vector#(8, VscMutWork) buf_v,
     return hit;
 endfunction
 
+(* noinline *)
+function Bool hasRemoteAccumHazard(Bit#(16) valid_mask,
+                                   Vector#(16, VPStorageLoc) locs,
+                                   PageHandle target_pg);
+    Bool hit = False;
+    for (Integer i = 0; i < 16; i = i + 1) begin
+        if ((valid_mask[i] == 1'b1)
+            && (locs[i].x == target_pg.x)
+            && (locs[i].y == target_pg.y)
+            && (locs[i].vp == target_pg.vp))
+            hit = True;
+    end
+    return hit;
+endfunction
+
+function Bool sameRemoteNocPage(PMUNocMsg nm, PageHandle target_pg);
+    return (nm.body.loc.x == target_pg.x)
+        && (nm.body.loc.y == target_pg.y)
+        && (nm.body.loc.vp == target_pg.vp);
+endfunction
+
 (* synthesize *)
 module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nbr_loc)(VirtualSpillClientIfc);
 
@@ -454,13 +475,17 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
                 if (want_io && pick_io) begin
                     Bool is_spec = rg_io_ctrl.speculative_ooo_active && !rg_io_ctrl.in_order_demand;
                     Bool can_loc = is_spec ? rg_bank_snap.can_alloc_spec_ooo : rg_bank_snap.can_alloc_pin;
+                    UInt#(9) io_sram_thresh = is_spec
+                        ? (rg_io_ctrl.reserve_cfg.override_en ? eff_sram_res : (rg_bank_snap.sram_capacity_sets >> 2))
+                        : 0;
                     VTMAllocPolicy io_pol = is_spec ? ALLOC_NO_OFFCHIP : ALLOC_PIN_LOCAL;
                     if (can_loc && !isValid(rg_bank_alloc_req[0])) begin
                         rg_bank_alloc_req[0] <= tagged Valid tuple3(io_pol, 7, is_spec);
                         rg_lease_for_io      <= True;
                         rg_lease_rr          <= True;
                         rg_lease_state       <= LEASE_WAIT_LOCAL;
-                    end else if (!can_loc && valueOf(BFS_DEPTH) > 0 && nbr != 0 && !isValid(rg_mesh_sreq[0])) begin
+                    end else if (!can_loc && (rg_bank_snap.free_sram_sets <= io_sram_thresh)
+                                 && valueOf(BFS_DEPTH) > 0 && nbr != 0 && !isValid(rg_mesh_sreq[0])) begin
                         rg_mesh_sreq[0]    <= tagged Valid tuple2(nbr, pack(msgReqSpace(px, py)));
                         rg_mesh_pend_cnt   <= popCount4(nbr);
                         rg_mesh_best_yes   <= tagged Invalid;
@@ -472,6 +497,7 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
                 end else if (want_mode && !pick_io) begin
                     VTMAllocPolicy mpol = mode_active_demand ? rg_mode_pol : ALLOC_PIN_LOCAL;
                     EvictPri       mpri = mode_active_demand ? rg_mode_pri : 7;
+                    UInt#(9) mode_sram_thresh = rg_io_ctrl.reserve_cfg.override_en ? 0 : eff_sram_res;
                     if (mpol == ALLOC_PIN_LOCAL) begin
                         if (rg_bank_snap.can_alloc_pin && !isValid(rg_bank_alloc_req[0])) begin
                             rg_bank_alloc_req[0] <= tagged Valid tuple3(ALLOC_PIN_LOCAL, mpri, False);
@@ -492,7 +518,8 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
                             rg_lease_for_io      <= False;
                             rg_lease_rr          <= False;
                             rg_lease_state       <= LEASE_WAIT_LOCAL;
-                        end else if (valueOf(BFS_DEPTH) > 0 && nbr != 0 && !isValid(rg_mesh_sreq[0])) begin
+                        end else if ((rg_bank_snap.free_sram_sets <= mode_sram_thresh)
+                                     && valueOf(BFS_DEPTH) > 0 && nbr != 0 && !isValid(rg_mesh_sreq[0])) begin
                             rg_mesh_sreq[0]    <= tagged Valid tuple2(nbr, pack(msgReqSpace(px, py)));
                             rg_mesh_pend_cnt   <= popCount4(nbr);
                             rg_mesh_best_yes   <= tagged Invalid;
@@ -509,7 +536,8 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
                             rg_lease_rr          <= False;
                             rg_lease_state       <= LEASE_WAIT_LOCAL;
                             rg_ooo_wait_cnt      <= 0;
-                        end else if (valueOf(BFS_DEPTH) > 0 && nbr != 0 && !rg_nbr_exhausted && !isValid(rg_mesh_sreq[0])) begin
+                        end else if ((rg_bank_snap.free_sram_sets <= mode_sram_thresh)
+                                     && valueOf(BFS_DEPTH) > 0 && nbr != 0 && !rg_nbr_exhausted && !isValid(rg_mesh_sreq[0])) begin
                             rg_mesh_sreq[0]    <= tagged Valid tuple2(nbr, pack(msgReqSpace(px, py)));
                             rg_mesh_pend_cnt   <= popCount4(nbr);
                             rg_mesh_best_yes   <= tagged Invalid;
@@ -928,16 +956,26 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
         Bool has_mesh_req = False;
         PMUReqDataBits mesh_req_bits = ?;
 
-        // 1. Dispatch data read request (fair RR between Mode and IO; gated on no pending write to slot.page)
+        // 1. Dispatch data read request (fair RR between Mode and IO; gated on no pending write/RMW to slot.page)
         LocalBankWriteReq pend_bwr = unpack(bank_wr_q.first);
+        PMUNocMsg pend_noc = unpack(mesh_noc_out_q.first);
+        Bit#(16) rem_acc_mask = 0;
+        for (Integer i = 0; i < 16; i = i + 1)
+            rem_acc_mask[i] = pack(rem_accum_valid[i][0]);
+        Vector#(16, VPStorageLoc) rem_acc_locs = readVReg(rem_accum_loc);
+
+        PageHandle m_rd_pg = tpl_1(mode_rd_q.first).page;
+        PageHandle i_rd_pg = tpl_1(io_rd_q.first).page;
         Bool m_rd_rdy = mode_rd_q.notEmpty
-            && !hasMutBufHazard(readVReg(mode_mut_buf), rg_mode_mut_head, rg_mode_mut_cnt, tpl_1(mode_rd_q.first).page, False)
-            && !(isPageLocal(tpl_1(mode_rd_q.first).page) && bank_wr_q.notEmpty
-                 && (pend_bwr.handle == pageHandleToBank(tpl_1(mode_rd_q.first).page)));
+            && !hasMutBufHazard(readVReg(mode_mut_buf), rg_mode_mut_head, rg_mode_mut_cnt, m_rd_pg, False)
+            && !(isPageLocal(m_rd_pg) && bank_wr_q.notEmpty && (pend_bwr.handle == pageHandleToBank(m_rd_pg)))
+            && !(!isPageLocal(m_rd_pg) && (hasRemoteAccumHazard(rem_acc_mask, rem_acc_locs, m_rd_pg)
+                                           || (mesh_noc_out_q.notEmpty && sameRemoteNocPage(pend_noc, m_rd_pg))));
         Bool i_rd_rdy = io_rd_q.notEmpty
-            && !hasMutBufHazard(readVReg(io_mut_buf), rg_io_mut_head, rg_io_mut_cnt, tpl_1(io_rd_q.first).page, False)
-            && !(isPageLocal(tpl_1(io_rd_q.first).page) && bank_wr_q.notEmpty
-                 && (pend_bwr.handle == pageHandleToBank(tpl_1(io_rd_q.first).page)));
+            && !hasMutBufHazard(readVReg(io_mut_buf), rg_io_mut_head, rg_io_mut_cnt, i_rd_pg, False)
+            && !(isPageLocal(i_rd_pg) && bank_wr_q.notEmpty && (pend_bwr.handle == pageHandleToBank(i_rd_pg)))
+            && !(!isPageLocal(i_rd_pg) && (hasRemoteAccumHazard(rem_acc_mask, rem_acc_locs, i_rd_pg)
+                                           || (mesh_noc_out_q.notEmpty && sameRemoteNocPage(pend_noc, i_rd_pg))));
 
         if (m_rd_rdy || i_rd_rdy) begin
             Bool pick_mode = m_rd_rdy && (!i_rd_rdy || !rg_rd_rr);
@@ -959,10 +997,16 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
         end
 
         // 2. Dispatch BankPageFooter prefetch request (Link-TLB refill for > 512 pages)
+        PageHandle m_ftr_pg = mode_ftr_req_q.first;
+        PageHandle i_ftr_pg = io_ftr_req_q.first;
         Bool m_ftr_rdy = mode_ftr_req_q.notEmpty
-            && !hasMutBufHazard(readVReg(mode_mut_buf), rg_mode_mut_head, rg_mode_mut_cnt, mode_ftr_req_q.first, True);
+            && !hasMutBufHazard(readVReg(mode_mut_buf), rg_mode_mut_head, rg_mode_mut_cnt, m_ftr_pg, True)
+            && !(!isPageLocal(m_ftr_pg) && (hasRemoteAccumHazard(rem_acc_mask, rem_acc_locs, m_ftr_pg)
+                                            || (mesh_noc_out_q.notEmpty && sameRemoteNocPage(pend_noc, m_ftr_pg))));
         Bool i_ftr_rdy = io_ftr_req_q.notEmpty
-            && !hasMutBufHazard(readVReg(io_mut_buf), rg_io_mut_head, rg_io_mut_cnt, io_ftr_req_q.first, True);
+            && !hasMutBufHazard(readVReg(io_mut_buf), rg_io_mut_head, rg_io_mut_cnt, i_ftr_pg, True)
+            && !(!isPageLocal(i_ftr_pg) && (hasRemoteAccumHazard(rem_acc_mask, rem_acc_locs, i_ftr_pg)
+                                            || (mesh_noc_out_q.notEmpty && sameRemoteNocPage(pend_noc, i_ftr_pg))));
         if (!has_mesh_req && (m_ftr_rdy || i_ftr_rdy)) begin
             Bool ftr_io = !m_ftr_rdy;
             PageHandle fpg = ftr_io ? io_ftr_req_q.first : mode_ftr_req_q.first;

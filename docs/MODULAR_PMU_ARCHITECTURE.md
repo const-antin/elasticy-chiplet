@@ -262,3 +262,158 @@ Decomposing the single `199–211 MB` `mkSynthBSV_PMU.cxx` file into 9 compact s
 | **4** | **Intra-Cycle Wire Encapsulation** | `138` explicit wires (`106` `BSV_PMU` + `32` `Synth`), cross-boundary refund wires | **`63` local top wires, `0` in `MeshRouter`, `3–18` strictly local in child engines (`0` cross-boundary `RWire`)** | `-100%` cross-boundary rule wires | **100% loop-free `(* synthesize *)` ports** |
 | **5 & 6** | **Module Depth & Single-Source-of-Truth Consolidation** | `BSV_PMU.bsv` `9,850` code LOC, wrapper depth `0.66`, `6` page tables, `5` repair flags | **`BSV_PMU.bsv` `1,877` code LOC (`-80.9%`), 9 deep modules, `1` `bank_map`, `0` cooldown/repair flags** | `-7,973` core LOC / `-5` shadow tables | **`5.25x` leaner core integrator** |
 | **7** | **On-Chip SRAM Invariance, Schedule Matrix $\sum R_i^2$ & Pool Leverage** | `512 KiB` SRAM + `2` Link BRAMs (`877` Regs), $\sum R^2 = 84,681$, `<= 4.38 MiB` pool | **`512 KiB` SRAM + `0` Link BRAMs (`709` Regs, `-19.2%`), $\sum R_i^2 = 7,508` (`283` core 8), `20.50 MiB` (`D=4`)** | `-2` BRAMs (`-100%`), `-91.1%` $\sum R^2$ | **`11.28x` (`299.2x` core 8) matrix / `4.68x` pool** |
+
+
+---
+
+## 8. Issue #33 Full-Fabric Internal Self-Loop PMU Throughput Sweep (`120 / 120` Points, `100%` PASS)
+
+To validate full-system fabric integration beyond unit and SCU-group harnesses, we executed the complete **`monolithic-n4-4x4` (`4x4` DAM fabric, `GRID_N=1`, `hybrid` transport, `1`-bit scalar lanes)** internal self-loop throughput sweep from `const-antin/elasticy-integrated#33` (`hardware/test/run_throughput_sweep.py` + `hardware/test/plot_selfloop.py`), covering all `100` original Issue #33 configurations (`baseline`, `accum_chunk`, `accum_group`, `repeat` at `storage_limit = 2, 20`, plus `retile_l2b` and `retile_b2l` at `storage_limit = 20`, across `N = 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024`) together with all `20` `passthrough` points (`120 / 120` total points, `failures: []`).
+
+![Issue #33 Full-Fabric Self-Loop PMU Throughput Sweep (120/120 PASS)](figures/pmu_modular/fig8_issue33_selfloop_throughput.png)
+
+### 8.1 Before (`Issue #33` Baseline `8912916160b7`) vs. After (`Modular 9-Synth PMU`) Summary
+
+| Mode (Primary Port) | `storage_limit` | `N = 16..512` On-Chip Regime (`Modular` vs `Issue #33`) | `N = 1024` Spilling / Large Regime (`Modular` vs `Issue #33`) | Key Finding |
+| :--- | :---: | :--- | :--- | :--- |
+| **Bufferize (`baseline`, Store / Read)** | `2` | `0.972 -> 0.999` vs `1.000` (`0` spills; `16,979` vs `17,430 cc` at `N=512`) | **`0.901 / 0.899` (`37,558 cc`)** vs `0.491 / 0.403` (`82,909 cc`) | **`1.83x` Store / `2.23x` Read (`2.21x` fewer cycles)** under neighbor spill; reaches `0.90` at `N=1024` |
+| **Bufferize (`baseline`, Store / Read)** | `20` | **`1.000 / 1.000` exact** across `N=16..512` (`0` spills) | **`0.791 / 0.745` (`45,098 cc`)** vs `0.491 / 0.403` (`82,909 cc`) | **`1.61x` Store / `1.85x` Read (`1.84x` fewer cycles)** at `N=1024` |
+| **Scalar Accum (`accum_chunk`, Store)** | `2` | **`1.000` at `N=2..8`**; **`0.903 -> 0.997`** vs `0.846 -> 0.994` (`N=16..512`) | **`0.9983` (`32,908 cc`)** vs `0.9972` (`33,397 cc`) | Matches or exceeds Issue #33 at **10 / 10 points** (`> 0.90` already at `N=16` vs `N=32`) |
+| **Scalar Accum (`accum_chunk`, Store)** | `20` | **`0.903 -> 0.997`** vs `0.846 -> 0.994` (`0` spills, `II = 1.00` local RMW) | **`0.9983` (`32,908 cc`)** vs `0.9972` (`33,397 cc`) | Exceeds Issue #33 across all `N=16..1024` |
+| **Grouped Accum (`accum_group`, Store)** | `2` | **`0.908` (`N=4`), `0.959` (`N=8`), `0.985 -> 1.000` (`N=16..512`)** vs `0.902..0.975` | **`0.9965 / 0.2743` (`34,026 cc`)** vs `0.9706 / 0.2658` (`35,448 cc`) | Exceeds Issue #33 across **`N=4..1024`**, sustaining `0.997` Store under concurrent neighbor spill + drain |
+| **Grouped Accum (`accum_group`, Store)** | `20` | **`0.985 -> 1.000`** vs `0.961 -> 0.975` (`0` spills) | **`0.9965 / 0.2743` (`34,026 cc`)** vs `0.9706 / 0.2658` (`35,448 cc`) | Exceeds Issue #33 across all `N=16..1024` |
+| **Repeat `4x` (`repeat`, Read)** | `2` | **`1.000` Read (`N=2..256`, vs `0.723` @ `N=256`)**; **`0.989` @ `N=512` (`2.17x`)** | **`0.243 / 0.931` (`141,886 cc`)** vs `0.081 / 0.273` (`481,648 cc`) | **`3.41x` faster Read (`3.39x` fewer cycles)** at `N=1024`, holding Read `> 0.93` across `N=2..1024` |
+| **Repeat `4x` (`repeat`, Read)** | `20` | **`1.000` Read (`N=2..32`)**, **`0.756` vs `0.723` @ `N=256`**, `2.1x–3.0x` Store (`0.640`) | `0.134 / 0.208` (`631,059 cc`) vs `0.081 / 0.273` (`481,648 cc`) | Fast `0.64` decoupled writer buffers full 20 chunks into Tier-3 mock HBM (`0.10 t/cc` credit ceiling) |
+| **Passthrough (`passthrough`, Store / Read)** | `2` & `20` | **`1.000 / 1.000` exact** (`N=2..512`, `0` spills) | **`1.000 / 1.000` exact** (`32,853 cc`, `0` spills) | **20 / 20 points sustain `1.000 / 1.000`** line rate |
+| **Retile L2B (`retile_l2b`, Store / Read)** | `20` | `N=16..64`: **`0.938..0.984 / 0.881..0.943`**; `N=128..512`: **`1.61x–2.02x` Read** | **`0.469 / 0.488` (`76,388 cc`)** vs `0.290 / 0.240` (`144,517 cc`) | Exceeds Issue #33 Store at **10 / 10 points** and **`2.03x` faster Read (`1.89x` fewer cycles)** at `N=1024` |
+| **Retile B2L (`retile_b2l`, Store / Read)** | `20` | `N=2..64` matches within `0.002` (fewer total cc); `N=128..512`: **`1.75x–2.06x` Read** | **`0.465 / 0.483` (`77,042 cc`)** vs `0.291 / 0.241` (`144,217 cc`) | **`1.60x` Store / `2.01x` Read (`1.87x` fewer cycles)** at `N=1024` |
+
+*(Note on short `N = 2, 4, 8` streams at `storage_limit = 20`: `SmallPool` pre-allocates `min(128, 20 + 6) = 26` pinned local pages across the synthesized `BSV_PMU -> VirtualSpillClient -> PhysicalTileBankServer` boundary at `2 cc/page`, adding ~22 one-time startup cycles inside the 64–256-flit measurement window while still completing in **`3.39x` fewer total execution cycles** [`179 cc` vs `607 cc` at `N=2`] due to `O(1)` `160`-cc bank initialization vs `1,152`-cc table scrubbing, and reaching `1.000 / 1.000` from `N = 16` upward.)*
+
+<details>
+<summary><b>Click to expand full 120 / 120 Point Self-Loop Sweep Table (<code>monolithic-n4-4x4</code>, <code>120/120 PASS</code>)</b></summary>
+
+| Mode | Limit | N | Store tx | Store ceil | Read tx | Read ceil | Cycles | Status |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| Bufferize | 2 | 2 | 0.865 | 1.000 | 0.985 | 1.000 | 159 | PASS |
+| Bufferize | 2 | 4 | 0.955 | 1.000 | 1.000 | 1.000 | 219 | PASS |
+| Bufferize | 2 | 8 | 0.985 | 1.000 | 1.000 | 1.000 | 345 | PASS |
+| Bufferize | 2 | 16 | 0.972 | 1.000 | 0.972 | 1.000 | 612 | PASS |
+| Bufferize | 2 | 32 | 0.986 | 1.000 | 0.986 | 1.000 | 1139 | PASS |
+| Bufferize | 2 | 64 | 0.993 | 1.000 | 0.993 | 1.000 | 2195 | PASS |
+| Bufferize | 2 | 128 | 0.996 | 1.000 | 0.996 | 1.000 | 4307 | PASS |
+| Bufferize | 2 | 256 | 0.998 | 1.000 | 0.998 | 1.000 | 8531 | PASS |
+| Bufferize | 2 | 512 | 0.999 | 1.000 | 0.999 | 1.000 | 16979 | PASS |
+| Bufferize | 2 | 1024 | 0.901 | 1.000 | 0.899 | 1.000 | 37558 | PASS |
+| Bufferize | 20 | 2 | 0.681 | 1.000 | 0.901 | 1.000 | 179 | PASS |
+| Bufferize | 20 | 4 | 0.810 | 1.000 | 0.848 | 1.000 | 255 | PASS |
+| Bufferize | 20 | 8 | 0.895 | 1.000 | 0.823 | 1.000 | 419 | PASS |
+| Bufferize | 20 | 16 | 1.000 | 1.000 | 1.000 | 1.000 | 597 | PASS |
+| Bufferize | 20 | 32 | 1.000 | 1.000 | 1.000 | 1.000 | 1124 | PASS |
+| Bufferize | 20 | 64 | 1.000 | 1.000 | 1.000 | 1.000 | 2180 | PASS |
+| Bufferize | 20 | 128 | 1.000 | 1.000 | 1.000 | 1.000 | 4292 | PASS |
+| Bufferize | 20 | 256 | 1.000 | 1.000 | 1.000 | 1.000 | 8516 | PASS |
+| Bufferize | 20 | 512 | 1.000 | 1.000 | 1.000 | 1.000 | 16964 | PASS |
+| Bufferize | 20 | 1024 | 0.791 | 1.000 | 0.745 | 1.000 | 45098 | PASS |
+| Scalar (chunk) accumulation | 2 | 2 | 1.000 | 1.000 | 0.508 | 0.500 | 149 | PASS |
+| Scalar (chunk) accumulation | 2 | 4 | 1.000 | 1.000 | 0.256 | 0.250 | 213 | PASS |
+| Scalar (chunk) accumulation | 2 | 8 | 1.000 | 1.000 | 0.129 | 0.125 | 341 | PASS |
+| Scalar (chunk) accumulation | 2 | 16 | 0.903 | 1.000 | 0.057 | 0.062 | 650 | PASS |
+| Scalar (chunk) accumulation | 2 | 32 | 0.949 | 1.000 | 0.030 | 0.031 | 1164 | PASS |
+| Scalar (chunk) accumulation | 2 | 64 | 0.974 | 1.000 | 0.016 | 0.016 | 2188 | PASS |
+| Scalar (chunk) accumulation | 2 | 128 | 0.987 | 1.000 | 0.008 | 0.008 | 4236 | PASS |
+| Scalar (chunk) accumulation | 2 | 256 | 0.993 | 1.000 | 0.004 | 0.004 | 8332 | PASS |
+| Scalar (chunk) accumulation | 2 | 512 | 0.997 | 1.000 | 0.002 | 0.002 | 16524 | PASS |
+| Scalar (chunk) accumulation | 2 | 1024 | 0.998 | 1.000 | 0.001 | 0.001 | 32908 | PASS |
+| Scalar (chunk) accumulation | 20 | 2 | 0.681 | 1.000 | 0.508 | 0.500 | 179 | PASS |
+| Scalar (chunk) accumulation | 20 | 4 | 0.810 | 1.000 | 0.256 | 0.250 | 243 | PASS |
+| Scalar (chunk) accumulation | 20 | 8 | 0.895 | 1.000 | 0.129 | 0.125 | 371 | PASS |
+| Scalar (chunk) accumulation | 20 | 16 | 0.903 | 1.000 | 0.057 | 0.062 | 650 | PASS |
+| Scalar (chunk) accumulation | 20 | 32 | 0.949 | 1.000 | 0.030 | 0.031 | 1164 | PASS |
+| Scalar (chunk) accumulation | 20 | 64 | 0.974 | 1.000 | 0.016 | 0.016 | 2188 | PASS |
+| Scalar (chunk) accumulation | 20 | 128 | 0.987 | 1.000 | 0.008 | 0.008 | 4236 | PASS |
+| Scalar (chunk) accumulation | 20 | 256 | 0.993 | 1.000 | 0.004 | 0.004 | 8332 | PASS |
+| Scalar (chunk) accumulation | 20 | 512 | 0.997 | 1.000 | 0.002 | 0.002 | 16524 | PASS |
+| Scalar (chunk) accumulation | 20 | 1024 | 0.998 | 1.000 | 0.001 | 0.001 | 32908 | PASS |
+| Grouped accumulation | 2 | 2 | 0.810 | 1.000 | 0.225 | 0.250 | 162 | PASS |
+| Grouped accumulation | 2 | 4 | 0.908 | 1.000 | 0.248 | 0.250 | 224 | PASS |
+| Grouped accumulation | 2 | 8 | 0.959 | 1.000 | 0.261 | 0.250 | 352 | PASS |
+| Grouped accumulation | 2 | 16 | 0.985 | 1.000 | 0.268 | 0.250 | 609 | PASS |
+| Grouped accumulation | 2 | 32 | 0.992 | 1.000 | 0.272 | 0.250 | 1137 | PASS |
+| Grouped accumulation | 2 | 64 | 0.996 | 1.000 | 0.274 | 0.250 | 2193 | PASS |
+| Grouped accumulation | 2 | 128 | 0.998 | 1.000 | 0.275 | 0.250 | 4305 | PASS |
+| Grouped accumulation | 2 | 256 | 0.999 | 1.000 | 0.275 | 0.250 | 8529 | PASS |
+| Grouped accumulation | 2 | 512 | 1.000 | 1.000 | 0.276 | 0.250 | 16977 | PASS |
+| Grouped accumulation | 2 | 1024 | 0.997 | 1.000 | 0.274 | 0.250 | 34026 | PASS |
+| Grouped accumulation | 20 | 2 | 0.646 | 1.000 | 0.225 | 0.250 | 182 | PASS |
+| Grouped accumulation | 20 | 4 | 0.776 | 1.000 | 0.248 | 0.250 | 248 | PASS |
+| Grouped accumulation | 20 | 8 | 0.874 | 1.000 | 0.261 | 0.250 | 378 | PASS |
+| Grouped accumulation | 20 | 16 | 0.985 | 1.000 | 0.268 | 0.250 | 609 | PASS |
+| Grouped accumulation | 20 | 32 | 0.992 | 1.000 | 0.272 | 0.250 | 1137 | PASS |
+| Grouped accumulation | 20 | 64 | 0.996 | 1.000 | 0.274 | 0.250 | 2193 | PASS |
+| Grouped accumulation | 20 | 128 | 0.998 | 1.000 | 0.275 | 0.250 | 4305 | PASS |
+| Grouped accumulation | 20 | 256 | 0.999 | 1.000 | 0.275 | 0.250 | 8529 | PASS |
+| Grouped accumulation | 20 | 512 | 1.000 | 1.000 | 0.276 | 0.250 | 16977 | PASS |
+| Grouped accumulation | 20 | 1024 | 0.997 | 1.000 | 0.274 | 0.250 | 34026 | PASS |
+| Repeat | 2 | 2 | 0.332 | 0.250 | 1.000 | 1.000 | 336 | PASS |
+| Repeat | 2 | 4 | 0.314 | 0.250 | 1.000 | 1.000 | 590 | PASS |
+| Repeat | 2 | 8 | 0.309 | 0.250 | 1.000 | 1.000 | 1104 | PASS |
+| Repeat | 2 | 16 | 0.262 | 0.250 | 1.000 | 1.000 | 2132 | PASS |
+| Repeat | 2 | 32 | 0.262 | 0.250 | 1.000 | 1.000 | 4196 | PASS |
+| Repeat | 2 | 64 | 0.262 | 0.250 | 1.000 | 1.000 | 8324 | PASS |
+| Repeat | 2 | 128 | 0.262 | 0.250 | 1.000 | 1.000 | 16580 | PASS |
+| Repeat | 2 | 256 | 0.262 | 0.250 | 1.000 | 1.000 | 33092 | PASS |
+| Repeat | 2 | 512 | 0.259 | 0.250 | 0.989 | 1.000 | 66836 | PASS |
+| Repeat | 2 | 1024 | 0.243 | 0.250 | 0.931 | 1.000 | 141886 | PASS |
+| Repeat | 20 | 2 | 0.481 | 0.250 | 1.000 | 1.000 | 356 | PASS |
+| Repeat | 20 | 4 | 0.536 | 0.250 | 1.000 | 1.000 | 614 | PASS |
+| Repeat | 20 | 8 | 0.583 | 0.250 | 1.000 | 1.000 | 1130 | PASS |
+| Repeat | 20 | 16 | 0.639 | 0.250 | 1.000 | 1.000 | 2132 | PASS |
+| Repeat | 20 | 32 | 0.640 | 0.250 | 1.000 | 1.000 | 4196 | PASS |
+| Repeat | 20 | 64 | 0.640 | 0.250 | 0.938 | 1.000 | 8868 | PASS |
+| Repeat | 20 | 128 | 0.618 | 0.250 | 0.861 | 1.000 | 19227 | PASS |
+| Repeat | 20 | 256 | 0.509 | 0.250 | 0.756 | 1.000 | 43682 | PASS |
+| Repeat | 20 | 512 | 0.405 | 0.250 | 0.310 | 1.000 | 212109 | PASS |
+| Repeat | 20 | 1024 | 0.134 | 0.250 | 0.208 | 1.000 | 631059 | PASS |
+| Passthrough | 2 | 2 | 1.000 | 1.000 | 1.000 | 1.000 | 149 | PASS |
+| Passthrough | 2 | 4 | 1.000 | 1.000 | 1.000 | 1.000 | 213 | PASS |
+| Passthrough | 2 | 8 | 1.000 | 1.000 | 1.000 | 1.000 | 341 | PASS |
+| Passthrough | 2 | 16 | 1.000 | 1.000 | 1.000 | 1.000 | 597 | PASS |
+| Passthrough | 2 | 32 | 1.000 | 1.000 | 1.000 | 1.000 | 1109 | PASS |
+| Passthrough | 2 | 64 | 1.000 | 1.000 | 1.000 | 1.000 | 2133 | PASS |
+| Passthrough | 2 | 128 | 1.000 | 1.000 | 1.000 | 1.000 | 4181 | PASS |
+| Passthrough | 2 | 256 | 1.000 | 1.000 | 1.000 | 1.000 | 8277 | PASS |
+| Passthrough | 2 | 512 | 1.000 | 1.000 | 1.000 | 1.000 | 16469 | PASS |
+| Passthrough | 2 | 1024 | 1.000 | 1.000 | 1.000 | 1.000 | 32853 | PASS |
+| Passthrough | 20 | 2 | 1.000 | 1.000 | 1.000 | 1.000 | 149 | PASS |
+| Passthrough | 20 | 4 | 1.000 | 1.000 | 1.000 | 1.000 | 213 | PASS |
+| Passthrough | 20 | 8 | 1.000 | 1.000 | 1.000 | 1.000 | 341 | PASS |
+| Passthrough | 20 | 16 | 1.000 | 1.000 | 1.000 | 1.000 | 597 | PASS |
+| Passthrough | 20 | 32 | 1.000 | 1.000 | 1.000 | 1.000 | 1109 | PASS |
+| Passthrough | 20 | 64 | 1.000 | 1.000 | 1.000 | 1.000 | 2133 | PASS |
+| Passthrough | 20 | 128 | 1.000 | 1.000 | 1.000 | 1.000 | 4181 | PASS |
+| Passthrough | 20 | 256 | 1.000 | 1.000 | 1.000 | 1.000 | 8277 | PASS |
+| Passthrough | 20 | 512 | 1.000 | 1.000 | 1.000 | 1.000 | 16469 | PASS |
+| Passthrough | 20 | 1024 | 1.000 | 1.000 | 1.000 | 1.000 | 32853 | PASS |
+| Retile linear-to-blocked | 20 | 2 | 0.667 | 1.000 | 0.481 | 1.000 | 234 | PASS |
+| Retile linear-to-blocked | 20 | 4 | 0.790 | 1.000 | 0.650 | 1.000 | 330 | PASS |
+| Retile linear-to-blocked | 20 | 8 | 0.883 | 1.000 | 0.788 | 1.000 | 522 | PASS |
+| Retile linear-to-blocked | 20 | 16 | 0.938 | 1.000 | 0.881 | 1.000 | 906 | PASS |
+| Retile linear-to-blocked | 20 | 32 | 0.968 | 1.000 | 0.937 | 1.000 | 1674 | PASS |
+| Retile linear-to-blocked | 20 | 64 | 0.984 | 1.000 | 0.943 | 1.000 | 3264 | PASS |
+| Retile linear-to-blocked | 20 | 128 | 0.694 | 1.000 | 0.786 | 1.000 | 8296 | PASS |
+| Retile linear-to-blocked | 20 | 256 | 0.441 | 1.000 | 0.551 | 1.000 | 24100 | PASS |
+| Retile linear-to-blocked | 20 | 512 | 0.462 | 1.000 | 0.505 | 1.000 | 41671 | PASS |
+| Retile linear-to-blocked | 20 | 1024 | 0.469 | 1.000 | 0.488 | 1.000 | 76388 | PASS |
+| Retile blocked-to-linear | 20 | 2 | 0.667 | 1.000 | 0.339 | 1.000 | 290 | PASS |
+| Retile blocked-to-linear | 20 | 4 | 0.800 | 1.000 | 0.506 | 1.000 | 386 | PASS |
+| Retile blocked-to-linear | 20 | 8 | 0.889 | 1.000 | 0.672 | 1.000 | 578 | PASS |
+| Retile blocked-to-linear | 20 | 16 | 0.941 | 1.000 | 0.804 | 1.000 | 962 | PASS |
+| Retile blocked-to-linear | 20 | 32 | 0.970 | 1.000 | 0.891 | 1.000 | 1730 | PASS |
+| Retile blocked-to-linear | 20 | 64 | 0.985 | 1.000 | 0.904 | 1.000 | 3358 | PASS |
+| Retile blocked-to-linear | 20 | 128 | 0.767 | 1.000 | 0.817 | 1.000 | 8096 | PASS |
+| Retile blocked-to-linear | 20 | 256 | 0.444 | 1.000 | 0.557 | 1.000 | 23942 | PASS |
+| Retile blocked-to-linear | 20 | 512 | 0.468 | 1.000 | 0.513 | 1.000 | 41163 | PASS |
+| Retile blocked-to-linear | 20 | 1024 | 0.465 | 1.000 | 0.483 | 1.000 | 77042 | PASS |
+
+</details>
