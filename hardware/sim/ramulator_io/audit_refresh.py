@@ -15,9 +15,10 @@ def audit(config, reference, out, env):
     cfg = json.loads(config.read_text())
     controllers = cfg['memory_system']['controllers']
     modes = {c['refresh_manager']['impl'] for c in controllers}
-    if len(modes) != 1 or not modes <= {'AllBank', 'HBM34PerBankRefresh'}:
+    if len(modes) != 1 or not modes <= {'AllBank', 'HBM34PerBankRefresh', 'HBMPerBankRefresh'}:
         raise ValueError('Refresh audit requires one supported enabled refresh policy')
     mode = next(iter(modes))
+    per_bank = mode in ('HBM34PerBankRefresh', 'HBMPerBankRefresh')
     for c in controllers:
         c['controller_plugins'] = [dict(impl='CmdTraceRecorder',
                                         path=str(out/'commands'), binary=False)]
@@ -41,13 +42,13 @@ def audit(config, reference, out, env):
                 command, clock = row['command'], int(row['clock'])
                 commands[command] += 1
                 last_clock = max(last_clock, clock)
-                if command == ('REFpb' if mode == 'HBM34PerBankRefresh' else 'REFab'):
-                    fields = ('PseudoChannel', 'Sid', 'BankGroup', 'Bank') if mode == 'HBM34PerBankRefresh' else ('PseudoChannel',)
+                if command == ('REFpb' if per_bank else 'REFab'):
+                    fields = ('PseudoChannel', 'Sid', 'BankGroup', 'Bank') if per_bank else ('PseudoChannel',)
                     refreshes[tuple(int(row[k]) for k in fields)].append(clock)
         counts = controller['dram']['org']['count']
-        expected_targets = math.prod(counts[1:5]) if mode == 'HBM34PerBankRefresh' else counts[1]
+        expected_targets = math.prod(counts[1:5]) if per_bank else counts[1]
         assert len(refreshes) == expected_targets, (ch, len(refreshes), expected_targets)
-        trefi = controller['dram']['timing'][26]
+        trefi = controller['dram']['timing'][23 if mode == 'HBMPerBankRefresh' else 26]
         # One interval of end-of-run/deferred-boundary slack; no unbounded debt.
         minimum = max(1, last_clock//trefi-1)
         assert min(map(len, refreshes.values())) >= minimum, (ch, minimum)
@@ -55,7 +56,7 @@ def audit(config, reference, out, env):
         assert gaps and max(gaps) <= 2*trefi, (ch, max(gaps))
         expected_read_commands = 2097152//len(controllers)
         assert commands['RD'] == expected_read_commands
-        assert commands['REFab' if mode == 'HBM34PerBankRefresh' else 'REFpb'] == 0
+        assert commands['REFab' if per_bank else 'REFpb'] == 0
         total_rd += commands['RD']
         rows.append(dict(channel=ch, targets=len(refreshes),
                          min_refreshes=min(map(len, refreshes.values())),

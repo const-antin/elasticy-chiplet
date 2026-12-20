@@ -54,6 +54,103 @@ module mkOffChipCreditMultiBypass(OffChipCreditHubIfc);
 endmodule
 
 // n_active: number of logical clients (IO+PMU); must be <= OFFCHIP_HUB_MAX_CLIENTS.
+module mkOffChipCreditTieredMultiArbiter#(
+        Integer n_active,
+        UInt#(32) read_refill_per_cycle,
+        UInt#(32) write_refill_per_cycle,
+        UInt#(32) read_bucket_max,
+        UInt#(32) write_bucket_max,
+        function Bool fnReadWant(UInt#(8) j),
+        function UInt#(32) fnReadCost(UInt#(8) j),
+        function Bit#(2) fnReadTier(UInt#(8) j),
+        function Bool fnWriteWant(UInt#(8) j),
+        function UInt#(32) fnWriteCost(UInt#(8) j)
+    ) (OffChipCreditHubIfc);
+
+    staticAssert(n_active > 0 && n_active <= valueOf(OFFCHIP_HUB_MAX_CLIENTS),
+        "Off-chip credit hub needs 1..256 clients (8-bit client IDs)");
+
+    Reg#(UInt#(32)) read_pool_c[2] <- mkCReg(2, read_bucket_max);
+    Reg#(UInt#(32)) write_pool_c[2] <- mkCReg(2, write_bucket_max);
+    Reg#(UInt#(8)) rr_read <- mkReg(0);
+    Reg#(UInt#(8)) rr_write <- mkReg(0);
+    Vector#(OFFCHIP_HUB_MAX_CLIENTS, Reg#(Bool)) rd_grant <- replicateM(mkConfigReg(False));
+    Vector#(OFFCHIP_HUB_MAX_CLIENTS, Reg#(Bool)) wr_grant <- replicateM(mkConfigReg(False));
+
+    function UInt#(32) umin(UInt#(32) a, UInt#(32) b);
+        return (a < b) ? a : b;
+    endfunction
+
+    (* descending_urgency = "offchip_credit_refill, offchip_credit_arb" *)
+    rule offchip_credit_refill(True);
+        read_pool_c[0] <= umin(read_bucket_max, read_pool_c[0] + read_refill_per_cycle);
+        write_pool_c[0] <= umin(write_bucket_max, write_pool_c[0] + write_refill_per_cycle);
+    endrule
+
+    rule offchip_credit_arb(True);
+        UInt#(32) nc = fromInteger(n_active);
+
+        // Snapshot per-client signals at compile-time constant indices so BSC
+        // constant-folds fnReadWant/fnReadTier/fnReadCost into direct register
+        // wires instead of duplicating an O(N) mux tree on every scan step.
+        Vector#(OFFCHIP_HUB_MAX_CLIENTS, Bool) want_r = replicate(False);
+        Vector#(OFFCHIP_HUB_MAX_CLIENTS, Bit#(2)) tier_r = replicate(0);
+        Vector#(OFFCHIP_HUB_MAX_CLIENTS, UInt#(32)) cost_r = replicate(1);
+        Vector#(OFFCHIP_HUB_MAX_CLIENTS, Bool) want_w = replicate(False);
+        Vector#(OFFCHIP_HUB_MAX_CLIENTS, UInt#(32)) cost_w = replicate(1);
+        for (Integer i = 0; i < n_active; i = i + 1) begin
+            UInt#(8) ui = fromInteger(i);
+            want_r[i] = fnReadWant(ui);
+            tier_r[i] = fnReadTier(ui);
+            cost_r[i] = fnReadCost(ui);
+            want_w[i] = fnWriteWant(ui);
+            cost_w[i] = fnWriteCost(ui);
+        end
+
+        Bit#(OFFCHIP_HUB_MAX_CLIENTS) rg_mask = 0;
+        UInt#(32) rem_r = read_pool_c[1];
+        UInt#(8) rr_r = rr_read;
+        UInt#(8) new_rr_r = rr_r;
+        for (Integer tier = 0; tier < 4; tier = tier + 1) begin
+            for (Integer k = 0; k < n_active; k = k + 1) begin
+                UInt#(8) cid = truncate((extend(rr_r) + fromInteger(k)) % nc);
+                UInt#(32) need_r = cost_r[cid];
+                if (rg_mask[cid] == 0 && want_r[cid] && tier_r[cid] == fromInteger(tier) && rem_r >= need_r) begin
+                    rem_r = rem_r - need_r;
+                    new_rr_r = truncate((extend(cid) + 1) % nc);
+                    rg_mask = rg_mask | (256'd1 << cid);
+                end
+            end
+        end
+        read_pool_c[1] <= rem_r;
+        rr_read <= new_rr_r;
+        for (Integer gi = 0; gi < n_active; gi = gi + 1)
+            rd_grant[gi] <= (rg_mask[gi] == 1);
+
+        Bit#(OFFCHIP_HUB_MAX_CLIENTS) wg_mask = 0;
+        UInt#(32) rem_w = write_pool_c[1];
+        UInt#(8) rr_w = rr_write;
+        UInt#(8) new_rr_w = rr_w;
+        for (Integer k2 = 0; k2 < n_active; k2 = k2 + 1) begin
+            UInt#(8) wid2 = truncate((extend(rr_w) + fromInteger(k2)) % nc);
+            UInt#(32) need_w = cost_w[wid2];
+            if (want_w[wid2] && rem_w >= need_w) begin
+                rem_w = rem_w - need_w;
+                new_rr_w = truncate((extend(wid2) + 1) % nc);
+                wg_mask = wg_mask | (256'd1 << wid2);
+            end
+        end
+        write_pool_c[1] <= rem_w;
+        rr_write <= new_rr_w;
+        for (Integer gj = 0; gj < n_active; gj = gj + 1)
+            wr_grant[gj] <= (wg_mask[gj] == 1);
+    endrule
+
+    method Bool read_granted(UInt#(8) client_id) = readReg(rd_grant[client_id]);
+    method Bool write_granted(UInt#(8) client_id) = readReg(wr_grant[client_id]);
+endmodule
+
+// n_active: number of logical clients (IO+PMU); must be <= OFFCHIP_HUB_MAX_CLIENTS.
 module mkOffChipCreditMultiArbiter#(
         Integer n_active,
         UInt#(32) read_refill_per_cycle,

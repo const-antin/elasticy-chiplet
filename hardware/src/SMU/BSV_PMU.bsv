@@ -3419,7 +3419,8 @@ module mkBSV_PMU#(
         Maybe#(VPStorageLoc) issue_lookahead_loc = rg_token_lookahead_loc;
         Bool issue_lookahead_dealloc = rg_token_lookahead_dealloc;
         StopToken issue_lookahead_st = rg_token_lookahead_st;
-        if (!isValid(issue_lookahead_loc) && rg_internal_repeat_max == 0
+        if (!isValid(issue_lookahead_loc)
+            && (rg_internal_repeat_max == 0 || rg_loads_initiated == rg_internal_repeat_max)
             && !rg_parallel_active && !isValid(rg_accum_rank) && !rg_passthrough
             &&& w_accepted_lookahead matches tagged Valid .fresh) begin
             issue_lookahead_loc = tagged Valid makeVPLoc(fresh.x, fresh.y, fresh.vp, fresh.idx);
@@ -3569,15 +3570,24 @@ module mkBSV_PMU#(
                         rg_loads_initiated <= rg_loads_initiated + 1;
                         cnt_local_lines_read <= cnt_local_lines_read + 1;
                         cnt_lines_read <= cnt_lines_read + 1;
-                    end else if (nk_val == NEXT_NONE && rg_internal_repeat_max == 0
+                    end else if (nk_val == NEXT_NONE
+                                 && (rg_internal_repeat_max == 0 || rg_loads_initiated == rg_internal_repeat_max)
                                  && !rg_passthrough && isValid(issue_lookahead_loc)
                                  && rg_chained_chunks < maxBound) begin
                         VPStorageLoc la = fromMaybe(?, issue_lookahead_loc);
                         if (rg_small_ready) rg_small_read_iteration <= 1;
+                        Bool la_dealloc = issue_lookahead_dealloc;
+                        if (rg_internal_repeat_max > 1) begin
+                            rg_repeat_base <= la;
+                            rg_repeat_st <= issue_lookahead_st;
+                            rg_repeat_dealloc <= issue_lookahead_dealloc;
+                            rg_loads_initiated <= 1;
+                            la_dealloc = False;
+                        end
                         rg_next_pending_load <= tagged Valid la;
                         rg_chained_issue_context <= tagged Valid PMUReadReq {
                             x: la.x, y: la.y, vp: la.vp, idx: la.idx,
-                            dealloc: issue_lookahead_dealloc,
+                            dealloc: la_dealloc,
                             st: issue_lookahead_st };
                         pw_lookahead_consumed.send();
                         pw_chunk_chained.send();
@@ -3705,6 +3715,7 @@ module mkBSV_PMU#(
     rule phase8_internal_repeat_restart (!isValid(rg_next_to_dequeue)
                                          && repeat_in_progress
                                          && !rg_parallel_active
+                                         && rg_chained_chunks == 0
                                          && rg_loads_initiated <= rg_internal_repeat_ctr
                                          && !w_reconfiguring);
         Bool is_last = (rg_internal_repeat_ctr + 1 == rg_internal_repeat_max);
@@ -3811,7 +3822,7 @@ module mkBSV_PMU#(
 
     (* preempts = "phase8_accept_token, phase8_accept_token_lookahead" *)
     rule phase8_accept_token_lookahead (
-            (isValid(rg_next_to_dequeue) || repeat_in_progress)
+            (isValid(rg_next_to_dequeue) || repeat_in_progress || rg_chained_chunks > 0)
             && !isValid(rg_token_lookahead_loc)
             && !rg_accum_reducing
             && !rg_passthrough
@@ -4426,11 +4437,14 @@ module mkBSV_PMU#(
                 next_ref: vpLocToRef(loc), kind: NEXT_FRAME
             }));
         Bool nbr_set_done = sl.eos || loc.idx == frpsMaxIdx(loc_map.kind);
-        hosted_page_progress.upd(truncate(pack(loc_map.set)), HostedPageProgress {
-            last_committed: tagged Valid loc.idx, complete: nbr_set_done
-        });
-        if (nbr_set_done && loc_map.kind == LOC_ONCHIP && fifo_nbr_evict_insert.notFull)
-            fifo_nbr_evict_insert.enq(tuple3(loc_map.set, unpack(truncate(pack(sl.store_rank))), loc.vp));
+        if (loc_map.kind == LOC_ONCHIP) begin
+            HostedPageProgress prev_progress = hosted_page_progress.sub(truncate(pack(loc_map.set)));
+            hosted_page_progress.upd(truncate(pack(loc_map.set)), HostedPageProgress {
+                last_committed: tagged Valid loc.idx, complete: prev_progress.complete || nbr_set_done
+            });
+            if (nbr_set_done && !prev_progress.complete && fifo_nbr_evict_insert.notFull)
+                fifo_nbr_evict_insert.enq(tuple3(loc_map.set, unpack(truncate(pack(sl.store_rank))), loc.vp));
+        end
     endrule
 
     // An ordered close carries no payload and cannot turn a logical boundary
@@ -4753,12 +4767,15 @@ module mkBSV_PMU#(
 
             if (loc_map.kind == LOC_ONCHIP) begin
                 NextKind nk_val = neighbor_effective_nk;
+                Bool same_origin_oc = oc_read_active && isValid(rg_oc_nbr_loc)
+                    && rg_oc_nbr_ox == found_msg.hdr.origin_x
+                    && rg_oc_nbr_oy == found_msg.hdr.origin_y;
                 // NB: a NEXT_PENDING frame is neither served nor dequeued, so a
                 // request for a page that was deallocated (dealloc resets frame
                 // 0 to NEXT_PENDING) parks forever and head-of-line blocks this
                 // neighbor's whole request queue. count_req_data_blocked watches
                 // for that from the queue side (GH #2).
-                if (nk_val != NEXT_PENDING) begin
+                if (nk_val != NEXT_PENDING && !same_origin_oc) begin
                     mem_bram.portB.request.put(BRAMRequest {
                         write: False, responseOnWrite: False,
                         address: onAddr(loc_map.set, loc.idx), datain: ?
@@ -5741,9 +5758,16 @@ module mkBSV_PMU#(
             // The issue side has already started a later chunk. Retiring this
             // older chunk must neither reissue it nor consume another token.
             if (!isValid(e.next)) begin
-                pw_chained_chunk_retired.send();
-                if (rg_chained_chunks == 1)
-                    rg_next_to_dequeue <= rg_chained_issue_context;
+                if (rg_internal_repeat_max > 0
+                    && rg_internal_repeat_ctr + 1 < rg_internal_repeat_max) begin
+                    rg_internal_repeat_ctr <= rg_internal_repeat_ctr + 1;
+                end else begin
+                    if (rg_internal_repeat_max > 0)
+                        rg_internal_repeat_ctr <= 0;
+                    pw_chained_chunk_retired.send();
+                    if (rg_chained_chunks == 1)
+                        rg_next_to_dequeue <= rg_chained_issue_context;
+                end
             end
         end else if (e.next matches tagged Valid .nloc) begin
             Bool cont_dealloc = isValid(rg_next_to_dequeue) ? rg_next_to_dequeue.Valid.dealloc : False;
@@ -7044,12 +7068,20 @@ module mkBSV_PMU#(
     // response adapter also blocks legacy writes on port A; allowing more
     // requests than response slots deadlocks ring -> linked replay when its
     // consumer is waiting to write the next tile through that same port.
-    // Four shallow pipeline registers cover the read/capture/get latency.
-    // They do not increase admitted SRAM capacity: get_tile alone releases
-    // a frame, and the physical shared_write/shared_release bound is unchanged.
-    Integer sharedReadSlots = 4;
-    FIFOF#(PMUTaggedTile) shared_response <- mkSizedFIFOF(sharedReadSlots);
+    // Keep local BRAM reads bounded to 4 shallow pipeline slots (covers
+    // 1-cycle local BRAM latency at 1.00 tile/cc without overrunning port A),
+    // while remote neighbor reads pipeline up to 24 slots across 1..3 hop RTT.
+    Integer sharedLocalReadSlots = 4;
+    Integer sharedReadSlots = 16;
+    Reg#(Bit#(16)) shared_rob_exp_v[2] <- mkCReg(2, 0);
+    Vector#(16, Reg#(VPStorageLoc)) shared_rob_loc <- replicateM(mkReg(unpack(0)));
+    Reg#(Bit#(16)) shared_rob_ready[2] <- mkCReg(2, 0);
+    RegFile#(Bit#(4), PMUTaggedTile) shared_rob_data <- mkRegFileFull;
+    FIFOF#(Bit#(4)) shared_local_inflight <- mkSizedFIFOF(sharedLocalReadSlots);
     Reg#(SharedSeq) shared_captured <- mkReg(0);
+    Bit#(4) shared_head_slot = truncate(pack(shared_release[0]));
+    Bool shared_head_ready = shared_rob_ready[0][shared_head_slot] == 1;
+    PMUTaggedTile shared_head_tile = shared_rob_data.sub(shared_head_slot);
     Reg#(UInt#(32)) shared_live <- mkReg(0);
     PulseWire shared_allocated <- mkPulseWire;
     PulseWire shared_freed <- mkPulseWire;
@@ -7071,7 +7103,6 @@ module mkBSV_PMU#(
     Reg#(Bool) shared_alloc_remote <- mkReg(False);
     Reg#(Bit#(SharedPageBits)) shared_alloc_page <- mkReg(0);
     Reg#(Bit#(2)) shared_alloc_dir <- mkReg(0);
-    FIFOF#(VPStorageLoc) shared_expected <- mkSizedFIFOF(sharedReadSlots);
     function VPStorageLoc sharedRemoteAddress(SharedSeq cursor);
         return vpRefToLoc(shared_remote_pages.sub(pageOf(cursor)),
             truncate(cursor % fromInteger(valueOf(FRAMES_PER_SET))));
@@ -7126,19 +7157,24 @@ module mkBSV_PMU#(
     // Use the beginning-of-cycle release frontier. Reading the bypassed
     // frontier would order read after output ack, but write before that ack
     // and read before write: a scheduling cycle that halves dual-port throughput.
-    rule shared_read (shared_remote[pageOf(shared_issue)]==0 && !shared_expected.notEmpty
+    rule shared_read (shared_remote[pageOf(shared_issue)]==0
         && shared_issue != shared_write
         && shared_issue - shared_release[0] < fromInteger(sharedReadSlots)
         && (!shared_ends.notEmpty || shared_issue != shared_ends.first));
         // Legacy reads return on B. Use A for ring reads and B for ring writes
         // so neither client can consume the other's synchronous response.
+        Bit#(4) slot = truncate(pack(shared_issue));
         mem_bram.portA.request.put(BRAMRequest {write: False,
             responseOnWrite: False, address: sharedAddress(shared_issue), datain: ?});
+        shared_local_inflight.enq(slot);
         shared_issue <= shared_issue + 1;
     endrule
-    rule shared_capture (!shared_expected.notEmpty && shared_captured != shared_issue);
+    rule shared_capture (shared_local_inflight.notEmpty);
         let raw <- mem_bram.portA.response.get;
-        shared_response.enq(unpack(raw));
+        Bit#(4) slot = shared_local_inflight.first;
+        shared_local_inflight.deq;
+        shared_rob_data.upd(slot, unpack(raw));
+        shared_rob_ready[0] <= shared_rob_ready[0] | (16'd1 << slot);
         shared_captured <= shared_captured + 1;
     endrule
 
@@ -7767,8 +7803,8 @@ module mkBSV_PMU#(
     rule present_fifo_replay (replay_allowed && fifo_replay &&& fifo_output_owner matches tagged Valid .owner);
         if(shared_ends.notEmpty && shared_release[0]==shared_ends.first)
             w_data_in_msg<=tagged Valid ChannelMessage{id:owner,body:tagged Tag_EndToken};
-        else if(shared_response.notEmpty) begin
-            let t=shared_response.first;
+        else if(shared_head_ready) begin
+            let t=shared_head_tile;
             w_data_in_msg<=tagged Valid ChannelMessage{id:owner,body:tagged Tag_Data tuple3(tagged Tag_Tile t.t,t.st,t.t_st)};
         end
     endrule
@@ -7778,14 +7814,14 @@ module mkBSV_PMU#(
     rule accept_fifo_replay_end (fifo_replay && isValid(fifo_output_owner) && w_data_in_accept && fifo_at_end);
         shared_ends.deq;fifo_output_owner<=tagged Invalid;
     endrule
-    rule accept_fifo_replay_data (fifo_replay && isValid(fifo_output_owner) && w_data_in_accept && !fifo_at_end);
-        shared_response.deq;shared_release[0]<=shared_release[0]+1;shared_freed.send();
+    rule accept_fifo_replay_data (fifo_replay && isValid(fifo_output_owner) && w_data_in_accept && !fifo_at_end && shared_rob_ready[1][shared_head_slot]==1);
+        shared_rob_ready[1]<=shared_rob_ready[1] & ~(16'd1 << shared_head_slot);shared_release[0]<=shared_release[0]+1;shared_freed.send();
     endrule
     rule accept_fifo_output_end (!fifo_replay && isValid(fifo_output_owner) && fifo_output_ack && fifo_at_end);
         shared_ends.deq;fifo_output_owner<=tagged Invalid;
     endrule
-    rule accept_fifo_output_data (!fifo_replay && isValid(fifo_output_owner) && fifo_output_ack && !fifo_at_end);
-        shared_response.deq;shared_release[0]<=shared_release[0]+1;shared_freed.send();
+    rule accept_fifo_output_data (!fifo_replay && isValid(fifo_output_owner) && fifo_output_ack && !fifo_at_end && shared_rob_ready[1][shared_head_slot]==1);
+        shared_rob_ready[1]<=shared_rob_ready[1] & ~(16'd1 << shared_head_slot);shared_release[0]<=shared_release[0]+1;shared_freed.send();
     endrule
 
     function Bool isBusyStoring();
@@ -9989,7 +10025,8 @@ module mkBSV_PMU#(
         Maybe#(VPStorageLoc) issue_lookahead_loc = rg_token_lookahead_loc;
         Bool issue_lookahead_dealloc = rg_token_lookahead_dealloc;
         StopToken issue_lookahead_st = rg_token_lookahead_st;
-        if (!isValid(issue_lookahead_loc) && rg_internal_repeat_max == 0
+        if (!isValid(issue_lookahead_loc)
+            && (rg_internal_repeat_max == 0 || rg_loads_initiated == rg_internal_repeat_max)
             && !rg_parallel_active && !isValid(rg_accum_rank) && !rg_passthrough
             &&& w_accepted_lookahead matches tagged Valid .fresh) begin
             issue_lookahead_loc = tagged Valid makeVPLoc(fresh.x, fresh.y, fresh.vp, fresh.idx);
@@ -10139,15 +10176,24 @@ module mkBSV_PMU#(
                         rg_loads_initiated <= rg_loads_initiated + 1;
                         cnt_local_lines_read <= cnt_local_lines_read + 1;
                         cnt_lines_read <= cnt_lines_read + 1;
-                    end else if (nk_val == NEXT_NONE && rg_internal_repeat_max == 0
+                    end else if (nk_val == NEXT_NONE
+                                 && (rg_internal_repeat_max == 0 || rg_loads_initiated == rg_internal_repeat_max)
                                  && !rg_passthrough && isValid(issue_lookahead_loc)
                                  && rg_chained_chunks < maxBound) begin
                         VPStorageLoc la = fromMaybe(?, issue_lookahead_loc);
                         if (rg_small_ready) rg_small_read_iteration <= 1;
+                        Bool la_dealloc = issue_lookahead_dealloc;
+                        if (rg_internal_repeat_max > 1) begin
+                            rg_repeat_base <= la;
+                            rg_repeat_st <= issue_lookahead_st;
+                            rg_repeat_dealloc <= issue_lookahead_dealloc;
+                            rg_loads_initiated <= 1;
+                            la_dealloc = False;
+                        end
                         rg_next_pending_load <= tagged Valid la;
                         rg_chained_issue_context <= tagged Valid PMUReadReq {
                             x: la.x, y: la.y, vp: la.vp, idx: la.idx,
-                            dealloc: issue_lookahead_dealloc,
+                            dealloc: la_dealloc,
                             st: issue_lookahead_st };
                         pw_lookahead_consumed.send();
                         pw_chunk_chained.send();
@@ -10291,6 +10337,7 @@ module mkBSV_PMU#(
     rule phase8_internal_repeat_restart (!isValid(rg_next_to_dequeue)
                                          && repeat_in_progress
                                          && !rg_parallel_active
+                                         && rg_chained_chunks == 0
                                          && rg_loads_initiated <= rg_internal_repeat_ctr
                                          && !w_reconfiguring);
         Bool is_last = (rg_internal_repeat_ctr + 1 == rg_internal_repeat_max);
@@ -10397,7 +10444,7 @@ module mkBSV_PMU#(
 
     (* preempts = "phase8_accept_token, phase8_accept_token_lookahead" *)
     rule phase8_accept_token_lookahead (
-            (isValid(rg_next_to_dequeue) || repeat_in_progress)
+            (isValid(rg_next_to_dequeue) || repeat_in_progress || rg_chained_chunks > 0)
             && !isValid(rg_token_lookahead_loc)
             && !rg_accum_reducing
             && !rg_passthrough
@@ -10923,11 +10970,17 @@ module mkBSV_PMU#(
         return m.hdr.target_x == px && m.hdr.target_y == py && m.operation == NocData && !m.is_load;
     endfunction
 
-    function Bool fifoResponse();
+    function Maybe#(Bit#(4)) fifoResponseSlot();
         PMUNocMsg m=unpack(noc_in_fifo.first);
-        Bool matched=False;
-        if(shared_expected.notEmpty) matched=m.body.loc==shared_expected.first;
-        return matched;
+        Maybe#(Bit#(4)) hit=tagged Invalid;
+        for(Integer i=0;i<sharedReadSlots;i=i+1) begin
+            if(!isValid(hit) && shared_rob_exp_v[0][i]==1 && shared_rob_loc[i]==m.body.loc)
+                hit=tagged Valid fromInteger(i);
+        end
+        return hit;
+    endfunction
+    function Bool fifoResponse();
+        return isValid(fifoResponseSlot());
     endfunction
     function Bool nocHeadIsLocalLoad();
         PMUNocMsg m = unpack(noc_in_fifo.first);
@@ -10961,11 +11014,14 @@ module mkBSV_PMU#(
                 next_ref: vpLocToRef(loc), kind: NEXT_FRAME
             }));
         Bool nbr_set_done = sl.eos || loc.idx == frpsMaxIdx(loc_map.kind);
-        hosted_page_progress.upd(truncate(pack(loc_map.set)), HostedPageProgress {
-            last_committed: tagged Valid loc.idx, complete: nbr_set_done
-        });
-        if (nbr_set_done && loc_map.kind == LOC_ONCHIP && fifo_nbr_evict_insert.notFull)
-            fifo_nbr_evict_insert.enq(tuple3(loc_map.set, unpack(truncate(pack(sl.store_rank))), loc.vp));
+        if (loc_map.kind == LOC_ONCHIP) begin
+            HostedPageProgress prev_progress = hosted_page_progress.sub(truncate(pack(loc_map.set)));
+            hosted_page_progress.upd(truncate(pack(loc_map.set)), HostedPageProgress {
+                last_committed: tagged Valid loc.idx, complete: prev_progress.complete || nbr_set_done
+            });
+            if (nbr_set_done && !prev_progress.complete && fifo_nbr_evict_insert.notFull)
+                fifo_nbr_evict_insert.enq(tuple3(loc_map.set, unpack(truncate(pack(sl.store_rank))), loc.vp));
+        end
     endrule
 
     // An ordered close carries no payload and cannot turn a logical boundary
@@ -11001,25 +11057,28 @@ module mkBSV_PMU#(
     // ================================================================
     // Do not let an unrelated arrival consume a local BRAM read's reserved slot.
 
-    rule shared_remote_capture (nocHeadIsLocalLoad() && fifoResponse());
+    rule shared_remote_capture (nocHeadIsLocalLoad() &&& fifoResponseSlot() matches tagged Valid .slot);
         PMUNocMsg m=unpack(noc_in_fifo.first);noc_in_fifo.deq;
-        shared_expected.deq;shared_response.enq(m.body.data);
+        shared_rob_exp_v[0]<=shared_rob_exp_v[0] & ~(16'd1 << slot);
+        shared_rob_data.upd(slot,m.body.data);
+        shared_rob_ready[0]<=shared_rob_ready[0] | (16'd1 << slot);
         shared_captured<=shared_captured+1;
         cnt_tiles_loaded<=cnt_tiles_loaded+1;
     endrule
     rule shared_remote_read (shared_remote[pageOf(shared_issue)]==1
         && shared_issue!=shared_write
         && shared_issue-shared_release[0]<fromInteger(sharedReadSlots)
-        && (!shared_ends.notEmpty || shared_issue!=shared_ends.first)
-        && ((shared_issue==shared_captured && !shared_expected.notEmpty)
-            || (shared_expected.notEmpty && vpLocSamePage(sharedRemoteAddress(shared_issue),shared_expected.first))));
+        && (!shared_ends.notEmpty || shared_issue!=shared_ends.first));
         let loc=sharedRemoteAddress(shared_issue);
         let dir=routingDirection(px,py,loc.x,loc.y);
         if(dir matches tagged Valid .d) begin
+            Bit#(4) slot=truncate(pack(shared_issue));
             PMUReqDataMsg req=msgReqLoad(px,py,loc,loc.x,loc.y);
             req.body.frame_limit=1;req.body.discard_successor=True;
             fifo_out_req_data[pack(d)].enq(pack(req));
-            shared_expected.enq(loc);shared_issue<=shared_issue+1;
+            shared_rob_loc[slot]<=loc;
+            shared_rob_exp_v[1]<=shared_rob_exp_v[1] | (16'd1 << slot);
+            shared_issue<=shared_issue+1;
         end
     endrule
     rule stage_noc_load (nocHeadIsLocalLoad() && !fifoResponse());
@@ -11306,12 +11365,15 @@ module mkBSV_PMU#(
 
             if (loc_map.kind == LOC_ONCHIP) begin
                 NextKind nk_val = neighbor_effective_nk;
+                Bool same_origin_oc = oc_read_active && isValid(rg_oc_nbr_loc)
+                    && rg_oc_nbr_ox == found_msg.hdr.origin_x
+                    && rg_oc_nbr_oy == found_msg.hdr.origin_y;
                 // NB: a NEXT_PENDING frame is neither served nor dequeued, so a
                 // request for a page that was deallocated (dealloc resets frame
                 // 0 to NEXT_PENDING) parks forever and head-of-line blocks this
                 // neighbor's whole request queue. count_req_data_blocked watches
                 // for that from the queue side (GH #2).
-                if (nk_val != NEXT_PENDING) begin
+                if (nk_val != NEXT_PENDING && !same_origin_oc) begin
                     mem_bram.portB.request.put(BRAMRequest {
                         write: False, responseOnWrite: False,
                         address: onAddr(loc_map.set, loc.idx), datain: ?
@@ -12345,9 +12407,16 @@ module mkBSV_PMU#(
             // The issue side has already started a later chunk. Retiring this
             // older chunk must neither reissue it nor consume another token.
             if (!isValid(e.next)) begin
-                pw_chained_chunk_retired.send();
-                if (rg_chained_chunks == 1)
-                    rg_next_to_dequeue <= rg_chained_issue_context;
+                if (rg_internal_repeat_max > 0
+                    && rg_internal_repeat_ctr + 1 < rg_internal_repeat_max) begin
+                    rg_internal_repeat_ctr <= rg_internal_repeat_ctr + 1;
+                end else begin
+                    if (rg_internal_repeat_max > 0)
+                        rg_internal_repeat_ctr <= 0;
+                    pw_chained_chunk_retired.send();
+                    if (rg_chained_chunks == 1)
+                        rg_next_to_dequeue <= rg_chained_issue_context;
+                end
             end
         end else if (e.next matches tagged Valid .nloc) begin
             Bool cont_dealloc = isValid(rg_next_to_dequeue) ? rg_next_to_dequeue.Valid.dealloc : False;
@@ -12672,7 +12741,7 @@ module mkBSV_PMU#(
         Maybe#(Tuple2#(Bool,StopToken)) result=tagged Invalid;
         if(fifo_replay && isValid(fifo_output_owner)) begin
             if(fifo_at_end) result=tagged Valid tuple2(False,0);
-            else if(shared_response.notEmpty) result=tagged Valid tuple2(True,shared_response.first.st);
+            else if(shared_head_ready) result=tagged Valid tuple2(True,shared_head_tile.st);
         end
         return result;
     endmethod
@@ -12734,8 +12803,8 @@ module mkBSV_PMU#(
                 result=tagged Invalid;
                 if(shared_ends.notEmpty && shared_release[0]==shared_ends.first)
                     result=tagged Valid pack(ChannelMessage{id:owner,body:tagged Tag_EndToken});
-                else if(shared_response.notEmpty) begin
-                    let t=shared_response.first;
+                else if(shared_head_ready) begin
+                    let t=shared_head_tile;
                     result=tagged Valid pack(ChannelMessage{id:owner,body:tagged Tag_Data tuple3(tagged Tag_Tile t.t,t.st,t.t_st)});
                 end
             end
@@ -12853,7 +12922,7 @@ module mkBSV_PMU#(
         method Bool input_closed=shared_closed;
         method Bool output_closed=!isValid(fifo_output_owner);
         method Maybe#(StreamID) input_owner=isValid(fifo_input_owner) ? tagged Valid fromMaybe(?,fifo_input_owner).sid : tagged Invalid;
-        method UInt#(32) occupied_and_reserved=zeroExtend(shared_reserved-shared_release[0]);
+        method UInt#(32) occupied_and_reserved=zeroExtend((fifo_reservations ? shared_reserved : shared_write)-shared_release[0]);
     endinterface
 
 
