@@ -144,9 +144,8 @@ interface BlankTile;
  method Action set_location(Location loc);
  method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
 endinterface
-(* synthesize *)
-module mkBlankTile#(Location here)(BlankTile);
- let transport <- mkOrdinaryTransport(here);
+module mkBlankTileWithPhase#(Integer phase, Location here)(BlankTile);
+ let transport <- (phase%2==0) ? mkOrdinaryTransport(here) : mkOrdinaryTransportBypass(here);
  Vector#(4,Wire#(Bit#(3))) permissions <- replicateM(mkDWire(0));
  for(Integer c=0;c<3;c=c+1) begin
   rule control_permissions;
@@ -165,5 +164,15 @@ module mkBlankTile#(Location here)(BlankTile);
  method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
   transport.fabric.set_ctx_demand(incoming, ctx, count);
  endmethod
+endmodule
+(* synthesize *)
+module mkBlankTile#(Location here)(BlankTile);
+ let tile <- mkBlankTileWithPhase(0,here);
+ return tile;
+endmodule
+(* synthesize *)
+module mkBlankTileBypass#(Location here)(BlankTile);
+ let tile <- mkBlankTileWithPhase(1,here);
+ return tile;
 endmodule
 endpackage

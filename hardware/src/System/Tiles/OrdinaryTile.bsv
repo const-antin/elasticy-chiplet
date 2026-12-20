@@ -66,10 +66,9 @@ module mkOrdinarySetup#(Location here)(OrdinaryHybridSetupNode#(HybridSystemSour
  let setup <- mkOrdinaryHybridSetupNodeWithPending(here,pending);
  return setup;
 endmodule
-(* synthesize *)
-module mkOrdinaryTransport#(Location here)(OrdinaryHybridTransportNode#(HybridSystemSourceSlots));
+module mkOrdinaryTransportWithPhase#(Integer phase, Location here)(OrdinaryHybridTransportNode#(HybridSystemSourceSlots));
  let setup <- mkOrdinarySetup(here);
- let router <- mkOrdinaryHybridVCNodeWithSetup(here,setup);
+ let router <- mkOrdinaryHybridVCNodeWithSetupAndPhase(phase,here,setup);
  Vector#(4,HybridSourceEndpoint) sources=newVector;
  Vector#(4,HybridDestinationEndpoint#(HybridSystemSourceSlots)) destinations=newVector;
  for(Integer p=0;p<4;p=p+1) begin
@@ -80,8 +79,17 @@ module mkOrdinaryTransport#(Location here)(OrdinaryHybridTransportNode#(HybridSy
  return transport;
 endmodule
 (* synthesize *)
-module mkOrdinaryTile#(Location here)(OrdinaryTile);
- let transport <- mkOrdinaryTransport(here);
+module mkOrdinaryTransport#(Location here)(OrdinaryHybridTransportNode#(HybridSystemSourceSlots));
+ let transport <- mkOrdinaryTransportWithPhase(0,here);
+ return transport;
+endmodule
+(* synthesize *)
+module mkOrdinaryTransportBypass#(Location here)(OrdinaryHybridTransportNode#(HybridSystemSourceSlots));
+ let transport <- mkOrdinaryTransportWithPhase(1,here);
+ return transport;
+endmodule
+module mkOrdinaryTileWithPhase#(Integer phase, Location here)(OrdinaryTile);
+ let transport <- (phase%2==0) ? mkOrdinaryTransport(here) : mkOrdinaryTransportBypass(here);
  let unit <- mkReconfigurableCOMPUTE_DIRECT(here);
  Vector#(4,HybridHandshakeBridge) bridges=newVector;
  for(Integer p=0;p<4;p=p+1)
@@ -123,5 +131,15 @@ module mkOrdinaryTile#(Location here)(OrdinaryTile);
  method start=unit.start;
  method is_finished=unit.is_finished;
  method reconfig_applied=unit.reconfig_applied;
+endmodule
+(* synthesize *)
+module mkOrdinaryTile#(Location here)(OrdinaryTile);
+ let tile <- mkOrdinaryTileWithPhase(0,here);
+ return tile;
+endmodule
+(* synthesize *)
+module mkOrdinaryTileBypass#(Location here)(OrdinaryTile);
+ let tile <- mkOrdinaryTileWithPhase(1,here);
+ return tile;
 endmodule
 endpackage

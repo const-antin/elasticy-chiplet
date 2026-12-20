@@ -1611,9 +1611,15 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
 `endif
     for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1) begin
         Integer e = valueOf(NUM_PMU) + 3*valueOf(NUM_MMU) + i;
-        io_units[i] <- `PSG_mkReconfigurableIO_3META_PMU (
-            Location { x: abs_x(to_xloc(io_x(fromInteger(i)))), y: abs_y(to_yloc(io_y(fromInteger(i)))) },
-            Location { x: fromInteger(spill_x(e)), y: fromInteger(spill_y(e)) }, spill_flags(e));
+        Location io_loc = Location { x: abs_x(to_xloc(io_x(fromInteger(i)))), y: abs_y(to_yloc(io_y(fromInteger(i)))) };
+        Location sp_loc = Location { x: fromInteger(spill_x(e)), y: fromInteger(spill_y(e)) };
+`ifdef HYBRID_PSG_TILES
+        Bool io_bypass = (pack(io_x(i))[0] ^ pack(io_y(i))[0]) == 1'b1;
+        io_units[i] <- io_bypass ? mkOrdinaryIOTileBypass(io_loc, sp_loc, spill_flags(e))
+                                 : mkOrdinaryIOTile(io_loc, sp_loc, spill_flags(e));
+`else
+        io_units[i] <- mkReconfigurableIO_3META_PMU(io_loc, sp_loc, spill_flags(e));
+`endif
     end
 `else
     Vector#(NUM_IO, ReconfigurableIO_3META) io_units = newVector;
@@ -1629,7 +1635,13 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     Vector#(NUM_CU, ReconfigurableCOMPUTE_DIRECT) compute_units = newVector;
 `endif
     for (Integer i = 0; i < valueOf(NUM_CU); i = i + 1) begin
-        compute_units[i] <- `PSG_mkReconfigurableCOMPUTE_DIRECT (Location { x: abs_x(to_xloc(cu_x(fromInteger(i)))), y: abs_y(to_yloc(cu_y(fromInteger(i)))) });
+        Location cu_loc = Location { x: abs_x(to_xloc(cu_x(fromInteger(i)))), y: abs_y(to_yloc(cu_y(fromInteger(i)))) };
+`ifdef HYBRID_PSG_TILES
+        Bool cu_bypass = (pack(cu_x(i))[0] ^ pack(cu_y(i))[0]) == 1'b1;
+        compute_units[i] <- cu_bypass ? mkOrdinaryTileBypass(cu_loc) : mkOrdinaryTile(cu_loc);
+`else
+        compute_units[i] <- mkReconfigurableCOMPUTE_DIRECT(cu_loc);
+`endif
     end
 
 `ifdef DAM_LOCAL_UPPER
@@ -1657,9 +1669,14 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
             memory_locations[b] = Location {x: fromInteger(spill_x(e)), y: fromInteger(spill_y(e))};
             memory_flags[b] = spill_flags(e);
         end
-        matmul_units[i] <- `PSG_mkReconfigurableMATMUL_2BUF_1BUF_WithNeighbors (
-            Location { x: abs_x(to_xloc(mmu_x(fromInteger(i)))), y: abs_y(to_yloc(mmu_y(fromInteger(i)))) },
-            memory_locations, memory_flags);
+        Location mmu_loc = Location { x: abs_x(to_xloc(mmu_x(fromInteger(i)))), y: abs_y(to_yloc(mmu_y(fromInteger(i)))) };
+`ifdef HYBRID_PSG_TILES
+        Bool mmu_bypass = (pack(mmu_x(i))[0] ^ pack(mmu_y(i))[0]) == 1'b1;
+        matmul_units[i] <- mmu_bypass ? mkOrdinaryMatmulTileBypass(mmu_loc, memory_locations, memory_flags)
+                                      : mkOrdinaryMatmulTile(mmu_loc, memory_locations, memory_flags);
+`else
+        matmul_units[i] <- mkReconfigurableMATMUL_2BUF_1BUF_WithNeighbors(mmu_loc, memory_locations, memory_flags);
+`endif
     end
 
 `ifdef HYBRID_PSG_TILES
@@ -1716,10 +1733,15 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     Vector#(NUM_PMU, ReconfigurablePMU_3META_COMPUTE) pmu_units = newVector;
 `endif
     for (Integer i = 0; i < valueOf(NUM_PMU); i = i + 1) begin
-        pmu_units[i] <- `PSG_mkReconfigurablePMU_3META_COMPUTE (
-            Location { x: abs_x(to_xloc(pmu_gx(fromInteger(i)))), y: abs_y(to_yloc(pmu_gy(fromInteger(i)))) },
-            Location { x: fromInteger(spill_x(i)), y: fromInteger(spill_y(i)) },
-            spill_flags(i));
+        Location pmu_loc = Location { x: abs_x(to_xloc(pmu_gx(fromInteger(i)))), y: abs_y(to_yloc(pmu_gy(fromInteger(i)))) };
+        Location pmu_sp = Location { x: fromInteger(spill_x(i)), y: fromInteger(spill_y(i)) };
+`ifdef HYBRID_PSG_TILES
+        Bool pmu_bypass = (pack(pmu_gx(i))[0] ^ pack(pmu_gy(i))[0]) == 1'b1;
+        pmu_units[i] <- pmu_bypass ? mkOrdinaryPMUTileBypass(pmu_loc, pmu_sp, spill_flags(i))
+                                   : mkOrdinaryPMUTile(pmu_loc, pmu_sp, spill_flags(i));
+`else
+        pmu_units[i] <- mkReconfigurablePMU_3META_COMPUTE(pmu_loc, pmu_sp, spill_flags(i));
+`endif
     end
     Vector#(NUM_SPILL_ENDPOINTS, PMUSpillEndpoint) spill_units = newVector;
     for (Integer i = 0; i < valueOf(NUM_PMU); i = i + 1)
@@ -1922,7 +1944,8 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
             if(gatewayAt(x,y)) physical[y][x]=gateway.links;
 `endif
             if(!occupied(x,y) && !gatewayAt(x,y)) begin
-                let blank <- mkBlankTile(Location{x:abs_x(fromInteger(x)),y:abs_y(fromInteger(y))});
+                Location b_loc = Location{x:abs_x(fromInteger(x)),y:abs_y(fromInteger(y))};
+                let blank <- (((x + y) % 2) == 0) ? mkBlankTile(b_loc) : mkBlankTileBypass(b_loc);
                 blanks[y][x]=blank;physical[y][x]=blank.links;
             end
         end
@@ -2229,16 +2252,16 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
                                 if (!occupied(x, y) && !gatewayAt(x, y) && ly == fromInteger(y) && lx == fromInteger(x))
                                     blanks[y][x].set_ctx_demand(inc, ctx, cnt);
                         for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1)
-                            if (ly == fromInteger(io_y(i)) && lx == fromInteger(io_x(i)))
+                            if (ly == zeroExtend(io_y(i)) && lx == zeroExtend(io_x(i)))
                                 io_units[i].set_ctx_demand(inc, ctx, cnt);
                         for (Integer i = 0; i < valueOf(NUM_CU); i = i + 1)
-                            if (ly == fromInteger(cu_y(i)) && lx == fromInteger(cu_x(i)))
+                            if (ly == zeroExtend(cu_y(i)) && lx == zeroExtend(cu_x(i)))
                                 compute_units[i].set_ctx_demand(inc, ctx, cnt);
                         for (Integer i = 0; i < valueOf(NUM_MMU); i = i + 1)
-                            if (ly == fromInteger(mmu_y(i)) && lx == fromInteger(mmu_x(i)))
+                            if (ly == zeroExtend(mmu_y(i)) && lx == zeroExtend(mmu_x(i)))
                                 matmul_units[i].set_ctx_demand(inc, ctx, cnt);
                         for (Integer i = 0; i < valueOf(NUM_PMU); i = i + 1)
-                            if (ly == fromInteger(pmu_gy(i)) && lx == fromInteger(pmu_gx(i)))
+                            if (ly == zeroExtend(pmu_gy(i)) && lx == zeroExtend(pmu_gx(i)))
                                 pmu_units[i].set_ctx_demand(inc, ctx, cnt);
                     end
 `else
