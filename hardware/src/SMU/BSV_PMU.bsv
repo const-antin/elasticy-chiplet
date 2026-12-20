@@ -11517,8 +11517,13 @@ module mkBSV_PMU#(
             fifo_out_req_space[d].enq(pack(msgReqSpace(px,py)));
             shared_alloc_remote<=True;shared_alloc_page<=reserve_page;
             rg_space_req_in_flight<=True;rg_space_resps_pending<=1;rg_got_space_yes<=False;
+        end else begin
+            // Sticky-neighbor allocation: only rotate when the current neighbor
+            // is absent or its request FIFO is full (or when it rejects in
+            // phase6d_handle_space_rsp), keeping consecutive spill pages on the
+            // same neighbor so vpLocSameNeighbor stays True across pages.
+            shared_alloc_dir<=shared_alloc_dir+1;
         end
-        shared_alloc_dir<=shared_alloc_dir+1;
     endrule
     // ================================================================
     // Handle incoming space requests
@@ -11697,6 +11702,8 @@ module mkBSV_PMU#(
                     end
                 end
             end
+            if (shared_alloc_remote && !accepted_any)
+                shared_alloc_dir <= shared_alloc_dir + 1;
             rg_got_space_yes <= False;
             shared_alloc_remote <= False;
         end else begin
