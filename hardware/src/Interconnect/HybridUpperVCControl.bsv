@@ -98,7 +98,7 @@ module mkHybridUpperControlPlane#(Location initial_location, Bool reverse_path)(
             rule candidate;
                 let head = heads[i].wget;
                 let f = fromMaybe(?, head);
-                let route = hybridUpperControlRoute(here, f.target, f.target_upper, reverse_path != f.key.route_yx);
+                let route = hybridUpperControlRoute(here, f.target, f.target_upper, reverse_path);
                 Bool can_take = False;
                 if (o < valueOf(HybridMeshPorts))
                     can_take = route == unpack(fromInteger(o)) && mesh_permissions[o] == 1;
@@ -259,7 +259,7 @@ module mkHybridUpperControlPlane#(Location initial_location, Bool reverse_path)(
                 $display("FATAL hybrid control endpoint port outside twelve-port unit"); $finish(1);
             end else begin
                 heads[i].wset(word);
-                head_route[i].wset(hybridUpperControlRoute(here, f.target, f.target_upper, reverse_path != f.key.route_yx));
+                head_route[i].wset(hybridUpperControlRoute(here, f.target, f.target_upper, reverse_path));
                 head_local_port[i].wset(truncate(upperHybridControlPort(f)));
             end
         endrule

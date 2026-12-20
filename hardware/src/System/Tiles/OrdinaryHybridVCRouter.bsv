@@ -153,7 +153,7 @@ module mkHybridVCRouterCoreImpl#(Bool bypassInputs, Location initial_location)(O
                     end
                 end else begin
                     heads[index].wset(f);
-                    head_routes[index].wset(hybridRoute(location, f.key.target, f.key.route_yx));
+                    head_routes[index].wset(hybridRoute(location, f.key.target, False));
                 end
             endrule
             rule dequeue_bank;
@@ -177,7 +177,7 @@ module mkHybridVCRouterCoreImpl#(Bool bypassInputs, Location initial_location)(O
                 $finish(1);
             end else begin
                 heads[local_index].wset(f);
-                head_routes[local_index].wset(hybridRoute(location, f.key.target, f.key.route_yx));
+                head_routes[local_index].wset(hybridRoute(location, f.key.target, f.private_mode && f.key.route_yx));
             end
         endrule
         rule dequeue_injection;

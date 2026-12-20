@@ -78,7 +78,7 @@ module mkOrdinaryHybridControlPlane#(Location initial_location, Bool reverse_pat
                 $display("FATAL hybrid control endpoint port outside 12-port unit"); $finish(1);
             end else begin
                 heads[i].wset(word);
-                head_route[i].wset(hybridControlRoute(here, f.target, f.target_upper, reverse_path != f.key.route_yx));
+                head_route[i].wset(hybridControlRoute(here, f.target, f.target_upper, reverse_path));
                 head_local_port[i].wset(truncate(ordinary_hybridControlPort(f)));
             end
         endrule

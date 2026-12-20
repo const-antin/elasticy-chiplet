@@ -238,7 +238,7 @@ module mkHybridUpperVCRouterCore#(Location initial_location)(HybridUpperVCRouter
             rule candidate;
                 let head = heads[i].wget;
                 let f = fromMaybe(?, head);
-                HybridDirection route = hybridUpperRoute(location, f.key.target, f.key.route_yx);
+                HybridDirection route = hybridUpperRoute(location, f.key.target, f.private_mode && f.key.route_yx);
                 HybridVCID next_vc=f.vc;
                 Bool stream_ready=True;
                 if(f.private_mode) begin
@@ -600,7 +600,7 @@ module mkHybridVCRouterCoreImpl#(Bool bypassInputs, Location initial_location)(H
                     end
                 end else begin
                     heads[index].wset(f);
-                    head_routes[index].wset(hybridUpperRoute(location, f.key.target, f.key.route_yx));
+                    head_routes[index].wset(hybridUpperRoute(location, f.key.target, False));
                 end
             endrule
             rule dequeue_bank;
@@ -624,7 +624,7 @@ module mkHybridVCRouterCoreImpl#(Bool bypassInputs, Location initial_location)(H
                 $finish(1);
             end else begin
                 heads[local_index].wset(f);
-                head_routes[local_index].wset(hybridUpperRoute(location, f.key.target, f.key.route_yx));
+                head_routes[local_index].wset(hybridUpperRoute(location, f.key.target, f.private_mode && f.key.route_yx));
             end
         endrule
         rule dequeue_injection;

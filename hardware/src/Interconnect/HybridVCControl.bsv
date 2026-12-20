@@ -97,7 +97,7 @@ module mkHybridControlPlane#(Location initial_location, Bool reverse_path)(Hybri
             rule candidate;
                 let head = heads[i].wget;
                 let f = fromMaybe(?, head);
-                let route = hybridControlRoute(here, f.target, f.target_upper, reverse_path != f.key.route_yx);
+                let route = hybridControlRoute(here, f.target, f.target_upper, reverse_path);
                 Bool can_take = False;
                 if (o < valueOf(HybridMeshPorts))
                     can_take = route == unpack(fromInteger(o)) && mesh_permissions[o] == 1;
@@ -258,7 +258,7 @@ module mkHybridControlPlane#(Location initial_location, Bool reverse_path)(Hybri
                 $display("FATAL hybrid control endpoint port outside 12-port unit"); $finish(1);
             end else begin
                 heads[i].wset(word);
-                head_route[i].wset(hybridControlRoute(here, f.target, f.target_upper, reverse_path != f.key.route_yx));
+                head_route[i].wset(hybridControlRoute(here, f.target, f.target_upper, reverse_path));
                 head_local_port[i].wset(truncate(hybridControlPort(f)));
             end
         endrule
