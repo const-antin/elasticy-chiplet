@@ -7174,7 +7174,7 @@ module mkBSV_PMU#(
         Bit#(4) slot = shared_local_inflight.first;
         shared_local_inflight.deq;
         shared_rob_data.upd(slot, unpack(raw));
-        shared_rob_ready[1] <= shared_rob_ready[1] | (16'd1 << slot);
+        shared_rob_ready[0] <= shared_rob_ready[0] | (16'd1 << slot);
         shared_captured <= shared_captured + 1;
     endrule
 
@@ -7814,14 +7814,14 @@ module mkBSV_PMU#(
     rule accept_fifo_replay_end (fifo_replay && isValid(fifo_output_owner) && w_data_in_accept && fifo_at_end);
         shared_ends.deq;fifo_output_owner<=tagged Invalid;
     endrule
-    rule accept_fifo_replay_data (fifo_replay && isValid(fifo_output_owner) && w_data_in_accept && !fifo_at_end && shared_head_ready);
-        shared_rob_ready[0]<=shared_rob_ready[0] & ~(16'd1 << shared_head_slot);shared_release[0]<=shared_release[0]+1;shared_freed.send();
+    rule accept_fifo_replay_data (fifo_replay && isValid(fifo_output_owner) && w_data_in_accept && !fifo_at_end && shared_rob_ready[1][shared_head_slot]==1);
+        shared_rob_ready[1]<=shared_rob_ready[1] & ~(16'd1 << shared_head_slot);shared_release[0]<=shared_release[0]+1;shared_freed.send();
     endrule
     rule accept_fifo_output_end (!fifo_replay && isValid(fifo_output_owner) && fifo_output_ack && fifo_at_end);
         shared_ends.deq;fifo_output_owner<=tagged Invalid;
     endrule
-    rule accept_fifo_output_data (!fifo_replay && isValid(fifo_output_owner) && fifo_output_ack && !fifo_at_end && shared_head_ready);
-        shared_rob_ready[0]<=shared_rob_ready[0] & ~(16'd1 << shared_head_slot);shared_release[0]<=shared_release[0]+1;shared_freed.send();
+    rule accept_fifo_output_data (!fifo_replay && isValid(fifo_output_owner) && fifo_output_ack && !fifo_at_end && shared_rob_ready[1][shared_head_slot]==1);
+        shared_rob_ready[1]<=shared_rob_ready[1] & ~(16'd1 << shared_head_slot);shared_release[0]<=shared_release[0]+1;shared_freed.send();
     endrule
 
     function Bool isBusyStoring();
@@ -11061,13 +11061,13 @@ module mkBSV_PMU#(
         PMUNocMsg m=unpack(noc_in_fifo.first);noc_in_fifo.deq;
         shared_rob_exp_v[0]<=shared_rob_exp_v[0] & ~(16'd1 << slot);
         shared_rob_data.upd(slot,m.body.data);
-        shared_rob_ready[1]<=shared_rob_ready[1] | (16'd1 << slot);
+        shared_rob_ready[0]<=shared_rob_ready[0] | (16'd1 << slot);
         shared_captured<=shared_captured+1;
         cnt_tiles_loaded<=cnt_tiles_loaded+1;
     endrule
     rule shared_remote_read (shared_remote[pageOf(shared_issue)]==1
         && shared_issue!=shared_write
-        && shared_issue-shared_release[1]<fromInteger(sharedReadSlots)
+        && shared_issue-shared_release[0]<fromInteger(sharedReadSlots)
         && (!shared_ends.notEmpty || shared_issue!=shared_ends.first));
         let loc=sharedRemoteAddress(shared_issue);
         let dir=routingDirection(px,py,loc.x,loc.y);
