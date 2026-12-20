@@ -176,32 +176,52 @@ sequenceDiagram
 
 ---
 
-## 5. Multi-Hop Neighbor Capacity (`BFS_DEPTH = 1..8`) & Full-Capacity Write/Read Throughput
+## 5. Multi-Hop Neighbor Capacity (`BFS_DEPTH = 1..8`), Fill & Drain Bandwidth, and Initiation Interval (`II`)
 
 ![Multi-Hop Neighbor Spill: Max Reachable Capacity & Full-Capacity Write/Read Throughput](figures/pmu_modular/fig3_max_neighbor_capacity_and_rw_speed.png)
+
+![PMU Fill & Drain Bandwidth and Initiation Interval (II) Across Local SRAM + Multi-Hop Neighbor Spill](figures/pmu_modular/fig9_pmu_fill_drain_bandwidth_ii.png)
 
 ### 5.1 `9x9` 2D PMU Mesh (`81` PMUs, Hot Center `(4,4)`, `0` Off-Chip Credits, `+probe` Verified)
 
 Each PMU provides `128` SRAM pages = `1,024` tiles (`0.50 MiB` at BF16 `512 B/tile`). Every modular configuration fills **100.0% of all $1 + 2D(D+1)$ reachable PMUs**, holds all tiles resident simultaneously with `0` off-chip accesses, drains 100% back with payload verification, and asserts `offchip_write_credit_wanted` on the exact `(N_max + 1)`-th tile:
 
-| Architecture & `BFS_DEPTH` | Active Donors (Total PMUs) | Max Resident Pages | Max Resident Tiles (`+probe` Exact) | BF16 SRAM Pool (`MiB`) | Per-Hop Tile Distribution (`Local / H1 / H2 / H3 / H4`) | Link-TLB Footer Refills |
+| Architecture & `BFS_DEPTH` | Active Donors (Total PMUs) | Max Resident Pages | Max Resident Tiles (`+probe` Exact) | BF16 SRAM Pool (`MiB`) | Per-Hop Tile Distribution (`Local / H1 / H2 / H3 / H4`) | Link-TLB Footer Refills (`2,048`-Entry TLB) |
 | :--- | :---: | :---: | :---: | :---: | :--- | :---: |
 | **Monolith (`D=1` eq., `cap5120`)** | `5` (`6`) | `640` | `5,120` | `2.50 MiB` | `1,024 / 4,072 / 24 / 0 / 0` | n/a (local `v2p`) |
 | **Monolith (`D=2` Max `+probe`)** | `13` (`14`) | **`1,121` (VP Ceiling)** | **`8,968` (VP Ceiling)** | **`4.38 MiB`** | `1,024 / 4,080 / 3,856 / 8 / 0` *(strands `4,344` `D=2` tiles)* | n/a (`vp_freelist[1152]` limit) |
 | **Monolith (`D=3, 4`)** | *Bounded to `D<=2`* | *`<= 1,121`* | *`<= 8,968`* | *`<= 4.38 MiB`* | *`UInt#(2)` depth + non-tree flood + `1,152`-VP ceiling* | — |
-| **Modular 9-Synth (`D=1`)** | **`4` (`5`)** | **`640`** | **`5,120` (`100%`)** | **`2.50 MiB`** | `1,024 / 4,096 / 0 / 0 / 0` (`rd = 0.566 t/cc`, **`1.13x` > Mono**) | `254` |
-| **Modular 9-Synth (`D=2`)** | **`12` (`13`)** | **`1,664` (`1.48x`)** | **`13,312` (`100%`)** | **`6.50 MiB`** | `1,024 / 4,096 / 8,192 / 0 / 0` | `2,304` (`3.25x` TLB) |
-| **Modular 9-Synth (`D=3`)** | **`24` (`25`)** | **`3,200` (`2.85x`)** | **`25,600` (`100%`)** | **`12.50 MiB`** | `1,024 / 4,096 / 8,192 / 12,288 / 0` | `5,376` (`6.25x` TLB) |
-| **Modular 9-Synth (`D=4`)** | **`40` (`41`)** | **`5,248` (`4.68x`)** | **`41,984` (`100%`)** | **`20.50 MiB`** | `1,024 / 4,096 / 8,192 / 12,288 / 16,384` | `9,472` (`10.25x` TLB) |
+| **Modular 9-Synth (`D=1`)** | **`4` (`5`)** | **`640`** | **`5,120` (`100%`)** | **`2.50 MiB`** | `1,024 / 4,096 / 0 / 0 / 0` | **`0`** (`640 <= 2,048` TLB) |
+| **Modular 9-Synth (`D=2`)** | **`12` (`13`)** | **`1,664` (`1.48x`)** | **`13,312` (`100%`)** | **`6.50 MiB`** | `1,024 / 4,096 / 8,192 / 0 / 0` | **`0`** (`1,664 <= 2,048` TLB) |
+| **Modular 9-Synth (`D=3`)** | **`24` (`25`)** | **`3,200` (`2.85x`)** | **`25,600` (`100%`)** | **`12.50 MiB`** | `1,024 / 4,096 / 8,192 / 12,288 / 0` | `2,304` (`1.56x` TLB) |
+| **Modular 9-Synth (`D=4`)** | **`40` (`41`)** | **`5,248` (`4.68x`)** | **`41,984` (`100%`)** | **`20.50 MiB`** | `1,024 / 4,096 / 8,192 / 12,288 / 16,384` | `6,400` (`2.56x` TLB) |
 
-### 5.2 `5x1` 1D Multi-Hop Chain (100% Physical Saturation) & Production `28`-PMU `GRID_N=2` BF16 Fabric
+### 5.2 Sustained Fill (`Auffüllen`) & Drain (`Leeren`) Bandwidth and Initiation Interval (`II`) Across Buffered Capacities (`512 -> 41,984` Tiles)
 
-| Topology & `BFS_DEPTH` | Resident Pages / Tiles (`BF16 MiB`) | Monolith Write (`tiles/cc`) | Modular Write (`tiles/cc`) | Monolith Read (`tiles/cc`) | Modular Read (`tiles/cc`) | Gain / Status |
+Measured cycle-accurately in Bluesim (`mkPMUMeshFillDrainIIBench` on the `9x9` 2D Mesh with `D = 4` and `mkPMULinearFillDrainIIBench` on the `5x1` 1D Chain, `0` off-chip credits, 100% Fill $\to$ Hold $\to$ 100% Drain, $\text{II} = \text{phase\_cycles} / \text{tiles} = 1 / \text{BW}$, BF16 bandwidth at `1 GHz` = $\text{BW} \times 512\text{ GB/s}$):
+
+| Buffered Tiles `N` (`BF16 MiB`, Active PMUs) | Old Monolith Fill BW (`II`) | **Modular 9-Synth Fill BW (`II`)** | Old Monolith Drain BW (`II`) | **Modular 9-Synth Drain BW (`II`)** | Speedup (`Fill` / `Drain`) & Micro-Architectural Regime |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| **`512` (`0.25 MiB`, `1` Local PMU)** | `1.000 t/cc` (`II = 1.000`) | **`1.000 t/cc` / `512 GB/s` (`II = 1.000`)** | `1.000 t/cc` (`II = 1.000`) | **`1.000 t/cc` / `512 GB/s` (`II = 1.000`)** | **`0` gaps (`wr_cycles = rd_cycles = 512`)** |
+| **`1,024` (`0.50 MiB`, `1` Local PMU `100%`)** | `1.000 t/cc` (`II = 1.000`) | **`1.000 t/cc` / `512 GB/s` (`II = 1.000`)** | `1.000 t/cc` (`II = 1.000`) | **`1.000 t/cc` / `512 GB/s` (`II = 1.000`)** | **100% local SRAM saturation at exact `II = 1.000`** |
+| **`2,560` (`1.25 MiB`, `5` PMUs, Hop 1)** | `0.690 t/cc` (`II = 1.449`) | **`0.940 t/cc` / `481 GB/s` (`II = 1.064`)** | `0.572 t/cc` (`II = 1.749`) | **`0.839 t/cc` / `430 GB/s` (`II = 1.192`)** | **`1.36x` Fill / `1.47x` Drain** (4-cardinal lease harvest) |
+| **`5,120` (`2.50 MiB`, `5` PMUs = full `D=1`)** | `0.625 t/cc` (`II = 1.599`) | **`0.920 t/cc` / `471 GB/s` (`II = 1.087`)** | `0.500 t/cc` (`II = 2.001`) | **`0.799 t/cc` / `409 GB/s` (`II = 1.252`)** | **`1.47x` Fill / `1.60x` Drain** (`0` Link-TLB misses) |
+| **`8,192` (`4.00 MiB`, `9` PMUs, Hop 1..2)** | `0.605 t/cc` (`II = 1.652`) | **`0.913 t/cc` / `468 GB/s` (`II = 1.095`)** | `0.447 t/cc` (`II = 2.235`) | **`0.743 t/cc` / `381 GB/s` (`II = 1.345`)** | **`1.51x` Fill / `1.66x` Drain** (`0` Link-TLB misses) |
+| **`8,960` (`4.38 MiB`, Old PMU `8,968` Wall)** | `0.602 t/cc` (`II = 1.662`) | **`0.912 t/cc` / `467 GB/s` (`II = 1.096`)** | `0.441 t/cc` (`II = 2.268`) | **`0.736 t/cc` / `377 GB/s` (`II = 1.359`)** | **`1.52x` Fill / `1.67x` Drain** (Old PMU fails above `8,968`) |
+| **`13,312` (`6.50 MiB`, `13` PMUs = full `D=2`)** | *FAIL (`> 8,968` VP wall)* | **`0.909 t/cc` / `465 GB/s` (`II = 1.101`)** | *FAIL (`> 8,968` VP wall)* | **`0.684 t/cc` / `350 GB/s` (`II = 1.463`)** | **Full `D=2` diamond stays 100% inside `2,048`-page Link-TLB** |
+| **`16,384` (`8.00 MiB`, `17` PMUs = `2,048` TLB)** | *FAIL (`> 8,968` VP wall)* | **`0.886 t/cc` / `454 GB/s` (`II = 1.128`)** | *FAIL (`> 8,968` VP wall)* | **`0.542 t/cc` / `277 GB/s` (`II = 1.845`)** | **Exact `2,048`-page Link-TLB boundary (`0` cold evictions)** |
+| **`25,600` (`12.50 MiB`, `25` PMUs = full `D=3`)** | *Bounded to `D<=2`* | **`0.616 t/cc` / `315 GB/s` (`II = 1.623`)** | *Bounded to `D<=2`* | **`0.319 t/cc` / `163 GB/s` (`II = 3.136`)** | **3-hop diamond + automatic `BankPageFooter` refills** |
+| **`30,720` (`15.00 MiB`, `31` PMUs, Hop 1..4)** | *Bounded to `D<=2`* | **`0.555 t/cc` / `284 GB/s` (`II = 1.800`)** | *Bounded to `D<=2`* | **`0.268 t/cc` / `137 GB/s` (`II = 3.727`)** | **Matches default `PMU_BFS_DEPTH = 6` `4x4` fabric pool** |
+| **`41,984` (`20.50 MiB`, `41` PMUs = full `D=4`)** | *Bounded to `D<=2`* | **`0.491 t/cc` / `251 GB/s` (`II = 2.038`)** | *Bounded to `D<=2`* | **`0.225 t/cc` / `115 GB/s` (`II = 4.447`)** | **`4.68x` Old max capacity; hot-TLB tail drains at `II ~ 2.0`** |
+
+### 5.3 `5x1` 1D Multi-Hop Chain (100% Physical Saturation) & Production `28`-PMU `GRID_N=2` BF16 Fabric
+
+| Topology & `BFS_DEPTH` | Resident Pages / Tiles (`BF16 MiB`) | Monolith Fill (`II`) | **Modular Fill (`II`)** | Monolith Drain (`II`) | **Modular Drain (`II`)** | Gain / Status |
 | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| **`5x1` Chain `D=1` (100% of 2 PMUs)** | `256` pg / `2,048`t (`1.00 MiB`) | `0.7114` (`2,879 cc`) | **`0.7693` (`2,662 cc`)** | `0.6154` (`3,328 cc`) | **`0.8583` (`2,386 cc`)** | **`1.08x` Wr / `1.40x` Rd** |
-| **`5x1` Chain `D=2` (100% of 3 PMUs)** | `384` pg / `3,072`t (`1.50 MiB`) | `0.6615` (`4,644 cc`) | `0.5608` (`5,478 cc`) | `0.5106` (`6,016 cc`) | **`0.8097` (`3,794 cc`)** | **`1.59x` faster Read** |
-| **`5x1` Chain `D=3` (100% of 4 PMUs)** | `512` pg / `4,096`t (`2.00 MiB`) | *Bounded to `D<=2`* | **`0.4336` (`9,446 cc`)** | *Bounded to `D<=2`* | **`0.7516` (`5,450 cc`)** | **New 3-hop (`12` refills)** |
-| **`5x1` Chain `D=4` (`576` pg > `512` TLB)** | `576` pg / `4,608`t (`2.25 MiB`) | *Bounded to `D<=2`* | **`1.0000` buf** (`0.3838` unbuf) | *Bounded to `D<=2`* | **`0.6066` (`7,596 cc`)** | **New 4-hop (`126` refills)** |
+| **`5x1` Chain `D=1` (100% of 2 PMUs)** | `256` pg / `2,048`t (`1.00 MiB`) | `0.711 t/cc` (`1.406`) | **`0.792 t/cc` (`II = 1.262`)** | `0.615 t/cc` (`1.625`) | **`0.907 t/cc` (`II = 1.103`)** | **`1.11x` Fill / `1.47x` Drain** |
+| **`5x1` Chain `D=2` (100% of 3 PMUs)** | `384` pg / `3,072`t (`1.50 MiB`) | `0.661 t/cc` (`1.512`) | `0.569 t/cc` (`II = 1.758`) | `0.511 t/cc` (`1.958`) | **`0.837 t/cc` (`II = 1.195`)** | **`1.64x` faster 2-hop Drain** |
+| **`5x1` Chain `D=3` (100% of 4 PMUs)** | `512` pg / `4,096`t (`2.00 MiB`) | *Bounded to `D<=2`* | **`0.437 t/cc` (`II = 2.287`)** | *Bounded to `D<=2`* | **`0.786 t/cc` (`II = 1.271`)** | **New 3-hop (`II_drain = 1.27`)** |
+| **`5x1` Chain `D=4` (100% of 5 PMUs)** | `640` pg / `5,120`t (`2.50 MiB`) | *Bounded to `D<=2`* | **`0.353 t/cc` (`II = 2.830`)** *(1.000 buf)* | *Bounded to `D<=2`* | **`0.738 t/cc` (`II = 1.355`)** | **New 4-hop (`II_drain = 1.36`)** |
 | **`GRID_N=2` `28`-PMU BF16 (`D=2 / 4 / 8`)** | `768` / `1,920` / **`3,328` pg (`13.00 MiB`)** | *FAIL @ `cc=21025` (`2.82 MiB`)* | **PASS (`6,144` / `15,360` / `26,624`t)** | — | — | **`4.60x` production BF16 capacity** |
 
 ---
