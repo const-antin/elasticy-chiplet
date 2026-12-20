@@ -122,11 +122,13 @@ function SpillLane#(PMUNocBits) neighborLane(FIFOF#(PMUNocBits) incoming,
     endinterface;
 endfunction
 
-// Alternate bypass and pipeline input FIFOs in a checkerboard. Each input
-// retains one slot: bypass cuts backward readiness, pipeline cuts forward data.
-// Both combinational paths span at most two router stages. The phase is an
-// elaboration-time property, independent of runtime coordinate relocation.
-// A 3-wide synthesis cell must flip phase in the next horizontal cell.
+// Alternate normal 2-entry mkFIFOF and 1-entry mkPipelineFIFOF input queues in
+// a checkerboard. mkFIFOF registers both forward data and backward readiness,
+// breaking the combinational bypass path at every router while preserving 1
+// flit/cycle throughput; mkPipelineFIFOF registers forward data with a single
+// slot. The phase is an elaboration-time property, independent of runtime
+// coordinate relocation. A 3-wide synthesis cell must flip phase in the next
+// horizontal cell.
 module mkNeighborMeshWithPhaseAndOrigin#(Integer phase, PMUCoord init_x, PMUCoord init_y)(NeighborMeshIfc#(width,height));
     Integer w=valueOf(width);
     Integer h=valueOf(height);
@@ -142,7 +144,7 @@ module mkNeighborMeshWithPhaseAndOrigin#(Integer phase, PMUCoord init_x, PMUCoor
             inputs[y][x] = newVector;
             for (Integer d=0;d<5;d=d+1) begin
                 if (d<4 && (x+y+phase)%2==0)
-                    inputs[y][x][d] <- mkBypassFIFOF;
+                    inputs[y][x][d] <- mkFIFOF;
                 else
                     inputs[y][x][d] <- mkPipelineFIFOF;
             end

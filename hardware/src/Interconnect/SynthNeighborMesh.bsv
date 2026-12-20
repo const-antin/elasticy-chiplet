@@ -9,12 +9,13 @@ import GetPut::*;
 import CommitIfc::*;
 
 // Compile the crossbar mesh in reusable synthesized tiles rather than a single
-// monolithic grid module. Receive-side readiness cuts alternate across the
-// entire mesh, including tile seams: neighbor inputs alternate
-// BypassFIFO/PipelineFIFO without extra storage. The 3-wide cells alternate
-// phase horizontally because their width is odd. Each tile receives its local
-// reset origin as a port parameter so the grid routes accurately immediately
-// after reset and still supports runtime relocation via set_origin.
+// monolithic grid module. Neighbor inputs alternate mkFIFOF/mkPipelineFIFOF in
+// a checkerboard across the entire mesh, including tile seams, breaking
+// forward bypass paths at every router and bounding backward readiness. The
+// 3-wide cells alternate phase horizontally because their width is odd. Each
+// tile receives its local reset origin as a port parameter so the grid routes
+// accurately immediately after reset and still supports runtime relocation via
+// set_origin.
 (* synthesize *)
 module mkFreezeNeighborCell#(PMUCoord init_x, PMUCoord init_y)(NeighborMeshIfc#(3,2));
     let mesh <- mkNeighborMeshWithPhaseAndOrigin(0, init_x, init_y);
