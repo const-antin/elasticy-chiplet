@@ -127,11 +127,14 @@ endfunction
 // Both combinational paths span at most two router stages. The phase is an
 // elaboration-time property, independent of runtime coordinate relocation.
 // A 3-wide synthesis cell must flip phase in the next horizontal cell.
-module mkNeighborMeshWithPhase#(Integer phase)(NeighborMeshIfc#(width,height));
+module mkNeighborMeshWithPhaseAndOrigin#(Integer phase, PMUCoord init_x, PMUCoord init_y)(NeighborMeshIfc#(width,height));
     Integer w=valueOf(width);
     Integer h=valueOf(height);
+    Reg#(Bool) origin_overridden <- mkConfigReg(False);
     Reg#(PMUCoord) origin_x <- mkConfigReg(0);
     Reg#(PMUCoord) origin_y <- mkConfigReg(0);
+    PMUCoord eff_origin_x = origin_overridden ? origin_x : init_x;
+    PMUCoord eff_origin_y = origin_overridden ? origin_y : init_y;
     Vector#(height,Vector#(width,Vector#(5,FIFOF#(PMUNocBits)))) inputs = newVector;
     for (Integer y=0;y<h;y=y+1) begin
         inputs[y] = newVector;
@@ -160,8 +163,8 @@ module mkNeighborMeshWithPhase#(Integer phase)(NeighborMeshIfc#(width,height));
 
     function UInt#(3) direction(Integer x,Integer y,PMUNocBits bits);
         PMUNocMsg msg=unpack(bits);
-        PMUCoord rx=origin_x+fromInteger(x);
-        PMUCoord ry=origin_y+fromInteger(y);
+        PMUCoord rx=eff_origin_x+fromInteger(x);
+        PMUCoord ry=eff_origin_y+fromInteger(y);
         return msg.hdr.target_x>rx ? 3 : msg.hdr.target_x<rx ? 2 :
                msg.hdr.target_y>ry ? 1 : msg.hdr.target_y<ry ? 0 : 4;
     endfunction
@@ -255,10 +258,15 @@ module mkNeighborMeshWithPhase#(Integer phase)(NeighborMeshIfc#(width,height));
     interface edge_right=rights;
     interface edge_top=tops;
     interface edge_bottom=bottoms;
-    method Action set_origin(PMUCoord x,PMUCoord y); origin_x<=x; origin_y<=y; endmethod
+    method Action set_origin(PMUCoord x,PMUCoord y); origin_overridden<=True; origin_x<=x; origin_y<=y; endmethod
+endmodule
+
+module mkNeighborMeshWithPhase#(Integer phase)(NeighborMeshIfc#(width,height));
+    let mesh <- mkNeighborMeshWithPhaseAndOrigin(phase, 0, 0);
+    return mesh;
 endmodule
 
 module mkNeighborMesh(NeighborMeshIfc#(width,height));
-    let mesh <- mkNeighborMeshWithPhase(0);
+    let mesh <- mkNeighborMeshWithPhaseAndOrigin(0, 0, 0);
     return mesh;
 endmodule
