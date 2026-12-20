@@ -598,10 +598,23 @@ module mkBSV_PMU#(
     Reg#(Bit#(SETS)) rg_hosted_tail_pending <- mkReg(0);
     Wire#(Bit#(SETS)) w_invalidate_hosted_tail <- mkDWire(0);
     Wire#(Bit#(SETS)) w_publish_hosted_tail <- mkDWire(0);
+    Wire#(Bit#(SETS)) w_clear_hosted_tail <- mkDWire(0);
+
+    // Track which local VPs are currently leased to a neighbor. A delayed or
+    // duplicate remote dealloc arriving after the VP was already reclaimed and
+    // reallocated to a live local page must be ignored instead of freeing the
+    // live local page and invalidating its v2p mapping.
+    // Folded into `update_hosted_tail_pending` so mkSynthBSV_PMU's rule
+    // interface stays identical to existing schedules.
+    Reg#(Bit#(TOTAL_VP_SPACE)) rg_vp_is_hosted <- mkReg(0);
+    Wire#(Bit#(TOTAL_VP_SPACE)) w_mark_vp_hosted <- mkDWire(0);
+    Wire#(Bit#(TOTAL_VP_SPACE)) w_clear_vp_hosted <- mkDWire(0);
 
     rule update_hosted_tail_pending;
-        rg_hosted_tail_pending <= (rg_hosted_tail_pending & ~w_publish_hosted_tail)
+        rg_hosted_tail_pending <= (rg_hosted_tail_pending & ~(w_publish_hosted_tail | w_clear_hosted_tail))
                                  | w_invalidate_hosted_tail;
+        rg_vp_is_hosted <= (rg_vp_is_hosted & ~w_clear_vp_hosted)
+                         | w_mark_vp_hosted;
     endrule
 
     function Bool isHeadLink(Bit#(ON_ADDR_W) addr);
@@ -3434,6 +3447,9 @@ module mkBSV_PMU#(
         rg_last_issued_page <= tagged Valid loc;
         `PMU_L1(("[%0t] PMU[%0d,%0d] ISSUE: vp=%0d idx=%0d owner=(%0d,%0d) local=%0d",
                  $time, px, py, loc.vp, loc.idx, loc.x, loc.y, pack(is_local)));
+        if (is_local && !isValid(v2p_read_B(loc.vp)))
+            $fatal(1, "PMU[%0d,%0d] ISSUE: unmapped local vp=%0d idx=%0d (v2p is Invalid)",
+                   px, py, loc.vp, loc.idx);
         VPMapping loc_map = is_local ? w_pending_load_vp_map
                                      : VPMapping { kind: LOC_ONCHIP, set: 0 };
 
@@ -4627,11 +4643,11 @@ module mkBSV_PMU#(
             && (!rg_evicting || fifo_staged_dealloc.first != rg_evict_vp));
         let vp = fifo_staged_dealloc.first;
         fifo_staged_dealloc.deq;
-        // A delayed/duplicate release can arrive after its VP was retired.
-        // resolveA defaults an absent mapping to on-chip set zero; using that
-        // default here would free an unrelated live lease and corrupt its data.
-        // Match the local retirement path: only mapped VPs own storage to free.
-        if (v2p_read_A(vp) matches tagged Valid .dref_map) begin
+        // A delayed/duplicate release can arrive after its VP was retired and
+        // even reallocated to a live local page. Only VPs currently marked
+        // hosted for a neighbor may be freed by a remote dealloc.
+        if (rg_vp_is_hosted[pack(vp)] == 1 &&& v2p_read_A(vp) matches tagged Valid .dref_map) begin
+            w_clear_vp_hosted <= 1 << pack(vp);
             if (dref_map.kind == LOC_OFFCHIP) begin
                 oc_freelist.free_safe(dref_map.set);
             end else begin
@@ -4640,6 +4656,7 @@ module mkBSV_PMU#(
                 else
                     freelist.free_safe(dref_map.set);
                 writeNextKind(onAddr(dref_map.set, 0), NEXT_PENDING);
+                w_clear_hosted_tail <= 1 << pack(dref_map.set);
             end
             fifo_pending_vp_free.enq(vp);
         end
@@ -4914,6 +4931,7 @@ module mkBSV_PMU#(
                         // A filled page may wait for its cross-page link. Its
                         // old or uninitialized tail must never look traversable.
                         w_invalidate_hosted_tail <= 1 << pack(w_nf_vp_map.set);
+                        w_mark_vp_hosted <= 1 << pack(nf.vp);
                     end
                     rg_next_free <= tagged Invalid;
                     rg_current_vp_ref <= tagged Invalid;
@@ -7217,10 +7235,23 @@ module mkBSV_PMU#(
     Reg#(Bit#(SETS)) rg_hosted_tail_pending <- mkReg(0);
     Wire#(Bit#(SETS)) w_invalidate_hosted_tail <- mkDWire(0);
     Wire#(Bit#(SETS)) w_publish_hosted_tail <- mkDWire(0);
+    Wire#(Bit#(SETS)) w_clear_hosted_tail <- mkDWire(0);
+
+    // Track which local VPs are currently leased to a neighbor. A delayed or
+    // duplicate remote dealloc arriving after the VP was already reclaimed and
+    // reallocated to a live local page must be ignored instead of freeing the
+    // live local page and invalidating its v2p mapping.
+    // Folded into `update_hosted_tail_pending` so mkSynthBSV_PMU's rule
+    // interface stays identical to existing schedules.
+    Reg#(Bit#(TOTAL_VP_SPACE)) rg_vp_is_hosted <- mkReg(0);
+    Wire#(Bit#(TOTAL_VP_SPACE)) w_mark_vp_hosted <- mkDWire(0);
+    Wire#(Bit#(TOTAL_VP_SPACE)) w_clear_vp_hosted <- mkDWire(0);
 
     rule update_hosted_tail_pending;
-        rg_hosted_tail_pending <= (rg_hosted_tail_pending & ~w_publish_hosted_tail)
+        rg_hosted_tail_pending <= (rg_hosted_tail_pending & ~(w_publish_hosted_tail | w_clear_hosted_tail))
                                  | w_invalidate_hosted_tail;
+        rg_vp_is_hosted <= (rg_vp_is_hosted & ~w_clear_vp_hosted)
+                         | w_mark_vp_hosted;
     endrule
 
     function Bool isHeadLink(Bit#(ON_ADDR_W) addr);
@@ -10029,6 +10060,9 @@ module mkBSV_PMU#(
         rg_last_issued_page <= tagged Valid loc;
         `PMU_L1(("[%0t] PMU[%0d,%0d] ISSUE: vp=%0d idx=%0d owner=(%0d,%0d) local=%0d",
                  $time, px, py, loc.vp, loc.idx, loc.x, loc.y, pack(is_local)));
+        if (is_local && !isValid(v2p_read_B(loc.vp)))
+            $fatal(1, "PMU[%0d,%0d] ISSUE: unmapped local vp=%0d idx=%0d (v2p is Invalid)",
+                   px, py, loc.vp, loc.idx);
         VPMapping loc_map = is_local ? w_pending_load_vp_map
                                      : VPMapping { kind: LOC_ONCHIP, set: 0 };
 
@@ -11207,11 +11241,11 @@ module mkBSV_PMU#(
             && (!rg_evicting || fifo_staged_dealloc.first != rg_evict_vp));
         let vp = fifo_staged_dealloc.first;
         fifo_staged_dealloc.deq;
-        // A delayed/duplicate release can arrive after its VP was retired.
-        // resolveA defaults an absent mapping to on-chip set zero; using that
-        // default here would free an unrelated live lease and corrupt its data.
-        // Match the local retirement path: only mapped VPs own storage to free.
-        if (v2p_read_A(vp) matches tagged Valid .dref_map) begin
+        // A delayed/duplicate release can arrive after its VP was retired and
+        // even reallocated to a live local page. Only VPs currently marked
+        // hosted for a neighbor may be freed by a remote dealloc.
+        if (rg_vp_is_hosted[pack(vp)] == 1 &&& v2p_read_A(vp) matches tagged Valid .dref_map) begin
+            w_clear_vp_hosted <= 1 << pack(vp);
             if (dref_map.kind == LOC_OFFCHIP) begin
                 oc_freelist.free_safe(dref_map.set);
             end else begin
@@ -11220,6 +11254,7 @@ module mkBSV_PMU#(
                 else
                     freelist.free_safe(dref_map.set);
                 writeNextKind(onAddr(dref_map.set, 0), NEXT_PENDING);
+                w_clear_hosted_tail <= 1 << pack(dref_map.set);
             end
             fifo_pending_vp_free.enq(vp);
         end
@@ -11536,6 +11571,7 @@ module mkBSV_PMU#(
                         // A filled page may wait for its cross-page link. Its
                         // old or uninitialized tail must never look traversable.
                         w_invalidate_hosted_tail <= 1 << pack(w_nf_vp_map.set);
+                        w_mark_vp_hosted <= 1 << pack(nf.vp);
                     end
                     rg_next_free <= tagged Invalid;
                     rg_current_vp_ref <= tagged Invalid;
