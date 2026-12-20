@@ -254,8 +254,8 @@ module mkHybridControlPlane#(Location initial_location, Bool reverse_path)(Hybri
             HybridControl f = unpack(zeroExtend(word));
             UInt#(32) source_port = zeroExtend(f.key.source_port);
             UInt#(32) target_port = zeroExtend(f.key.target_port.pid);
-            if (source_port >= 4 || target_port >= 4) begin
-                $display("FATAL hybrid control endpoint port outside four-port unit"); $finish(1);
+            if (source_port >= 12 || target_port >= 12) begin
+                $display("FATAL hybrid control endpoint port outside 12-port unit"); $finish(1);
             end else begin
                 heads[i].wset(word);
                 head_route[i].wset(hybridControlRoute(here, f.target, f.target_upper, reverse_path != f.key.route_yx));

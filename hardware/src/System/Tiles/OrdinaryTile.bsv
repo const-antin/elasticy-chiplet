@@ -31,14 +31,15 @@ interface OrdinaryTile;
  interface HybridMeshEdge west;
  interface HybridMeshEdge east;
  method Action set_location(Location loc);
+ method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
  method Action write_config(ReconfigurableCOMPUTE_DIRECT_Config cfg, Bool ready);
  method Action start;
  method Bool is_finished;
  method Bool reconfig_applied;
 endinterface
 function HybridMeshEdge ordinaryEdge(OrdinaryHybridVCNode#(slots) node,Integer d,Wire#(Bit#(3)) permissions);
- Vector#(3,FIFOF#(HybridControl)) incoming=newVector;
- Vector#(3,SendCommit#(HybridControl)) outgoing=newVector;
+ Vector#(3,FIFOF#(HybridControlWord)) incoming=newVector;
+ Vector#(3,SendCommit#(HybridControlWord)) outgoing=newVector;
  for(Integer c=0;c<3;c=c+1) begin
   incoming[c]=node.control.planes[c].mesh_in[d];
   outgoing[c]=node.control.planes[c].mesh_out[d];
@@ -110,6 +111,9 @@ module mkOrdinaryTile#(Location here)(OrdinaryTile);
  method Action set_location(Location loc);
   transport.set_location(loc);unit.set_location(loc);
   for(Integer p=0;p<4;p=p+1) bridges[p].set_location(loc);
+ endmethod
+ method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
+  transport.fabric.set_ctx_demand(incoming, ctx, count);
  endmethod
  interface north=ordinaryEdge(transport.fabric,0,permissions[0]);
  interface south=ordinaryEdge(transport.fabric,1,permissions[1]);

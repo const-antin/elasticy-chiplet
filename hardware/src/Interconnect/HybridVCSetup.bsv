@@ -102,7 +102,7 @@ module mkHybridSetupNodeWithPending#(Location initial_location,
     for (Integer p = 0; p < 4; p = p + 1) begin
         rule source_forward (commands[p].first.tag == HSetup || commands[p].first.tag == HCancel);
             let c = commands[p].first;
-            if (c.key.target == here) begin
+            if (c.key.target == here && !hybridUpper(c.key.target)) begin
                 c.tag = c.tag == HSetup ? HCommit : HCancelAck;
                 c.vc = 0;
                 events[p].enq(c);
@@ -129,12 +129,14 @@ module mkHybridSetupNodeWithPending#(Location initial_location,
         // Completion is retained at the source without any forward injection
         // dependency. Endpoint handles stale generation/attempt filtering.
         rule source_reverse (inputs[1].first.key.source == here &&
+                             !hybridUpper(inputs[1].first.key.source) &&
                              inputs[1].first.key.source_port == fromInteger(p));
             events[p].enq(inputs[1].first);
             inputs[1].deq;
         endrule
         rule source_retry ((inputs[2].first.tag == HRetry || inputs[2].first.tag == HWaiterCancelAck) &&
                            inputs[2].first.key.source == here &&
+                           !hybridUpper(inputs[2].first.key.source) &&
                            inputs[2].first.key.source_port == fromInteger(p));
             events[p].enq(inputs[2].first);
             inputs[2].deq;
@@ -150,7 +152,7 @@ module mkHybridSetupNodeWithPending#(Location initial_location,
             Bool yield_to_waiter = pending.armed_directions[d]==1 && pending.armed_min_ctx[d] <= c.context_id && banks[d].available;
             if (!ctx_blocked && !yield_to_waiter) reservation <- banks[d].reserve(c.key, c.setup_id);
             if (reservation matches tagged Valid .r) begin
-                if (here == c.key.target) begin
+                if (here == c.key.target && !hybridUpper(c.key.target)) begin
                     let reply = setupReverse(c, here, HCommit);
                     reply.vc = r.vc;
                     // Install locally, then depart toward the previous hop.
@@ -215,7 +217,7 @@ module mkHybridSetupNodeWithPending#(Location initial_location,
             banks[d].cancel_offer(hybridConnectionID(c.key).source,c.setup_id);
             banks[d].release_ctx(c.context_id);
             let reservation = banks[d].lookup(c.key, c.setup_id);
-            if (here == c.key.target) c = setupReverse(c, here, HCancelAck);
+            if (here == c.key.target && !hybridUpper(c.key.target)) c = setupReverse(c, here, HCancelAck);
             else begin
                 c.target = hybridStep(here, c.key.target, c.key.route_yx);
 `ifdef HYBRID_HIERARCHICAL
@@ -236,7 +238,8 @@ module mkHybridSetupNodeWithPending#(Location initial_location,
         endrule
     end
 
-    rule reverse_cancel_ack (inputs[1].first.tag == HCancelAck && inputs[1].first.key.source != here);
+    rule reverse_cancel_ack (inputs[1].first.tag == HCancelAck &&
+                             (inputs[1].first.key.source != here || hybridUpper(inputs[1].first.key.source)));
         outputs[1].enq(setupReverse(inputs[1].first, here, HCancelAck));
         inputs[1].deq;
     endrule

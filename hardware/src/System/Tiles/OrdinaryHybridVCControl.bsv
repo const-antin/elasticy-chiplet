@@ -45,6 +45,13 @@ function UInt#(32) ordinary_hybridControlPort(HybridControl f);
     return port;
 endfunction
 
+// Neither XY nor YX control routing (forward or reverse) ever U-turns on the
+// same mesh port. Encoding that structurally removes U-turn mux paths.
+function Bool legalOrdinaryControlTurn(Integer incoming, Integer output_port);
+    return incoming >= valueOf(4) || output_port >= valueOf(4) ||
+        incoming != output_port;
+endfunction
+
 (* synthesize *)
 module mkOrdinaryHybridControlPlane#(Location initial_location, Bool reverse_path)(OrdinaryHybridControlPlane);
     Reg#(Maybe#(Location)) relocated <- mkConfigReg(tagged Invalid);
@@ -52,9 +59,10 @@ module mkOrdinaryHybridControlPlane#(Location initial_location, Bool reverse_pat
     staticAssert(valueOf(HybridControlDepth) >= 2, "Hybrid control queues need depth >= 2 for sustained service");
     Vector#(HybridControlPorts, FIFOF#(HybridControlPayload)) queues <- replicateM(mkSizedFIFOF(valueOf(HybridControlDepth)));
     Vector#(HybridControlPorts, RWire#(HybridControlPayload)) heads <- replicateM(mkRWire);
-    Vector#(HybridControlPorts, Vector#(HybridControlPorts, Wire#(Bool))) eligible <- replicateM(replicateM(mkDWire(False)));
-    Vector#(HybridControlPorts, RWire#(UInt#(4))) chosen <- replicateM(mkRWire);
-    Vector#(HybridControlPorts, RWire#(HybridControlPayload)) outputs <- replicateM(mkRWire);
+    Vector#(HybridControlPorts, RWire#(HybridDirection)) head_route <- replicateM(mkRWire);
+    Vector#(HybridControlPorts, RWire#(UInt#(4))) head_local_port <- replicateM(mkRWire);
+    Vector#(HybridControlPorts, Wire#(Maybe#(UInt#(4)))) chosen <- replicateM(mkDWire(tagged Invalid));
+    Vector#(HybridControlPorts, Wire#(Maybe#(HybridControlPayload))) outputs <- replicateM(mkDWire(tagged Invalid));
     Vector#(HybridControlPorts, PulseWire) accepted <- replicateM(mkPulseWire);
     Vector#(4, PulseWire) mesh_dequeued <- replicateM(mkPulseWire);
     Vector#(HybridControlPorts, Reg#(UInt#(4))) turn <- replicateM(mkReg(0));
@@ -66,60 +74,72 @@ module mkOrdinaryHybridControlPlane#(Location initial_location, Bool reverse_pat
             HybridControl f = unpack(zeroExtend(word));
             UInt#(32) source_port = zeroExtend(f.key.source_port);
             UInt#(32) target_port = zeroExtend(f.key.target_port.pid);
-            if (source_port >= 4 || target_port >= 4) begin
-                $display("FATAL hybrid control endpoint port outside four-port unit"); $finish(1);
-            end else heads[i].wset(word);
+            if (source_port >= 12 || target_port >= 12) begin
+                $display("FATAL hybrid control endpoint port outside 12-port unit"); $finish(1);
+            end else begin
+                heads[i].wset(word);
+                head_route[i].wset(hybridControlRoute(here, f.target, f.target_upper, reverse_path != f.key.route_yx));
+                head_local_port[i].wset(truncate(ordinary_hybridControlPort(f)));
+            end
         endrule
         rule dequeue;
-            Bool take = False;
+            Vector#(HybridControlPorts, Bool) takes = replicate(False);
             for (Integer o = 0; o < valueOf(HybridControlPorts); o = o + 1)
-                if (chosen[o].wget matches tagged Valid .index)
-                    take = take || (index == fromInteger(i) && accepted[o]);
-            if (take) begin
+                if (legalOrdinaryControlTurn(i, o))
+                    takes[o] = isValid(chosen[o]) && accepted[o] && fromMaybe(0, chosen[o]) == fromInteger(i);
+            if (pack(takes) != 0) begin
                 queues[i].deq;
                 if (i < valueOf(4)) mesh_dequeued[i].send;
             end
         endrule
     end
     for (Integer o = 0; o < valueOf(HybridControlPorts); o = o + 1) begin
-        for (Integer i = 0; i < valueOf(HybridControlPorts); i = i + 1) begin
-            rule candidate;
-                let head = heads[i].wget;
-                HybridControl f = unpack(zeroExtend(fromMaybe(?, head)));
-                let route = hybridControlRoute(here, f.target, f.target_upper, reverse_path != f.key.route_yx);
-                Bool can_take = False;
-                if (o < valueOf(4))
-                    can_take = route == unpack(fromInteger(o)) && mesh_permissions[o] == 1;
-                else
-                    can_take = route == HLocal && ordinary_hybridControlPort(f) == fromInteger(o - valueOf(4)) &&
-                               local_permissions[o - valueOf(4)] == 1;
-                eligible[o][i] <= isValid(head) && can_take;
-            endrule
-        end
+        (* fire_when_enabled, no_implicit_conditions *)
         rule arbitrate;
-            Bit#(HybridControlPorts) mask = 0;
-            Bit#(HybridControlPorts) later = 0;
+            Vector#(HybridControlPorts, Bool) mask_v = replicate(False);
+            Vector#(HybridControlPorts, Bool) later_v = replicate(False);
             for (Integer i = 0; i < valueOf(HybridControlPorts); i = i + 1) begin
-                mask[i] = pack(eligible[o][i]);
-                later[i] = mask[i] & pack(fromInteger(i) >= turn[o]);
+                if (legalOrdinaryControlTurn(i, o)) begin
+                    Bool valid = isValid(head_route[i].wget);
+                    HybridDirection route = fromMaybe(HLocal, head_route[i].wget);
+                    Bool can_take = False;
+                    if (o < valueOf(4))
+                        can_take = route == unpack(fromInteger(o)) && mesh_permissions[o] == 1;
+                    else
+                        can_take = route == HLocal &&
+                                   fromMaybe(0, head_local_port[i].wget) == fromInteger(o - valueOf(4)) &&
+                                   local_permissions[o - valueOf(4)] == 1;
+                    Bool e = valid && can_take;
+                    mask_v[i] = e;
+                    later_v[i] = e && (fromInteger(i) >= turn[o]);
+                end
             end
+            Bit#(HybridControlPorts) mask = pack(mask_v);
+            Bit#(HybridControlPorts) later = pack(later_v);
             let candidates = later == 0 ? mask : later;
-            if (candidates != 0) chosen[o].wset(countZerosLSB(candidates));
+            if (candidates != 0) chosen[o] <= tagged Valid truncate(countZerosLSB(candidates));
         endrule
-        rule select_payload (chosen[o].wget matches tagged Valid .index);
-            Vector#(HybridControlPorts, HybridControlPayload) values = newVector;
-            for (Integer i = 0; i < valueOf(HybridControlPorts); i = i + 1) values[i] = fromMaybe(?, heads[i].wget);
-            outputs[o].wset(values[index]);
+        (* fire_when_enabled, no_implicit_conditions *)
+        rule select_payload;
+            if (chosen[o] matches tagged Valid .index) begin
+                HybridControlPayload chosen_word = 0;
+                for (Integer i = 0; i < valueOf(HybridControlPorts); i = i + 1)
+                    if (legalOrdinaryControlTurn(i, o) && index == fromInteger(i))
+                        chosen_word = fromMaybe(0, heads[i].wget);
+                outputs[o] <= tagged Valid chosen_word;
+            end
         endrule
-        rule rotate (accepted[o] &&& chosen[o].wget matches tagged Valid .index);
-            turn[o] <= index == fromInteger(valueOf(HybridControlPorts) - 1) ? 0 : index + 1;
+        (* fire_when_enabled, no_implicit_conditions *)
+        rule rotate;
+            if (accepted[o] &&& chosen[o] matches tagged Valid .index)
+                turn[o] <= index == fromInteger(valueOf(HybridControlPorts) - 1) ? 0 : index + 1;
         endrule
     end
     Vector#(HybridControlPorts, SendCommit#(HybridControlPayload)) sends = newVector;
     for (Integer o = 0; o < valueOf(HybridControlPorts); o = o + 1)
         sends[o] = interface SendCommit;
-            method HybridControlPayload dataout if (isValid(outputs[o].wget));
-                return fromMaybe(?, outputs[o].wget);
+            method HybridControlPayload dataout if (outputs[o] matches tagged Valid .w);
+                return w;
             endmethod
             method Action ack;
                 accepted[o].send;

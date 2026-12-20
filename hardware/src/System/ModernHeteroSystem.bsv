@@ -2133,6 +2133,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
                 changed=changed || hybrid_progress[y][x];
         if(changed) rg_act_inject<=True;
     endrule
+`endif
 `ifndef SYNTHESIS
     // Optional per-link context demand sidecar emitted by run_flow / DAM from
     // PackedConfigs.bsv (see hardware/res/hybrid_ctx_demand.py). Absent or
@@ -2210,6 +2211,37 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
                 UInt#(8) bx = zeroExtend(base.x);
                 UInt#(8) by = zeroExtend(base.y);
                 if (decodeHybridDir(dir_code) matches tagged Valid .inc) begin
+`ifdef HYBRID_PSG_TILES
+                    if (is_upper) begin
+`ifdef DAM_LOCAL_UPPER
+                        if (rx == bx && ry == by)
+                            comm_unit.set_ctx_demand(inc, ctx, cnt);
+`endif
+                    end else if (rx >= bx && ry >= by) begin
+                        UInt#(8) lx = rx - bx;
+                        UInt#(8) ly = ry - by;
+`ifdef DAM_LOCAL_GATEWAY
+                        if (lx == 0 && ly == 0)
+                            gateway.set_ctx_demand(inc, ctx, cnt);
+`endif
+                        for (Integer y = 0; y < valueOf(HETERO_IC_HEIGHT); y = y + 1)
+                            for (Integer x = 0; x < valueOf(HybridLocalWidth); x = x + 1)
+                                if (!occupied(x, y) && !gatewayAt(x, y) && ly == fromInteger(y) && lx == fromInteger(x))
+                                    blanks[y][x].set_ctx_demand(inc, ctx, cnt);
+                        for (Integer i = 0; i < valueOf(NUM_IO); i = i + 1)
+                            if (ly == fromInteger(io_y(i)) && lx == fromInteger(io_x(i)))
+                                io_units[i].set_ctx_demand(inc, ctx, cnt);
+                        for (Integer i = 0; i < valueOf(NUM_CU); i = i + 1)
+                            if (ly == fromInteger(cu_y(i)) && lx == fromInteger(cu_x(i)))
+                                compute_units[i].set_ctx_demand(inc, ctx, cnt);
+                        for (Integer i = 0; i < valueOf(NUM_MMU); i = i + 1)
+                            if (ly == fromInteger(mmu_y(i)) && lx == fromInteger(mmu_x(i)))
+                                matmul_units[i].set_ctx_demand(inc, ctx, cnt);
+                        for (Integer i = 0; i < valueOf(NUM_PMU); i = i + 1)
+                            if (ly == fromInteger(pmu_gy(i)) && lx == fromInteger(pmu_gx(i)))
+                                pmu_units[i].set_ctx_demand(inc, ctx, cnt);
+                    end
+`else
                     if (is_upper) begin
 `ifdef DAM_LOCAL_UPPER
                         if (rx == bx && ry == by)
@@ -2223,11 +2255,11 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
                                 if (ly == fromInteger(y) && lx == fromInteger(x))
                                     hybrid_interconnect.nodes[y][x].fabric.set_ctx_demand(inc, ctx, cnt);
                     end
+`endif
                 end
             end
         end
     endrule
-`endif
 `endif
 `else
     Vector#(NUM_IO, Vector#(NUM_PORTS, HandshakeFabricBridge)) io_bridges = newVector;
@@ -2558,12 +2590,8 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     endmethod
 `endif
 `ifdef HYBRID_VC
-`ifndef HYBRID_PSG_TILES
 `ifndef SYNTHESIS
     Bool ctx_demand_ready = ctx_demand_loaded;
-`else
-    Bool ctx_demand_ready = True;
-`endif
 `else
     Bool ctx_demand_ready = True;
 `endif

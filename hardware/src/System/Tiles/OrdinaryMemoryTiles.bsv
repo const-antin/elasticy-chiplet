@@ -33,6 +33,7 @@ interface OrdinaryIOTile;
  interface Get#(AddressRequest) memory_requests;
  interface Put#(Tile) memory_responses;
  method Action set_location(Location loc);
+ method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
  method Action write_config(ReconfigurableIO_3META_PMU_Config cfg, Bool ready);
  method Action start;
  method Bool is_finished;
@@ -83,6 +84,9 @@ module mkOrdinaryIOTile#(Location here, Location memory_location, Bit#(4) flags)
   transport.set_location(loc);unit.set_location(loc);
   for(Integer p=0;p<4;p=p+1) bridges[p].set_location(loc);
  endmethod
+ method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
+  transport.fabric.set_ctx_demand(incoming, ctx, count);
+ endmethod
  interface north=ordinaryEdge(transport.fabric,0,permissions[0]);
  interface south=ordinaryEdge(transport.fabric,1,permissions[1]);
  interface west=ordinaryEdge(transport.fabric,2,permissions[2]);
@@ -112,6 +116,7 @@ interface OrdinaryPMUTile;
  interface HybridMeshEdge east;
  interface PMUSpillEndpoint spill_port;
  method Action set_location(Location loc);
+ method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
  method Action write_config(ReconfigurablePMU_3META_COMPUTE_Config cfg, Bool ready);
  method Action start;
  method Bool is_finished;
@@ -154,6 +159,9 @@ module mkOrdinaryPMUTile#(Location here, Location memory_location, Bit#(4) flags
   transport.set_location(loc);unit.set_location(loc);
   for(Integer p=0;p<4;p=p+1) bridges[p].set_location(loc);
  endmethod
+ method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
+  transport.fabric.set_ctx_demand(incoming, ctx, count);
+ endmethod
  interface north=ordinaryEdge(transport.fabric,0,permissions[0]);
  interface south=ordinaryEdge(transport.fabric,1,permissions[1]);
  interface west=ordinaryEdge(transport.fabric,2,permissions[2]);
@@ -179,6 +187,7 @@ interface OrdinaryMatmulTile;
  interface PMUSpillEndpoint memory1;
  interface PMUSpillEndpoint memory2;
  method Action set_location(Location loc);
+ method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
  method Action write_config(ReconfigurableMATMUL_2BUF_1BUF_Config cfg, Bool ready);
  method Action start;
  method Bool is_finished;
@@ -216,6 +225,9 @@ module mkOrdinaryMatmulTile#(Location here, Vector#(3,Location) memory_locations
  method Action set_location(Location loc);
   transport.set_location(loc);unit.set_location(loc);
   for(Integer p=0;p<4;p=p+1) bridges[p].set_location(loc);
+ endmethod
+ method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
+  transport.fabric.set_ctx_demand(incoming, ctx, count);
  endmethod
  interface north=ordinaryEdge(transport.fabric,0,permissions[0]);
  interface south=ordinaryEdge(transport.fabric,1,permissions[1]);
