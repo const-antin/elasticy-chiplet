@@ -286,25 +286,28 @@ module mkSynthBSV_PMU#(
             w_rank_dec_amt <= pmu.capacity_chunks_retired;
     endrule
 
-    rule apply_ordinary (transaction_busy && !ordinary_applied);
+    Reg#(Bool) waiting_settle <- mkConfigReg(False);
+
+    rule apply_ordinary (transaction_busy && !ordinary_applied && !waiting_settle && !applied.notEmpty);
         let c = pending.first;
         pmu.configure_small_chunk(c.small_enabled, c.small_slots, c.small_repeats, c.small_length);
         pmu.reconfigure(c.new_rank, c.new_evict_priority, c.new_accum_rank,
             c.internal_repeat, c.repeat_rank_in, c.repeat_promotes_in, c.parallel_cfg,
             c.accum_reduces_t_st_level, c.token_promotes_t_st_level, c.passthrough_in);
         if (isValid(c.shuffle_setup)) ordinary_applied <= True;
-        else begin
-            pending.deq;
-            applied.enq(True);
-        end
+        else waiting_settle <= True;
     endrule
-    rule apply_shuffle (transaction_busy && ordinary_applied);
+    rule apply_shuffle (transaction_busy && ordinary_applied && !waiting_settle);
         let c = pending.first;
         match {.rank, .buckets, .offset} = fromMaybe(?, c.shuffle_setup);
         pmu.configure_shuffle(rank, buckets, offset);
+        ordinary_applied <= False;
+        waiting_settle <= True;
+    endrule
+    rule finish_config_apply (transaction_busy && waiting_settle && !pmu.config_busy());
         pending.deq;
         applied.enq(True);
-        ordinary_applied <= False;
+        waiting_settle <= False;
     endrule
 
     method Action configure(SynthPMUConfig cfg) if (!transaction_busy);
@@ -773,7 +776,9 @@ module mkSynthBSV_PMU#(
             w_rank_dec_amt <= pmu.capacity_chunks_retired;
     endrule
 
-    rule apply_ordinary (transaction_busy && !ordinary_applied);
+    Reg#(Bool) waiting_settle <- mkConfigReg(False);
+
+    rule apply_ordinary (transaction_busy && !ordinary_applied && !waiting_settle && !applied.notEmpty);
         let c = pending.first;
         pmu.configure_small_chunk(c.small_enabled, c.small_slots, c.small_repeats, c.small_length);
         pmu.configure_retile_transpose(c.retile_transpose_cfg);
@@ -781,18 +786,19 @@ module mkSynthBSV_PMU#(
             c.internal_repeat, c.repeat_rank_in, c.repeat_promotes_in, c.parallel_cfg,
             c.accum_reduces_t_st_level, c.token_promotes_t_st_level, c.passthrough_in);
         if (isValid(c.shuffle_setup)) ordinary_applied <= True;
-        else begin
-            pending.deq;
-            applied.enq(True);
-        end
+        else waiting_settle <= True;
     endrule
-    rule apply_shuffle (transaction_busy && ordinary_applied);
+    rule apply_shuffle (transaction_busy && ordinary_applied && !waiting_settle);
         let c = pending.first;
         match {.rank, .buckets, .offset} = fromMaybe(?, c.shuffle_setup);
         pmu.configure_shuffle(rank, buckets, offset);
+        ordinary_applied <= False;
+        waiting_settle <= True;
+    endrule
+    rule finish_config_apply (transaction_busy && waiting_settle && !pmu.config_busy());
         pending.deq;
         applied.enq(True);
-        ordinary_applied <= False;
+        waiting_settle <= False;
     endrule
 
     // A configuration may not discard descriptors owned by the outgoing stream.

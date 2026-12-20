@@ -399,6 +399,7 @@ typedef struct {
 typedef Bit#(SizeOf#(LocalBankReadRsp)) LocalBankReadRspBits;
 
 typedef struct {
+    Bool      bank_ready;
     UInt#(9)  free_sram_sets;
     UInt#(9)  sram_capacity_sets;
     UInt#(11) free_oc_sets;
@@ -721,7 +722,7 @@ typedef struct {
 typedef Bit#(SizeOf#(VSCIOLinkSealReq)) VSCIOLinkSealReqBits;
 
 interface VSCModeServerPortIfc;
-    (* always_ready *) method Bool can_alloc_mode(VTMAllocPolicy pol);
+    (* always_ready *) method Bit#(4) can_alloc_mode_mask();
     (* always_ready *) method ActionValue#(PageHandle) alloc_mode_page(VTMAllocPolicy pol, EvictPri pri);
     method Action free_mode_page(PageHandle page);
     (* always_ready *) method Bool write_ready(PageHandle page, VTMRmwKind kind);

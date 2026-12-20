@@ -86,6 +86,7 @@ interface MemoryBackendIfc;
     method Bool capacity_pool_active();
     method Bool capacity_matrix_retired();
     method Bool capacity_parallel();
+    method Bool config_busy();
     method Bool is_active();
     method Action print_stats();
     // Non-consuming status for local-only integrations.

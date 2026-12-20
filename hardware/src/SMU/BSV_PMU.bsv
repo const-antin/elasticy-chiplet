@@ -85,6 +85,7 @@ interface BSV_PMU_IFC;
     method Bool capacity_pool_active();
     method Bool capacity_matrix_retired();
     method Bool capacity_parallel();
+    method Bool config_busy();
     method Bool is_active();
     method Action print_stats();
     method Bool has_remote_output();
@@ -503,7 +504,7 @@ module mkBSV_PMU#(
 
     // Mode configuration busy / drained predicates
     Bool bank_init_done = (rg_bank_init_wait >= 160);
-    Bool cfg_setup_busy = rg_small_releasing || rg_small_checking || (rg_small_alloc_rem != 0);
+    Bool cfg_setup_busy = rg_small_releasing || rg_small_checking || (!rg_small_ready && rg_small_alloc_rem != 0);
     Bool mode_drained   = (rg_rob_cnt == 0) && (rg_retire_cnt == 0)
                           && vsc.portMode.mode_exec_empty() && rt32.stage_empty()
                           && !rg_small_releasing && !rg_small_checking && (rg_small_alloc_rem == 0);
@@ -960,18 +961,22 @@ module mkBSV_PMU#(
         end
     endrule
 
-    // Pre-allocate pinned local SRAM pages for SmallPool (shares 1 can_alloc_mode port with mode_write_step via mutually exclusive cfg_setup_busy!)
-    rule alloc_small_pool_pages (!any_cfg_wire && !rg_small_releasing && !rg_small_checking && !rg_small_ready
-                                 && rg_small_alloc_rem != 0 && small_pool_q.notFull);
-        if (vsc.portMode.can_alloc_mode(ALLOC_PIN_LOCAL)) begin
+    // Stream-allocate pinned local SRAM pages for SmallPool (opens rg_small_ready as soon as 4 pages are buffered, finishing remainder in background!)
+    rule alloc_small_pool_pages (!any_cfg_wire && !rg_small_releasing && !rg_small_checking
+                                 && !rg_rt_use_mem_stage && !rg_mode_cfg.shuffle_enabled && rg_mode_cfg.small_enabled
+                                 && rg_small_alloc_rem != 0 && rg_retire_cnt == 0 && small_pool_q.notFull);
+        if (vsc.portMode.can_alloc_mode_mask()[pack(ALLOC_PIN_LOCAL)] == 1'b1) begin
             PageHandle pg <- vsc.portMode.alloc_mode_page(ALLOC_PIN_LOCAL, rg_mode_cfg.evict_pri);
             small_pool_q.enq(pg);
-            rg_small_leased_cnt <= rg_small_leased_cnt + 1;
+            UInt#(8) nxt_leased = rg_small_leased_cnt + 1;
+            rg_small_leased_cnt <= nxt_leased;
             if (rg_small_alloc_rem == 1) begin
                 rg_small_alloc_rem <= 0;
                 rg_small_ready     <= True;
             end else begin
                 rg_small_alloc_rem <= rg_small_alloc_rem - 1;
+                if (nxt_leased >= 4)
+                    rg_small_ready <= True;
             end
         end
     endrule
@@ -1269,7 +1274,9 @@ module mkBSV_PMU#(
                     ? plan.rmw_op.kind
                     : RMW_OVERWRITE;
 
-                Bool vsc_alloc_ready = vsc.portMode.can_alloc_mode(plan.alloc_policy);
+                Bool vsc_alloc_ready = (!rg_rt_use_mem_stage && !rg_mode_cfg.shuffle_enabled && rg_mode_cfg.small_enabled && rg_small_ready)
+                    ? False
+                    : (vsc.portMode.can_alloc_mode_mask()[pack(plan.alloc_policy)] == 1'b1);
                 Bool vsc_link_ready  = vsc.portMode.can_link_or_seal_mode_page(link_chk_pg);
                 Bool vsc_wr_ready    = vsc.portMode.write_ready(wr_chk_pg, wr_chk_op);
 
@@ -1779,7 +1786,7 @@ module mkBSV_PMU#(
             w_retire_enq.wset(TopRetireItem {
                 entry: ModeRetireEntry {
                     page: meta.slot.page,
-                    free_vp: False,
+                    free_vp: !rg_rt_use_mem_stage && meta.free_vp,
                     head_idx: 0,
                     matrix_done: False,
                     shuffle_bucket_done: False,
@@ -2189,6 +2196,7 @@ module mkBSV_PMU#(
     method Bool capacity_pool_active() = rg_small_ready;
     method Bool capacity_matrix_retired() = pw_cap_mat_retired;
     method Bool capacity_parallel() = rg_par_active;
+    method Bool config_busy() = !bank_init_done || cfg_setup_busy || !rt32.stage_empty();
 
     method Bool is_active() =
         cfg_setup_busy || w_mode_data_accepted || w_leg_fifo_accepted

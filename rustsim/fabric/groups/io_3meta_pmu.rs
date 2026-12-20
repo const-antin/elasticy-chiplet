@@ -6,8 +6,9 @@
 //! gating is wired in via the optional [`super::super::elements::OffchipCredit`].
 
 use super::super::configs::{
-    frag_tags, BufferizeConfig, FragReader, FragWriter, FragmentCodec, ReconfigurableAnyConfig,
-    ReconfigurableIoUnitConfig, ReconfigurableMetaUnitConfig, SchedulableConfig,
+    frag_tags, FragReader, FragWriter, FragmentCodec, ReconfigurableAnyConfig,
+    ReconfigurableIoUnitConfig, ReconfigurableMemoryUnitConfig, ReconfigurableMetaUnitConfig,
+    SchedulableConfig,
 };
 use super::super::elements::{IoUnit, MemoryUnit, MetaUnit, MetaUnitExtra, OffchipCredit};
 use crate::frag_struct;
@@ -29,7 +30,7 @@ pub struct Io3MetaPmuConfig {
     pub mu1: Option<ReconfigurableMetaUnitConfig>,
     pub mu2: Option<ReconfigurableMetaUnitConfig>,
     pub mu3: Option<ReconfigurableMetaUnitConfig>,
-    pub pmu1: Option<BufferizeConfig>,
+    pub pmu1: Option<ReconfigurableMemoryUnitConfig>,
     pub placement: Option<Location>,
     pub order_index: OrderIndex,
 }
@@ -206,7 +207,7 @@ impl Io3MetaPmu {
         self.mu3.set_id(gid);
         self.mu3.reconfigure(cfg.mu3);
         self.pmu1.set_id(gid);
-        self.pmu1.reconfigure(cfg.pmu1);
+        self.pmu1.reconfigure_mem(cfg.pmu1);
     }
 
     pub fn is_done(&self) -> bool {
@@ -221,7 +222,9 @@ impl Io3MetaPmu {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::compiler::elasticy::configs::{ArLinearConfig, PrinterConfig, ReconfigurableMetaUnitConfig as Mu};
+    use crate::compiler::elasticy::configs::{
+        ArLinearConfig, BufferizeConfig, PrinterConfig, ReconfigurableMetaUnitConfig as Mu,
+    };
     use crate::compiler::elasticy::types::{ChannelMessageBody, Data, Tile};
     use bsv_runtime::Commit;
 
@@ -289,7 +292,7 @@ mod tests {
         group.set_config(Io3MetaPmuConfig {
             id: sid,
             targets: [None; NUM_PORTS],
-            pmu1: Some(BufferizeConfig {
+            pmu1: Some(ReconfigurableMemoryUnitConfig::Bufferize(BufferizeConfig {
                 data_input_idx: 0,
                 rank: 0, // finalize on every element
                 storage_limit: 16,
@@ -304,7 +307,7 @@ mod tests {
                 accum_reduces_t_st_level: false,
                 token_promotes_t_st_level: false,
                 passthrough: false,
-            }),
+            })),
             mu1: None,
             mu2: None,
             mu3: None,

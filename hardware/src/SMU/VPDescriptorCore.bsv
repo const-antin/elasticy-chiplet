@@ -1,21 +1,23 @@
 package VPDescriptorCore;
 
 // ============================================================================
-// mkVPDescriptorCore -- Radius-Independent O(1) 512-Entry Active Link-TLB
+// mkVPDescriptorCore -- Radius-Independent O(1) 2,048-Entry Active Link-TLB
 //
 // Secret hidden by this module: how frame-level chain topology
 // (NEXT_FRAME / NEXT_SET / NEXT_NONE / NEXT_PENDING) is cached in O(1)
 // client-local memory across unbounded self-describing PageHandles
 // (VPReference { x, y, vp }) at arbitrary BFS_DEPTH = 1..64, how retired
-// pages are recycled in O(1) without barrel shifters or stale-retirement
-// hazards, and how chains > 512 active pages seamlessly refill from
-// BankPageFooter responses.
+// pages are recycled in O(1) without RegFile write-port contention or
+// stale-retirement hazards, and how chains > 2,048 active pages seamlessly
+// refill from BankPageFooter responses.
 //
-// Geometry: 4-way set-associative (4 x 128 = 512 entries):
-//   - Set index (7b): vp[6:0] ^ hash7(x, y). All 128 on-chip SRAM sets of any
-//     single PMU map 1-to-1 with 0 intra-PMU conflict misses, and 4 concurrent
-//     PMUs (512 pages = 4,096 tiles) reside simultaneously with 0 conflicts.
-//   - O(1) epoch invalidation on reset_descriptors() (0 sweeps, 0 shifters).
+// Geometry: 4-way set-associative (4 x 512 = 2,048 entries = 16,384 tiles):
+//   - Set index (9b): vp[8:0] ^ hash9(x, y). All 128 on-chip SRAM sets of any
+//     single PMU map 1-to-1 with 0 intra-PMU conflict misses, and up to 16
+//     concurrent PMUs (2,048 pages = 16,384 tiles) reside simultaneously.
+//   - Separate register validity bitmaps rg_way_valid[4] allow 1-cycle O(1)
+//     reset_descriptors() AND 0-write-port same-cycle retire_inval_q clearing
+//     even while continuous 1.0 tile/cc stores write way_rf every cycle.
 //   - Monotonic birth_seq per idx==0 page allocation protects immediate SRAM
 //     page reuse against queued notify_page_retired invalidations.
 //   - Pure ASCII comments (macOS bsc -cpp cleanliness).
@@ -31,12 +33,11 @@ import PMUModularIfcs::*;
 import PMUPatternCore::*;
 
 typedef 4   TLB_WAYS;
-typedef 128 TLB_SETS;
-typedef Bit#(7) TlbSetIdx;
+typedef 512 TLB_SETS;
+typedef Bit#(9) TlbSetIdx;
 typedef Bit#(2) TlbWayIdx;
 
 typedef struct {
-    Bit#(16)    epoch;
     UInt#(16)   birth_seq;
     PageHandle  page;
     Bit#(1)     has_term;
@@ -60,22 +61,29 @@ typedef struct {
 } TlbLinkReq deriving (Bits, Eq, FShow);
 
 function TlbSetIdx tlbSetHash(PageHandle p);
-    Bit#(7) vp7 = resize(pack(p.vp));
-    Bit#(7) x7  = resize(pack(p.x));
-    Bit#(7) y7  = resize(pack(p.y));
-    Bit#(7) xy_mix = (x7 << 2) ^ (y7 << 4) ^ x7 ^ (y7 << 1);
-    return vp7 ^ xy_mix;
+    Bit#(9) vp9 = resize(pack(p.vp));
+    Bit#(9) x9  = resize(pack(p.x));
+    Bit#(9) y9  = resize(pack(p.y));
+    Bit#(9) xy_mix = ((x9 ^ (y9 << 1)) << 7) ^ (x9 << 3) ^ (y9 << 5) ^ (x9 << 1) ^ y9;
+    return vp9 ^ xy_mix;
+endfunction
+
+function Bool testTlbBit(Bit#(TLB_SETS) bm, TlbSetIdx idx);
+    return (bm[idx] == 1'b1);
+endfunction
+
+function Bit#(TLB_SETS) setTlbBit(Bit#(TLB_SETS) bm, TlbSetIdx idx, Bool val);
+    Bit#(TLB_SETS) m = (fromInteger(1) << idx);
+    return val ? (bm | m) : (bm & ~m);
 endfunction
 
 (* synthesize *)
 module mkVPDescriptorCore(VPDescriptorCoreIfc);
 
     Vector#(TLB_WAYS, RegFile#(TlbSetIdx, LinkTlbEntry)) way_rf <- replicateM(mkRegFileFull);
+    Vector#(TLB_WAYS, Reg#(Bit#(TLB_SETS))) rg_way_valid <- replicateM(mkConfigReg(0));
     RegFile#(TlbSetIdx, TlbWayIdx) rr_way_rf <- mkRegFileFull;
 
-    // Start at epoch 1 so cold-booted 0-initialized Bluesim entries miss cleanly;
-    // reset_descriptors advances rg_epoch in O(1) without any sweep or shifter.
-    Reg#(Bit#(16))  rg_epoch     <- mkConfigReg(1);
     Reg#(UInt#(16)) rg_write_seq <- mkConfigReg(1);
     Reg#(Bit#(2))   rg_gen_ctr   <- mkConfigReg(0);
     Reg#(Maybe#(TlbLinkReq)) rg_deferred_link <- mkConfigReg(tagged Invalid);
@@ -88,7 +96,7 @@ module mkVPDescriptorCore(VPDescriptorCoreIfc);
     // Unguarded O(1) queues so canon_apply has zero implicit conditions while
     // enqueue methods keep explicit notFull ready signals.
     FIFOF#(PageFooterRsp)                  refill_q       <- mkUGSizedFIFOF(8);
-    FIFOF#(Tuple2#(PageHandle, UInt#(16))) retire_inval_q <- mkUGSizedFIFOF(16);
+    FIFOF#(Tuple2#(PageHandle, UInt#(16))) retire_inval_q <- mkUGSizedFIFOF(32);
 
     function Vector#(TLB_WAYS, LinkTlbEntry) readSet(TlbSetIdx s);
         Vector#(TLB_WAYS, LinkTlbEntry) v = newVector;
@@ -97,25 +105,32 @@ module mkVPDescriptorCore(VPDescriptorCoreIfc);
         return v;
     endfunction
 
+    function Bit#(TLB_WAYS) readSetValid(Vector#(TLB_WAYS, Bit#(TLB_SETS)) vbm, TlbSetIdx s);
+        Bit#(TLB_WAYS) v = 0;
+        for (Integer w = 0; w < valueOf(TLB_WAYS); w = w + 1)
+            v[w] = vbm[w][s];
+        return v;
+    endfunction
+
     function Maybe#(Tuple2#(TlbWayIdx, LinkTlbEntry)) matchSet(
-            Vector#(TLB_WAYS, LinkTlbEntry) entries, PageHandle pg, Bit#(16) ep);
+            Vector#(TLB_WAYS, LinkTlbEntry) entries, Bit#(TLB_WAYS) vmask, PageHandle pg);
         Maybe#(Tuple2#(TlbWayIdx, LinkTlbEntry)) hit = tagged Invalid;
         for (Integer w = 0; w < valueOf(TLB_WAYS); w = w + 1) begin
             LinkTlbEntry e = entries[w];
-            if (e.epoch == ep && e.page == pg)
+            if (vmask[w] == 1'b1 && e.page == pg)
                 hit = tagged Valid tuple2(fromInteger(w), e);
         end
         return hit;
     endfunction
 
     function TlbWayIdx chooseWayFromEntries(
-            Vector#(TLB_WAYS, LinkTlbEntry) entries, TlbWayIdx rr_in,
-            Bit#(16) ep, Maybe#(TlbWayIdx) avoid_way);
+            Bit#(TLB_WAYS) vmask, TlbSetIdx s, TlbWayIdx rr_in, Maybe#(TlbWayIdx) avoid_way);
         Maybe#(TlbWayIdx) free_w = tagged Invalid;
+        TlbWayIdx base_w = s[1:0];
         for (Integer w = 0; w < valueOf(TLB_WAYS); w = w + 1) begin
-            TlbWayIdx wi = fromInteger(w);
+            TlbWayIdx wi = base_w + fromInteger(w);
             Bool banned = (avoid_way matches tagged Valid .aw ? (aw == wi) : False);
-            if (!isValid(free_w) && !banned && entries[w].epoch != ep)
+            if (!isValid(free_w) && !banned && vmask[wi] == 1'b0)
                 free_w = tagged Valid wi;
         end
         TlbWayIdx rr = rr_in;
@@ -129,18 +144,22 @@ module mkVPDescriptorCore(VPDescriptorCoreIfc);
                       || isValid(w_link.wget) || isValid(rg_deferred_link)
                       || refill_q.notEmpty || retire_inval_q.notEmpty);
         if (pw_reset_epoch) begin
-            rg_epoch <= (rg_epoch == maxBound) ? 1 : (rg_epoch + 1);
+            for (Integer w = 0; w < valueOf(TLB_WAYS); w = w + 1)
+                rg_way_valid[w] <= 0;
             rg_deferred_link <= tagged Invalid;
             refill_q.clear;
             retire_inval_q.clear;
         end else begin
-            Bit#(16) ep = rg_epoch;
+            Vector#(TLB_WAYS, Bit#(TLB_SETS)) cur_vbm  = readVReg(rg_way_valid);
+            Vector#(TLB_WAYS, Bit#(TLB_SETS)) next_vbm = cur_vbm;
             UInt#(16) cur_seq = rg_write_seq;
             UInt#(16) next_seq = cur_seq;
             Maybe#(TlbLinkReq) next_deferred_link = rg_deferred_link;
 
             Vector#(TLB_WAYS, Bool) way_busy = replicate(False);
-            Maybe#(Tuple2#(TlbSetIdx, TlbWayIdx)) rr_upd = tagged Invalid;
+            Maybe#(Tuple2#(TlbSetIdx, TlbWayIdx)) store_touch = tagged Invalid;
+            Maybe#(Tuple2#(TlbSetIdx, TlbWayIdx)) link_touch  = tagged Invalid;
+            Maybe#(Tuple2#(TlbSetIdx, TlbWayIdx)) rr_upd      = tagged Invalid;
 
             // Merge store and close if both arrive in the same cycle
             Maybe#(TlbStoreReq) eff_store = tagged Invalid;
@@ -154,9 +173,6 @@ module mkVPDescriptorCore(VPDescriptorCoreIfc);
                 {.*, tagged Valid .c}: eff_store = tagged Valid c;
             endcase
 
-            // Effective link update: new w_link if present, else pending rg_deferred_link
-            // (note: w_link only arrives on a new page allocation after >=8 cycles per page,
-            //  so rg_deferred_link always drains within 1 cycle well before any next w_link).
             Maybe#(TlbLinkReq) eff_link = isValid(w_link.wget) ? w_link.wget : rg_deferred_link;
 
             Bool same_page_link = False;
@@ -170,14 +186,16 @@ module mkVPDescriptorCore(VPDescriptorCoreIfc);
             Maybe#(TlbWayIdx) link_target_way = tagged Invalid;
             TlbSetIdx link_set = 0;
             Vector#(TLB_WAYS, LinkTlbEntry) p_entries = replicate(unpack(0));
+            Bit#(TLB_WAYS) p_vmask = 0;
             Maybe#(Tuple2#(TlbWayIdx, LinkTlbEntry)) hit_p = tagged Invalid;
             if (!same_page_link &&& eff_link matches tagged Valid .lr_pre) begin
                 link_set  = tlbSetHash(lr_pre.prev_page);
                 p_entries = readSet(link_set);
-                hit_p     = matchSet(p_entries, lr_pre.prev_page, ep);
+                p_vmask   = readSetValid(cur_vbm, link_set);
+                hit_p     = matchSet(p_entries, p_vmask, lr_pre.prev_page);
                 TlbWayIdx wp_pre = (hit_p matches tagged Valid {.hw, .*}
                     ? hw
-                    : chooseWayFromEntries(p_entries, rr_way_rf.sub(link_set), ep, tagged Invalid));
+                    : chooseWayFromEntries(p_vmask, link_set, rr_way_rf.sub(link_set), tagged Invalid));
                 link_target_way = tagged Valid wp_pre;
             end
 
@@ -185,14 +203,14 @@ module mkVPDescriptorCore(VPDescriptorCoreIfc);
             if (eff_store matches tagged Valid .sr) begin
                 TlbSetIdx s = tlbSetHash(sr.page);
                 Vector#(TLB_WAYS, LinkTlbEntry) s_entries = readSet(s);
+                Bit#(TLB_WAYS) s_vmask = readSetValid(cur_vbm, s);
                 Bool is_new_page = (sr.idx == 0) && !isValid(w_close.wget);
                 if (is_new_page)
                     next_seq = cur_seq + 1;
 
-                let hit = matchSet(s_entries, sr.page, ep);
+                let hit = matchSet(s_entries, s_vmask, sr.page);
                 TlbWayIdx w_sel = ?;
                 LinkTlbEntry upd_e = LinkTlbEntry {
-                    epoch: ep,
                     birth_seq: is_new_page ? next_seq : cur_seq,
                     page: sr.page,
                     has_term: 1,
@@ -213,8 +231,7 @@ module mkVPDescriptorCore(VPDescriptorCoreIfc);
                         upd_e.next_page     = he.next_page;
                     end
                 end else begin
-                    // Avoid link_target_way across ALL sets because way_rf[w] has 1 write port!
-                    w_sel  = chooseWayFromEntries(s_entries, rr_way_rf.sub(s), ep, link_target_way);
+                    w_sel  = chooseWayFromEntries(s_vmask, s, rr_way_rf.sub(s), link_target_way);
                     rr_upd = tagged Valid tuple2(s, w_sel + 1);
                 end
 
@@ -227,13 +244,14 @@ module mkVPDescriptorCore(VPDescriptorCoreIfc);
                 end
 
                 way_rf[w_sel].upd(s, upd_e);
+                next_vbm[w_sel] = setTlbBit(next_vbm[w_sel], s, True);
                 way_busy[w_sel] = True;
+                store_touch     = tagged Valid tuple2(s, w_sel);
             end
 
             // 2. Predecessor page link update (uses pre-looked-up Read port #2; never dropped!)
             if (!same_page_link &&& eff_link matches tagged Valid .lr &&& link_target_way matches tagged Valid .wp_sel) begin
                 LinkTlbEntry upd_p = LinkTlbEntry {
-                    epoch: ep,
                     birth_seq: cur_seq,
                     page: lr.prev_page,
                     has_term: 1,
@@ -254,27 +272,29 @@ module mkVPDescriptorCore(VPDescriptorCoreIfc);
 
                 if (!way_busy[wp_sel]) begin
                     way_rf[wp_sel].upd(link_set, upd_p);
+                    next_vbm[wp_sel] = setTlbBit(next_vbm[wp_sel], link_set, True);
                     way_busy[wp_sel] = True;
+                    link_touch       = tagged Valid tuple2(link_set, wp_sel);
                     next_deferred_link = tagged Invalid;
                 end else begin
-                    // Rare reuse-hit-same-way collision: hold for 1 cycle & bypass in traverse_next
                     next_deferred_link = tagged Valid lr;
                 end
             end
 
-            // 3. Shared background port (Read port #3): footer refill takes priority over retired inval
+            // 3. Shared background port (Read port #3: <= 5 total RegFile.sub ports!):
+            //    Footer refill takes priority over 0-write-port retirement invalidation.
             Bool do_refill = refill_q.notEmpty;
             Bool do_retire = !do_refill && retire_inval_q.notEmpty;
             if (do_refill || do_retire) begin
                 PageHandle bg_pg = do_refill ? refill_q.first.page : tpl_1(retire_inval_q.first);
                 TlbSetIdx sb = tlbSetHash(bg_pg);
                 Vector#(TLB_WAYS, LinkTlbEntry) b_entries = readSet(sb);
-                let hit_b = matchSet(b_entries, bg_pg, ep);
+                Bit#(TLB_WAYS) b_vmask = readSetValid(cur_vbm, sb);
+                let hit_b = matchSet(b_entries, b_vmask, bg_pg);
                 if (do_refill) begin
                     PageFooterRsp rsp = refill_q.first;
                     TlbWayIdx wr_sel = ?;
                     LinkTlbEntry upd_r = LinkTlbEntry {
-                        epoch: ep,
                         birth_seq: cur_seq,
                         page: rsp.page,
                         has_term: 1,
@@ -296,10 +316,11 @@ module mkVPDescriptorCore(VPDescriptorCoreIfc);
                             upd_r.next_page = he.next_page;
                         end
                     end else begin
-                        wr_sel = chooseWayFromEntries(b_entries, rr_way_rf.sub(sb), ep, tagged Invalid);
+                        wr_sel = chooseWayFromEntries(b_vmask, sb, rr_way_rf.sub(sb), tagged Invalid);
                     end
                     if (!way_busy[wr_sel]) begin
                         way_rf[wr_sel].upd(sb, upd_r);
+                        next_vbm[wr_sel] = setTlbBit(next_vbm[wr_sel], sb, True);
                         way_busy[wr_sel] = True;
                         if (!isValid(hit_b) && !isValid(rr_upd))
                             rr_upd = tagged Valid tuple2(sb, wr_sel + 1);
@@ -308,24 +329,21 @@ module mkVPDescriptorCore(VPDescriptorCoreIfc);
                 end else begin
                     UInt#(16) ret_seq = tpl_2(retire_inval_q.first);
                     if (hit_b matches tagged Valid {.hw, .he}) begin
-                        if (he.birth_seq > ret_seq) begin
-                            retire_inval_q.deq;
-                        end else if (!way_busy[hw]) begin
-                            LinkTlbEntry inv_e = he;
-                            inv_e.epoch = 0;
-                            way_rf[hw].upd(sb, inv_e);
-                            way_busy[hw] = True;
-                            retire_inval_q.deq;
+                        Tuple2#(TlbSetIdx, TlbWayIdx) sw = tuple2(sb, hw);
+                        Bool touched_now = (store_touch == tagged Valid sw)
+                                        || (link_touch  == tagged Valid sw);
+                        if (!touched_now && he.birth_seq <= ret_seq) begin
+                            next_vbm[hw] = setTlbBit(next_vbm[hw], sb, False);
                         end
-                    end else begin
-                        retire_inval_q.deq;
                     end
+                    retire_inval_q.deq;
                 end
             end
 
             if (rr_upd matches tagged Valid {.rs, .rw})
                 rr_way_rf.upd(rs, rw);
 
+            writeVReg(rg_way_valid, next_vbm);
             rg_write_seq     <= next_seq;
             rg_deferred_link <= next_deferred_link;
         end
@@ -359,7 +377,9 @@ module mkVPDescriptorCore(VPDescriptorCoreIfc);
     // Read port #4
     method Bool is_page_cached(PageHandle page);
         Bool def_hit = (rg_deferred_link matches tagged Valid .dl ? (dl.prev_page == page) : False);
-        return def_hit || isValid(matchSet(readSet(tlbSetHash(page)), page, rg_epoch));
+        TlbSetIdx s = tlbSetHash(page);
+        Vector#(TLB_WAYS, Bit#(TLB_SETS)) vbm = readVReg(rg_way_valid);
+        return def_hit || isValid(matchSet(readSet(s), readSetValid(vbm, s), page));
     endmethod
 
     // Read port #5
@@ -374,7 +394,9 @@ module mkVPDescriptorCore(VPDescriptorCoreIfc);
         if (rg_deferred_link matches tagged Valid .dl &&& dl.prev_page == slot.page)
             def_match = tagged Valid dl;
 
-        if (matchSet(readSet(tlbSetHash(slot.page)), slot.page, rg_epoch) matches tagged Valid {.*, .e}) begin
+        TlbSetIdx s = tlbSetHash(slot.page);
+        Vector#(TLB_WAYS, Bit#(TLB_SETS)) vbm = readVReg(rg_way_valid);
+        if (matchSet(readSet(s), readSetValid(vbm, s), slot.page) matches tagged Valid {.*, .e}) begin
             Bit#(1) eff_has_link = e.has_link;
             FrameOffset eff_lidx = e.link_idx;
             PageHandle eff_npg   = e.next_page;

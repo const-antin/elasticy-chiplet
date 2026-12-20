@@ -168,6 +168,7 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
     Wire#(Maybe#(PageHandle))  w_evicted_vp <- mkDWire(tagged Invalid);
 
     Reg#(LocalBankStatusSnap)  rg_bank_snap <- mkConfigReg(LocalBankStatusSnap {
+        bank_ready: False,
         free_sram_sets: 0, sram_capacity_sets: fromInteger(valueOf(SETS)), free_oc_sets: 0,
         can_alloc_elastic: False, can_alloc_no_oc: False, can_alloc_pin: False,
         can_alloc_loc_oc: False, can_alloc_spec_ooo: False, rmw_busy: False
@@ -235,8 +236,8 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
     // Mode & IO Cushions, Lease State, and Release Queues
     // ------------------------------------------------------------------------
     // mode_ready_q stores { page, is_sram, is_offchip }
-    FIFOF#(Tuple3#(PageHandle, Bool, Bool)) mode_ready_q       <- mkUGSizedFIFOF(8);
-    Reg#(UInt#(4))                          rg_mode_rdy_cnt[2] <- mkCReg(2, 0);
+    FIFOF#(Tuple3#(PageHandle, Bool, Bool)) mode_ready_q       <- mkUGSizedFIFOF(16);
+    Reg#(UInt#(5))                          rg_mode_rdy_cnt[2] <- mkCReg(2, 0);
     FIFOF#(Tuple2#(PageHandle, Bool))       io_ready_q         <- mkUGSizedFIFOF(2);
 
     Reg#(Bool)           rg_mode_streaming    <- mkConfigReg(False);
@@ -330,7 +331,9 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
     Bool suppress_idle_warm   = rg_io_ctrl.reservation_demand
                              || rg_io_ctrl.speculative_ooo_active
                              || (rg_bank_snap.free_sram_sets < (eff_sram_res + 4));
-    UInt#(4) mode_rdy_target  = (rg_mode_pol == ALLOC_PIN_LOCAL && !sideband_mode_demand) ? 1 : 8;
+    UInt#(5) mode_rdy_target  = (rg_mode_pol == ALLOC_PIN_LOCAL && !sideband_mode_demand)
+                              ? ((rg_mode_streaming && rg_bank_snap.free_sram_sets >= (eff_sram_res + 4)) ? 4 : 1)
+                              : 14;
 
     // ========================================================================
     // Rule 0: Canonical Mode Control & 1-Cycle Local Write Commit Tail
@@ -454,7 +457,7 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
             rg_nbr_exhausted <= False;
             rg_ooo_wait_cnt  <= 0;
         end else if (rg_lease_state == LEASE_IDLE) begin
-            if (!rg_drain_mode_spares && !(!mode_active_demand && suppress_idle_warm && rg_mode_rdy_cnt[1] > 0)) begin
+            if (rg_bank_snap.bank_ready && !rg_drain_mode_spares && !(!mode_active_demand && suppress_idle_warm && rg_mode_rdy_cnt[1] > 0)) begin
                 Bool want_mode = mode_active_demand
                     ? (rg_mode_rdy_cnt[1] < mode_rdy_target)
                     : (!suppress_idle_warm && rg_mode_rdy_cnt[1] == 0 && rg_bank_snap.can_alloc_pin);
@@ -578,8 +581,19 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
                         bank_alloc_rsp_q.deq;
                         rw_sram_alloc_upd.wset(tuple2(bh, is_sram));
                         mode_ready_q.enq(tuple3(pg, is_sram, !is_sram));
-                        rg_mode_rdy_cnt[1] <= rg_mode_rdy_cnt[1] + 1;
-                        rg_lease_state     <= LEASE_IDLE;
+                        UInt#(5) nxt_rdy = rg_mode_rdy_cnt[1] + 1;
+                        rg_mode_rdy_cnt[1] <= nxt_rdy;
+                        Bool want_io_now = rg_io_ctrl.reservation_demand && !io_ready_q.notEmpty;
+                        Bool can_pipe_pin = (rg_mode_pol == ALLOC_PIN_LOCAL) && rg_bank_snap.can_alloc_pin && (rg_bank_snap.free_sram_sets > 1);
+                        Bool can_pipe_sram = (rg_mode_pol != ALLOC_PIN_LOCAL) && rg_bank_snap.can_alloc_no_oc && (rg_bank_snap.free_sram_sets > (eff_sram_res + 1));
+                        if (mode_active_demand && !want_io_now && (nxt_rdy < mode_rdy_target) && !isValid(rg_bank_alloc_req[0])
+                            && (can_pipe_pin || can_pipe_sram)) begin
+                            VTMAllocPolicy ppol = (rg_mode_pol == ALLOC_PIN_LOCAL) ? ALLOC_PIN_LOCAL : ALLOC_NO_OFFCHIP;
+                            rg_bank_alloc_req[0] <= tagged Valid tuple3(ppol, rg_mode_pri, False);
+                            rg_lease_state       <= LEASE_WAIT_LOCAL;
+                        end else begin
+                            rg_lease_state <= LEASE_IDLE;
+                        end
                     end else if (rg_drain_mode_spares && lease_surplus_free_q.notFull) begin
                         bank_alloc_rsp_q.deq;
                         rw_sram_alloc_upd.wset(tuple2(bh, is_sram));
@@ -603,13 +617,22 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
                 if (rmsg.body matches tagged Valid .sp) begin
                     UInt#(8) mdist = vscManhattanDist(sp.loc.x, sp.loc.y, px, py);
                     if (rg_mesh_best_yes matches tagged Valid .cur_best) begin
-                        do_surplus_enq = True;
+                        PageHandle extra_pg = sp.loc;
                         if (mdist < rg_mesh_best_dist) begin
-                            surplus_pg        = cur_best;
+                            extra_pg          = cur_best;
                             rg_mesh_best_yes  <= tagged Valid sp.loc;
                             rg_mesh_best_dist <= mdist;
+                        end
+                        if (!rg_lease_for_io && !rg_drain_mode_spares
+                            && mode_ready_q.notFull && (rg_mode_rdy_cnt[1] + 1 < 16)) begin
+                            mode_ready_q.enq(tuple3(extra_pg, False, False));
+                            rg_mode_rdy_cnt[1]       <= rg_mode_rdy_cnt[1] + 1;
+                            rg_borrowed_remote_pages <= rg_borrowed_remote_pages + 1;
+                            rg_nbr_exhausted         <= False;
+                            rg_ooo_wait_cnt          <= 0;
                         end else begin
-                            surplus_pg = sp.loc;
+                            do_surplus_enq = True;
+                            surplus_pg     = extra_pg;
                         end
                     end else begin
                         rg_mesh_best_yes  <= tagged Valid sp.loc;
@@ -1217,13 +1240,16 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
     endinterface
 
     interface VSCModeServerPortIfc portMode;
-        method Bool can_alloc_mode(VTMAllocPolicy pol);
-            Bool ok = rg_inited && !rg_drain_mode_spares && mode_ready_q.notEmpty;
-            if (ok) begin
+        method Bit#(4) can_alloc_mode_mask();
+            Bit#(4) m = 0;
+            if (rg_inited && !rg_drain_mode_spares && mode_ready_q.notEmpty) begin
                 let {pg, sram, oc} = mode_ready_q.first;
-                ok = entryMatchesPolicy(pg, sram, oc, pol);
+                for (Integer i = 0; i < 4; i = i + 1) begin
+                    if (entryMatchesPolicy(pg, sram, oc, unpack(fromInteger(i))))
+                        m[i] = 1'b1;
+                end
             end
-            return ok;
+            return m;
         endmethod
 
         method ActionValue#(PageHandle) alloc_mode_page(VTMAllocPolicy pol, EvictPri pri);

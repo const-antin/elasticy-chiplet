@@ -1403,6 +1403,7 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
         method LocalBankStatusSnapBits status_snap();
             Bool l_wr_is_rmw = (rg_l_wr_q[0] matches tagged Valid .lw ? (lw.rmw_op.kind != RMW_OVERWRITE) : False);
             return pack(LocalBankStatusSnap {
+                bank_ready:         rg_fl_ready_snap,
                 free_sram_sets:     eff_free_sram_snap,
                 sram_capacity_sets: rg_cap_sram_snap,
                 free_oc_sets:       eff_free_oc_snap,

@@ -2056,6 +2056,7 @@ module mkCachePMU#(
         method Bool capacity_pool_active() = False;
         method Bool capacity_matrix_retired() = pw_capacity_matrix_retired;
         method Bool capacity_parallel() = rg_parallel_active;
+        method Bool config_busy() = False;
         method Bool has_remote_output() = False;
 
         method Bool offchip_read_credit_wanted() = False;

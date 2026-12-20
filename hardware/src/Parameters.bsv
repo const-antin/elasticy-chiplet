@@ -12,7 +12,7 @@
 #define OFFCHIP_FRPS_C  8
 #define OFFCHIP_SETS_C  1024
 `ifndef PMU_BFS_DEPTH
-`define PMU_BFS_DEPTH 2
+`define PMU_BFS_DEPTH 6
 `endif
 #define BFS_DEPTH_C     `PMU_BFS_DEPTH
 #define OFFCHIP_LATENCY_C  4
