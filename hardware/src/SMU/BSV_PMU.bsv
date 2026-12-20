@@ -402,12 +402,12 @@ module mkBSV_PMU#(
     Reg#(Bool)                                  rg_rt_eos_pending <- mkConfigReg(False);
     Reg#(GlobalPortID)                          rg_last_data_gid  <- mkConfigReg(unpack(0));
 
-    // Link-TLB probe & footer refill state (zero-bubble predictor + canonical single writer)
+    // Link-TLB probe & 8-walker parallel chained footer prefetcher (zero-bubble predictor + canonical single writer)
     Reg#(PageSlotId)                            rg_vpd_probe_slot  <- mkConfigReg(unpack(0));
     Reg#(Bool)                                  rg_vpd_probe_valid <- mkConfigReg(False);
     RegFile#(Bit#(6), PageHandle)               probe_la_rf        <- mkRegFileFull;
-    Reg#(Bit#(6))                               rg_probe_la_rptr   <- mkConfigReg(0);
-    Reg#(Bit#(6))                               rg_probe_la_wptr   <- mkConfigReg(0);
+    Reg#(Bit#(7))                               rg_probe_la_rptr   <- mkConfigReg(0);
+    Reg#(Bit#(7))                               rg_probe_la_wptr   <- mkConfigReg(0);
     Reg#(UInt#(7))                              rg_probe_la_cnt    <- mkConfigReg(0);
     Reg#(Bool)                                  rg_probe_seq_act   <- mkConfigReg(False);
     Reg#(PageHandle)                            rg_probe_rep_pg    <- mkConfigReg(unpack(0));
@@ -416,18 +416,29 @@ module mkBSV_PMU#(
     RWire#(Tuple2#(Bool, PageSlotId))           w_probe_adv        <- mkRWire;
     RWire#(PageHandle)                          w_probe_tok_in     <- mkRWire;
     RWire#(PageHandle)                          w_probe_pt_head    <- mkRWire;
-    Reg#(Bool)                                  rg_footer_req_pend <- mkConfigReg(False);
-    PulseWire                                   pw_ftr_req_set     <- mkPulseWire;
-    PulseWire                                   pw_ftr_req_clr     <- mkPulseWire;
+
+    Vector#(8, Reg#(Bool))                      rg_fw_active       <- replicateM(mkConfigReg(False));
+    Vector#(8, Reg#(Bool))                      rg_fw_inflight     <- replicateM(mkConfigReg(False));
+    Vector#(8, Reg#(PageHandle))                rg_fw_page         <- replicateM(mkConfigReg(unpack(0)));
+    Vector#(8, Reg#(UInt#(5)))                  rg_fw_steps        <- replicateM(mkConfigReg(0));
+    Vector#(8, Reg#(Bit#(7)))                   rg_fw_cptr         <- replicateM(mkConfigReg(0));
+    Reg#(Bit#(7))                               rg_fw_la_ptr       <- mkConfigReg(0);
+    Reg#(UInt#(3))                              rg_fw_rr           <- mkConfigReg(1);
+    RWire#(PageFooterRsp)                       w_fw_rsp           <- mkRWire;
+    RWire#(PageHandle)                          w_fw_urgent_miss   <- mkRWire;
+    RWire#(PageHandle)                          w_fw_cursor_step   <- mkRWire;
+    RWire#(PageHandle)                          w_fw_cursor_hint   <- mkRWire;
+    RWire#(PageHandle)                          w_fw_retired_pg    <- mkRWire;
+
     PulseWire                                   pw_set_rt_eos      <- mkPulseWire;
     PulseWire                                   pw_clr_rt_eos      <- mkPulseWire;
 
-    // 16-Slot CH_MODE Reorder Buffer & payload-free retire_q
+    // 32-Slot CH_MODE Reorder Buffer & payload-free retire_q
     RegFile#(ChRobSlot, ModeRobMeta)            rob_meta_rf      <- mkRegFileFull;
     Reg#(ChRobSlot)                             rg_rob_head      <- mkConfigReg(0);
     Reg#(ChRobSlot)                             rg_rob_tail      <- mkConfigReg(0);
-    Reg#(UInt#(5))                              rg_rob_cnt       <- mkConfigReg(0);
-    Reg#(Bit#(16))                              rg_rob_zero_mask <- mkConfigReg(0);
+    Reg#(UInt#(6))                              rg_rob_cnt       <- mkConfigReg(0);
+    Reg#(Bit#(32))                              rg_rob_zero_mask <- mkConfigReg(0);
     RWire#(Tuple2#(ModeRobMeta, Bool))          w_rob_enq        <- mkRWire;
     PulseWire                                   pw_rob_deq       <- mkPulseWire;
     PulseWire                                   pw_rob_clear     <- mkPulseWire;
@@ -562,13 +573,13 @@ module mkBSV_PMU#(
             rg_rt2d_batch_tail <= 0;
             rg_rt2d_batch_cnt  <= 0;
         end else begin
-            Bit#(16) zmask = rg_rob_zero_mask;
+            Bit#(32) zmask = rg_rob_zero_mask;
             Bool do_enq = False;
             if (w_rob_enq.wget matches tagged Valid {.meta, .is_zero}) begin
                 do_enq = True;
                 rob_meta_rf.upd(rg_rob_tail, meta);
-                Bit#(16) one16 = 1;
-                Bit#(16) tbit  = one16 << rg_rob_tail;
+                Bit#(32) one32 = 1;
+                Bit#(32) tbit  = one32 << rg_rob_tail;
                 zmask = is_zero ? (zmask | tbit) : (zmask & ~tbit);
                 rg_rob_tail <= rg_rob_tail + 1;
             end
@@ -650,7 +661,7 @@ module mkBSV_PMU#(
                         next_slot  = PageSlotId { page: rg_probe_rep_pg, offset: 0 };
                         next_valid = True;
                     end else if (rg_probe_la_cnt > 0) begin
-                        PageHandle lapg = probe_la_rf.sub(rg_probe_la_rptr);
+                        PageHandle lapg = probe_la_rf.sub(rg_probe_la_rptr[5:0]);
                         la_deq     = True;
                         next_slot  = PageSlotId { page: lapg, offset: 0 };
                         next_valid = True;
@@ -667,7 +678,7 @@ module mkBSV_PMU#(
             end
 
             if (is_ord_seq_probe && !la_deq && !next_act && rg_probe_la_cnt > 0) begin
-                PageHandle lapg = probe_la_rf.sub(rg_probe_la_rptr);
+                PageHandle lapg = probe_la_rf.sub(rg_probe_la_rptr[5:0]);
                 la_deq     = True;
                 next_act   = True;
                 next_slot  = PageSlotId { page: lapg, offset: 0 };
@@ -690,7 +701,7 @@ module mkBSV_PMU#(
                     next_reppg = tpg;
                     next_repc  = 1;
                 end else begin
-                    probe_la_rf.upd(rg_probe_la_wptr, tpg);
+                    probe_la_rf.upd(rg_probe_la_wptr[5:0], tpg);
                     la_enq = True;
                 end
             end
@@ -709,12 +720,10 @@ module mkBSV_PMU#(
     (* fire_when_enabled, no_implicit_conditions *)
     rule canon_et_latches (pw_clr_et_all || pw_set_data_et || pw_clr_data_et
                            || pw_set_token_et || pw_clr_token_et
-                           || pw_ftr_req_set || pw_ftr_req_clr
                            || pw_set_rt_eos || pw_clr_rt_eos || pw_set_tok_closed);
         if (pw_clr_et_all) begin
             rg_data_et_pending   <= False;
             rg_token_et_pending  <= False;
-            rg_footer_req_pend   <= False;
             rg_rt_eos_pending    <= False;
             rg_tok_stream_closed <= False;
         end else begin
@@ -723,9 +732,6 @@ module mkBSV_PMU#(
 
             if (pw_set_token_et)      rg_token_et_pending <= True;
             else if (pw_clr_token_et) rg_token_et_pending <= False;
-
-            if (pw_ftr_req_set)       rg_footer_req_pend <= True;
-            else if (pw_ftr_req_clr)  rg_footer_req_pend <= False;
 
             if (pw_set_rt_eos)        rg_rt_eos_pending  <= True;
             else if (pw_clr_rt_eos)   rg_rt_eos_pending  <= False;
@@ -766,11 +772,193 @@ module mkBSV_PMU#(
         end
     endrule
 
-    // Forward refilled BankPageFooter responses into VPDescriptorCore Link-TLB
+    // Forward refilled BankPageFooter responses into VPDescriptorCore Link-TLB & wake chained walkers
+    // (Skip vpd installation on empty sentinel replies for speculative requests that raced with retirement!)
     rule install_mode_footer_refill (vsc.portMode.has_mode_footer_rsp());
-        vpd.install_refilled_footer(vsc.portMode.peek_mode_footer_rsp());
+        PageFooterRspBits rbits = vsc.portMode.peek_mode_footer_rsp();
+        PageFooterRsp rsp = unpack(rbits);
+        if (rsp.footer.has_link || rsp.footer.terminal_none)
+            vpd.install_refilled_footer(rbits);
         vsc.portMode.ack_mode_footer_rsp();
-        pw_ftr_req_clr.send();
+        w_fw_rsp.wset(rsp);
+    endrule
+
+    // 8-Slot Parallel Chained Link-TLB Footer Prefetcher:
+    //   - Walker 0 maintains a 16-page (128-tile) prefetched horizon ahead of the active read cursor.
+    //   - Walkers 1..7 walk up to 7 upcoming chunks in probe_la_rf concurrently across multi-hop RTTs!
+    Bit#(7) fw_la_behind = rg_fw_la_ptr - rg_probe_la_rptr;
+    Bit#(7) eff_fw_la_ptr = (fw_la_behind[6] == 1'b1) ? rg_probe_la_rptr : rg_fw_la_ptr;
+    Bit#(7) fw_la_ahead  = eff_fw_la_ptr - rg_probe_la_rptr;
+    Bool    fw_has_unclaimed_la = is_ord_seq_probe
+                                  && (eff_fw_la_ptr != rg_probe_la_wptr)
+                                  && (unpack(fw_la_ahead) < 7'd7);
+    Bool    fw_any_step_rdy = (rg_fw_active[0] && !rg_fw_inflight[0] && rg_fw_steps[0] < 16)
+                           || (rg_fw_active[1] && !rg_fw_inflight[1] && rg_fw_steps[1] < 16)
+                           || (rg_fw_active[2] && !rg_fw_inflight[2] && rg_fw_steps[2] < 16)
+                           || (rg_fw_active[3] && !rg_fw_inflight[3] && rg_fw_steps[3] < 16)
+                           || (rg_fw_active[4] && !rg_fw_inflight[4] && rg_fw_steps[4] < 16)
+                           || (rg_fw_active[5] && !rg_fw_inflight[5] && rg_fw_steps[5] < 16)
+                           || (rg_fw_active[6] && !rg_fw_inflight[6] && rg_fw_steps[6] < 16)
+                           || (rg_fw_active[7] && !rg_fw_inflight[7] && rg_fw_steps[7] < 16);
+
+    (* fire_when_enabled, no_implicit_conditions *)
+    rule canon_footer_walkers (pw_rob_clear || pw_clr_et_all
+                               || isValid(w_fw_rsp.wget)
+                               || isValid(w_fw_urgent_miss.wget)
+                               || isValid(w_fw_cursor_step.wget)
+                               || isValid(w_fw_cursor_hint.wget)
+                               || isValid(w_fw_retired_pg.wget)
+                               || (fw_la_behind[6] == 1'b1)
+                               || fw_has_unclaimed_la
+                               || fw_any_step_rdy);
+        if (pw_rob_clear || pw_clr_et_all) begin
+            for (Integer w = 0; w < 8; w = w + 1) begin
+                rg_fw_active[w]   <= False;
+                rg_fw_inflight[w] <= False;
+                rg_fw_steps[w]    <= 0;
+                rg_fw_cptr[w]     <= 0;
+            end
+            rg_fw_la_ptr <= 0;
+            rg_fw_rr     <= 1;
+        end else begin
+            Vector#(8, Bool)       next_act   = readVReg(rg_fw_active);
+            Vector#(8, Bool)       next_inf   = readVReg(rg_fw_inflight);
+            Vector#(8, PageHandle) next_pg    = readVReg(rg_fw_page);
+            Vector#(8, UInt#(5))   next_steps = readVReg(rg_fw_steps);
+            Vector#(8, Bit#(7))    next_cptr  = readVReg(rg_fw_cptr);
+            Bit#(7)                next_lptr  = eff_fw_la_ptr;
+            UInt#(3)               next_rr    = rg_fw_rr;
+
+            // 0. Cancel any non-inflight lookahead walker whose chunk already became active or whose page just retired!
+            for (Integer w = 1; w < 8; w = w + 1) begin
+                Bit#(7) c_diff = next_cptr[w] - rg_probe_la_rptr;
+                if (next_act[w] && !next_inf[w] && (c_diff[6] == 1'b1))
+                    next_act[w] = False;
+            end
+            if (w_fw_retired_pg.wget matches tagged Valid .rpg) begin
+                for (Integer w = 0; w < 8; w = w + 1) begin
+                    if (next_act[w] && !next_inf[w] && next_pg[w] == rpg)
+                        next_act[w] = False;
+                end
+            end
+
+            // 1. Complete arriving PageFooterRsp and chain immediately to footer.next_ref!
+            if (w_fw_rsp.wget matches tagged Valid .rsp) begin
+                for (Integer w = 0; w < 8; w = w + 1) begin
+                    if (next_act[w] && next_inf[w] && next_pg[w] == rsp.page) begin
+                        next_inf[w] = False;
+                        Bit#(7) c_diff = next_cptr[w] - rg_probe_la_rptr;
+                        Bool chunk_still_future = (w == 0) || (c_diff[6] == 1'b0);
+                        Bool not_retiring_now   = (w_fw_retired_pg.wget != tagged Valid rsp.footer.next_ref);
+                        if (rsp.footer.has_link && chunk_still_future && not_retiring_now && (w == 0 || next_steps[w] + 1 < 16)) begin
+                            next_pg[w]    = rsp.footer.next_ref;
+                            next_steps[w] = (next_steps[w] < 31) ? (next_steps[w] + 1) : 31;
+                        end else begin
+                            next_act[w] = False;
+                        end
+                    end
+                end
+            end
+
+            // 2. Active cursor updates for Walker 0
+            if (w_fw_urgent_miss.wget matches tagged Valid .mpg) begin
+                Bool already_inf = False;
+                for (Integer w = 0; w < 8; w = w + 1) begin
+                    if (next_act[w] && next_inf[w] && next_pg[w] == mpg)
+                        already_inf = True;
+                end
+                next_act[0]   = True;
+                next_inf[0]   = already_inf;
+                next_pg[0]    = mpg;
+                next_steps[0] = 0;
+            end else if (w_fw_cursor_step.wget matches tagged Valid .npg) begin
+                if (next_act[0]) begin
+                    if (next_steps[0] > 0)
+                        next_steps[0] = next_steps[0] - 1;
+                end else begin
+                    next_act[0]   = True;
+                    next_inf[0]   = False;
+                    next_pg[0]    = npg;
+                    next_steps[0] = 0;
+                end
+            end else if (w_fw_cursor_hint.wget matches tagged Valid .hpg) begin
+                if (!next_act[0]) begin
+                    next_act[0]   = True;
+                    next_inf[0]   = False;
+                    next_pg[0]    = hpg;
+                    next_steps[0] = 1;
+                end
+            end
+
+            // 3. Claim next upcoming chunk head from probe_la_rf into a free Walker 1..7
+            if (fw_has_unclaimed_la) begin
+                Bool claimed = False;
+                for (Integer w = 1; w < 8; w = w + 1) begin
+                    if (!claimed && !next_act[w]) begin
+                        claimed       = True;
+                        next_act[w]   = True;
+                        next_inf[w]   = False;
+                        next_pg[w]    = probe_la_rf.sub(eff_fw_la_ptr[5:0]);
+                        next_steps[w] = 0;
+                        next_cptr[w]  = eff_fw_la_ptr;
+                        next_lptr     = eff_fw_la_ptr + 1;
+                    end
+                end
+            end
+
+            // 4. Advance or dispatch 1 ready walker (priority to Walker 0, then RR across 1..7)
+            Maybe#(UInt#(3)) pick_w = tagged Invalid;
+            if (next_act[0] && !next_inf[0] && next_steps[0] < 16) begin
+                pick_w = tagged Valid 0;
+            end else begin
+                UInt#(3) base_w = (rg_fw_rr == 0) ? 1 : rg_fw_rr;
+                for (Integer k = 0; k < 7; k = k + 1) begin
+                    UInt#(4) sum4 = zeroExtend(base_w - 1) + fromInteger(k);
+                    UInt#(3) cand = truncate((sum4 >= 7) ? (sum4 - 7) : sum4) + 1;
+                    if (!isValid(pick_w) && next_act[cand] && !next_inf[cand] && next_steps[cand] < 16)
+                        pick_w = tagged Valid cand;
+                end
+            end
+
+            if (pick_w matches tagged Valid .sw) begin
+                PageHandle qpg = next_pg[sw];
+                match {.hit, .hlink, .npg} = vpd.lookup_cached_link(qpg);
+                if (hit) begin
+                    if (hlink && (sw == 0 || next_steps[sw] + 1 < 16)) begin
+                        next_pg[sw]    = npg;
+                        next_steps[sw] = next_steps[sw] + 1;
+                    end else begin
+                        next_act[sw] = False;
+                    end
+                    if (sw != 0)
+                        next_rr = (sw == 7) ? 1 : (sw + 1);
+                end else begin
+                    Bool dup_inf = False;
+                    for (Integer w = 0; w < 8; w = w + 1) begin
+                        if (fromInteger(w) != sw && next_act[w] && next_inf[w] && next_pg[w] == qpg)
+                            dup_inf = True;
+                    end
+                    if (dup_inf) begin
+                        next_inf[sw] = True;
+                        if (sw != 0)
+                            next_rr = (sw == 7) ? 1 : (sw + 1);
+                    end else if (vsc.portMode.can_request_mode_footer()) begin
+                        vsc.portMode.request_mode_footer(qpg);
+                        next_inf[sw] = True;
+                        if (sw != 0)
+                            next_rr = (sw == 7) ? 1 : (sw + 1);
+                    end
+                end
+            end
+
+            writeVReg(rg_fw_active, next_act);
+            writeVReg(rg_fw_inflight, next_inf);
+            writeVReg(rg_fw_page, next_pg);
+            writeVReg(rg_fw_steps, next_steps);
+            writeVReg(rg_fw_cptr, next_cptr);
+            rg_fw_la_ptr <= next_lptr;
+            rg_fw_rr     <= next_rr;
+        end
     endrule
 
     // ------------------------------------------------------------------------
@@ -998,7 +1186,7 @@ module mkBSV_PMU#(
     //    Executes BEFORE data_in / capacity_final_read so same-cycle local SRAM
     //    refunds feed SynthBSV_PMU.capacityAvailable() without cycles!
     // ------------------------------------------------------------------------
-    rule mode_read_issue (!any_cfg_wire && !cfg_setup_busy && rg_mode_cfg.active && rg_rob_cnt < 16 && rag.has_active_read());
+    rule mode_read_issue (!any_cfg_wire && !cfg_setup_busy && rg_mode_cfg.active && rg_rob_cnt < 32 && rag.has_active_read());
         Bit#(8)    h_idx      = rag.lookup_head_idx();
         PageSlotId h_slot     = row_head_rf.sub(h_idx);
         PageSlotId probe_slot = rg_vpd_probe_valid ? rg_vpd_probe_slot : h_slot;
@@ -1051,18 +1239,10 @@ module mkBSV_PMU#(
                 if (!rg_vpd_probe_valid || probe_slot != plan.target_slot) begin
                     w_probe_align.wset(plan.target_slot);
                 end else if (!vpd_res.tlb_hit) begin
-                    if (!rg_footer_req_pend && vsc.portMode.can_request_mode_footer()) begin
-                        vsc.portMode.request_mode_footer(plan.target_slot.page);
-                        pw_ftr_req_set.send();
-                    end
+                    w_fw_urgent_miss.wset(plan.target_slot.page);
                 end else if (vpd_res.payload_ready) begin
-                    // Proactive 8-cycle Link-TLB prefetch for > 512-page chains
-                    if (vpd_res.next_page matches tagged Valid .npg
-                        &&& !vpd.is_page_cached(npg)
-                        &&& !rg_footer_req_pend
-                        &&& vsc.portMode.can_request_mode_footer()) begin
-                        vsc.portMode.request_mode_footer(npg);
-                        pw_ftr_req_set.send();
+                    if (vpd_res.next_page matches tagged Valid .npg) begin
+                        w_fw_cursor_hint.wset(npg);
                     end
 
                     Bool shuf_b_done = rg_mode_cfg.shuffle_enabled && plan.use_st_override;
@@ -1088,7 +1268,9 @@ module mkBSV_PMU#(
                         rt_rep_last: False
                     };
 
-                    Bool tail_cap_ok  = (rg_small_ready && !rg_small_collapses)
+                    Bool is_sram      = vsc.portMode.is_onchip_sram(plan.target_slot.page);
+                    Bool tail_cap_ok  = !is_sram
+                                        || (rg_small_ready && !rg_small_collapses)
                                         || rg_mode_cfg.passthrough || rg_par_active
                                         || !plan.is_final_chunk_read
                                         || (rg_small_ready ? (rg_rob_cnt < 4)
@@ -1098,7 +1280,6 @@ module mkBSV_PMU#(
                         if (plan.op == TRAV_PT_RESOLVE) begin
                             w_rob_enq.wset(tuple2(meta, True));
                         end else begin
-                            Bool is_sram = vsc.portMode.is_onchip_sram(plan.target_slot.page);
                             if (is_sram && plan.is_final_chunk_read) begin
                                 if (!rg_small_ready)         pw_cap_final_read.send();
                                 else if (rg_small_collapses) pw_cap_pool_final_rd.send();
@@ -1130,6 +1311,7 @@ module mkBSV_PMU#(
                             }));
                         end else if (!sm_force_end && vpd_res.nk == NEXT_SET &&& vpd_res.next_page matches tagged Valid .npg) begin
                             w_probe_adv.wset(tuple2(True, PageSlotId { page: npg, offset: 0 }));
+                            w_fw_cursor_step.wset(npg);
                         end else begin
                             w_probe_adv.wset(tuple2(False, unpack(0)));
                         end
@@ -1944,6 +2126,7 @@ module mkBSV_PMU#(
         end
 
         if (ret.free_vp) begin
+            w_fw_retired_pg.wset(ret.page);
             if (rg_small_ready) begin
                 if (small_pool_q.notFull)
                     small_pool_q.enq(ret.page);

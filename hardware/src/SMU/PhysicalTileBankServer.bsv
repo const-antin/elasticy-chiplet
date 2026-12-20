@@ -1233,21 +1233,24 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
                         }));
                     end
                 end
+            end else if (rsel == 2 && !wr_haz && isRemoteFooterPrefetchReq(dmsg.body)) begin
+                // Speculative lookahead footer prefetch: if handle was already retired/freed (!h_valid),
+                // return an empty sentinel footer immediately so n_req_data_q never head-of-line blocks!
+                if (donor_ftr_rep_q.notFull && (!h_valid || ftr.has_link || ftr.terminal_none)) begin
+                    n_req_data_q.deq;
+                    Bool is_io = decodeRemoteFooterReqIsIO(dmsg.body);
+                    BankPageFooter rep_ftr = h_valid ? ftr : emptyBankPageFooter();
+                    PMUNocMsg rep = encodeRemoteFooterPrefetchRsp(
+                        px, py, dmsg.hdr.origin_x, dmsg.hdr.origin_y,
+                        dmsg.body.loc.vp, is_io, rep_ftr
+                    );
+                    donor_ftr_rep_q.enq(pack(rep));
+                    rg_n_rep_cnt[1] <= rg_n_rep_cnt[1] + 1;
+                end
             end else if (rsel == 2 && !wr_haz && h_valid) begin
                 FrameOffset didx = truncate(pack(dmsg.body.loc.idx));
                 Bool is_rob_req = (pack(dmsg.body.frame_limit)[7] == 1'b1);
-                if (isRemoteFooterPrefetchReq(dmsg.body)) begin
-                    if (donor_ftr_rep_q.notFull && (ftr.has_link || ftr.terminal_none)) begin
-                        n_req_data_q.deq;
-                        Bool is_io = decodeRemoteFooterReqIsIO(dmsg.body);
-                        PMUNocMsg rep = encodeRemoteFooterPrefetchRsp(
-                            px, py, dmsg.hdr.origin_x, dmsg.hdr.origin_y,
-                            dmsg.body.loc.vp, is_io, ftr
-                        );
-                        donor_ftr_rep_q.enq(pack(rep));
-                        rg_n_rep_cnt[1] <= rg_n_rep_cnt[1] + 1;
-                    end
-                end else if (is_rob_req) begin
+                if (is_rob_req) begin
                     if (fv[didx] == 1'b1) begin
                         RobTag rtag = decodeRemoteReqRobTag(dmsg.body);
                         if (rm.kind == LOC_ONCHIP) begin

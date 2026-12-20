@@ -95,7 +95,7 @@ module mkVPDescriptorCore(VPDescriptorCoreIfc);
 
     // Unguarded O(1) queues so canon_apply has zero implicit conditions while
     // enqueue methods keep explicit notFull ready signals.
-    FIFOF#(PageFooterRsp)                  refill_q       <- mkUGSizedFIFOF(8);
+    FIFOF#(PageFooterRsp)                  refill_q       <- mkUGSizedFIFOF(16);
     FIFOF#(Tuple2#(PageHandle, UInt#(16))) retire_inval_q <- mkUGSizedFIFOF(32);
 
     function Vector#(TLB_WAYS, LinkTlbEntry) readSet(TlbSetIdx s);
@@ -374,12 +374,24 @@ module mkVPDescriptorCore(VPDescriptorCoreIfc);
         retire_inval_q.enq(tuple2(retired_page, rg_write_seq));
     endmethod
 
-    // Read port #4
-    method Bool is_page_cached(PageHandle page);
-        Bool def_hit = (rg_deferred_link matches tagged Valid .dl ? (dl.prev_page == page) : False);
+    // Read port #4: returns tuple3(tlb_hit, has_link, next_page) for chained lookahead walking
+    method Tuple3#(Bool, Bool, PageHandle) lookup_cached_link(PageHandle page);
+        Bool hit = False;
+        Bool hlink = False;
+        PageHandle npg = unpack(0);
         TlbSetIdx s = tlbSetHash(page);
         Vector#(TLB_WAYS, Bit#(TLB_SETS)) vbm = readVReg(rg_way_valid);
-        return def_hit || isValid(matchSet(readSet(s), readSetValid(vbm, s), page));
+        if (matchSet(readSet(s), readSetValid(vbm, s), page) matches tagged Valid {.*, .e}) begin
+            hit   = True;
+            hlink = (e.has_link == 1);
+            npg   = e.next_page;
+        end
+        if (rg_deferred_link matches tagged Valid .dl &&& dl.prev_page == page) begin
+            hit   = True;
+            hlink = True;
+            npg   = dl.next_page;
+        end
+        return tuple3(hit, hlink, npg);
     endmethod
 
     // Read port #5

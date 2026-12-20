@@ -125,6 +125,7 @@ typedef struct {
     UInt#(8) hops;
 } PerfCase deriving (Bits, Eq);
 
+(* synthesize *)
 module mkPrivateLinkPerfTest(Empty);
     Integer chip_stride = valueOf(HETERO_IC_WIDTH); // 6 (= HYBRID_LOCAL_WIDTH)
     UInt#(32) num_tiles = fromInteger(`PERF_NUM_TILES);
@@ -189,23 +190,13 @@ module mkPrivateLinkPerfTest(Empty);
     mkRegisteredChipletLink(chip1_edges.gateway, upper_edges1.gateway);
     mkRegisteredChipletLink(upper_edges0.right[0], upper_edges1.left[0]);
 
-    // Four benchmark settings (0..3)
-    Vector#(4, PerfCase) cases = newVector;
-    // (0) Same chip, self-loopback
-    cases[0] = PerfCase { src_chip: 0, src_lx: 1, src_ly: 0, dst_chip: 0, dst_lx: 1, dst_ly: 0, hops: 0 };
-    // (1) Same chip, direct neighbor
-    cases[1] = PerfCase { src_chip: 0, src_lx: 1, src_ly: 0, dst_chip: 0, dst_lx: 2, dst_ly: 0, hops: 1 };
-    // (2) Same chip, distant grid (Manhattan distance 6: (0,1) -> (5,0); avoids (0,0) upper-router reserved coord)
-    cases[2] = PerfCase { src_chip: 0, src_lx: 0, src_ly: 1, dst_chip: 0, dst_lx: 5, dst_ly: 0, hops: 6 };
-    // (3) Cross-chip via hierarchical interconnect: Chip0(1,0) -> Chip1(1,0) [abs (7,0)]
-    cases[3] = PerfCase { src_chip: 0, src_lx: 1, src_ly: 0, dst_chip: 1, dst_lx: 1, dst_ly: 0, hops: 5 };
-
-    function Location absLoc(UInt#(4) chip, UInt#(4) lx, UInt#(4) ly);
+    // Compile-time static node lookup (avoids O(N_nodes) runtime 4130-bit interface mux trees in bsc!)
+    function Location staticAbsLoc(Integer chip, Integer lx, Integer ly);
         XLoc base_x = (chip == 0) ? 0 : fromInteger(chip_stride);
-        return Location { x: base_x + zeroExtend(lx), y: zeroExtend(ly) };
+        return Location { x: base_x + fromInteger(lx), y: fromInteger(ly) };
     endfunction
 
-    function HybridTransportNode#(HybridSystemSourceSlots) getNode(UInt#(4) chip, UInt#(4) lx, UInt#(4) ly);
+    function HybridTransportNode#(HybridSystemSourceSlots) staticNode(Integer chip, Integer lx, Integer ly);
         return (chip == 0) ? chip0_nodes[ly][lx] : chip1_nodes[0][lx];
     endfunction
 
@@ -230,22 +221,12 @@ module mkPrivateLinkPerfTest(Empty);
         $finish(1);
     endrule
 
-    PerfCase c = cases[cur_case < 4 ? cur_case : 0];
-    Location src_loc = absLoc(c.src_chip, c.src_lx, c.src_ly);
-    Location dst_loc = absLoc(c.dst_chip, c.dst_lx, c.dst_ly);
-    GlobalPortID cur_id = GlobalPortID {
-        sid: StreamID { id: zeroExtend(cur_case) + 1, compute_type: ComputeType_CU },
-        pid: 0
-    };
-
     // Participating source nodes: Chip0(1,0), Chip0(0,1)
-    Vector#(2, Tuple3#(UInt#(4), UInt#(4), UInt#(4))) src_coords = newVector;
-    src_coords[0] = tuple3(0, 1, 0);
-    src_coords[1] = tuple3(0, 0, 1);
-
     for (Integer i = 0; i < 2; i = i + 1) begin
-        match {.sc, .sx, .sy} = src_coords[i];
-        let snode = getNode(sc, sx, sy);
+        Integer sc = 0;
+        Integer sx = (i == 0) ? 1 : 0;
+        Integer sy = (i == 0) ? 0 : 1;
+        let snode = staticNode(sc, sx, sy);
         rule drain_response;
             ChannelMessage cm = unpack(snode.sources[0].response.dataout);
             if (cm.body matches tagged Tag_Response .r) begin
@@ -259,16 +240,12 @@ module mkPrivateLinkPerfTest(Empty);
     end
 
     // Participating destination nodes: Chip0(1,0), Chip0(2,0), Chip0(5,0), Chip1(1,0)
-    Vector#(4, Tuple3#(UInt#(4), UInt#(4), UInt#(4))) dst_coords = newVector;
-    dst_coords[0] = tuple3(0, 1, 0);
-    dst_coords[1] = tuple3(0, 2, 0);
-    dst_coords[2] = tuple3(0, 5, 0);
-    dst_coords[3] = tuple3(1, 1, 0);
-
     for (Integer i = 0; i < 4; i = i + 1) begin
-        match {.dc, .dx, .dy} = dst_coords[i];
-        let dnode = getNode(dc, dx, dy);
-        Location dloc = absLoc(dc, dx, dy);
+        Integer dc = (i == 3) ? 1 : 0;
+        Integer dx = (i == 0) ? 1 : ((i == 1) ? 2 : ((i == 2) ? 5 : 1));
+        Integer dy = 0;
+        let dnode = staticNode(dc, dx, dy);
+        Location dloc = staticAbsLoc(dc, dx, dy);
         rule answer_request;
             ChannelMessage cm = unpack(dnode.destinations[0].requests.dataout);
             if (cm.body matches tagged Tag_Request .r) begin
@@ -288,81 +265,101 @@ module mkPrivateLinkPerfTest(Empty);
         endrule
     end
 
-    rule do_open (phase == 0 && cur_case < 4);
-        let snode = getNode(c.src_chip, c.src_lx, c.src_ly);
-        snode.sources[0].open(dst_loc, cur_id, 1, zeroExtend(cur_case));
-        open_cc <= cycle;
-        sent <= 0;
-        received <= 0;
-        phase <= 1;
-    endrule
+    // Four sequential benchmark settings (0..3), statically bound per case:
+    //   (0) Same chip, self-loopback:      Chip0(1,0) -> Chip0(1,0), 0 hops
+    //   (1) Same chip, direct neighbor:    Chip0(1,0) -> Chip0(2,0), 1 hop
+    //   (2) Same chip, distant grid:       Chip0(0,1) -> Chip0(5,0), 6 hops
+    //   (3) Cross-chip via upper router:   Chip0(1,0) -> Chip1(1,0), 5 hops
+    for (Integer k = 0; k < 4; k = k + 1) begin
+        Integer sc_k   = 0;
+        Integer sx_k   = (k == 2) ? 0 : 1;
+        Integer sy_k   = (k == 2) ? 1 : 0;
+        Integer dc_k   = (k == 3) ? 1 : 0;
+        Integer dx_k   = (k == 0) ? 1 : ((k == 1) ? 2 : ((k == 2) ? 5 : 1));
+        Integer dy_k   = 0;
+        Integer hops_k = (k == 0) ? 0 : ((k == 1) ? 1 : ((k == 2) ? 6 : 5));
 
-    rule do_inject (phase == 1 && cur_case < 4 && sent < total_msgs);
-        let snode = getNode(c.src_chip, c.src_lx, c.src_ly);
-        ChannelMessage cm = ChannelMessage {
-            id: cur_id,
-            body: tagged Tag_Data tuple3(tagged Tag_Scalar unpack(truncate(pack(sent))), 0, 0)
+        let snode_k = staticNode(sc_k, sx_k, sy_k);
+        let dnode_k = staticNode(dc_k, dx_k, dy_k);
+        Location src_loc_k = staticAbsLoc(sc_k, sx_k, sy_k);
+        Location dst_loc_k = staticAbsLoc(dc_k, dx_k, dy_k);
+        GlobalPortID id_k = GlobalPortID {
+            sid: StreamID { id: fromInteger(k + 1), compute_type: ComputeType_CU },
+            pid: 0
         };
-        if (sent == num_tiles) cm.body = tagged Tag_EndToken;
-        snode.sources[0].put(pack(cm));
-        if (sent == 0) first_send_cc <= cycle;
-        sent <= sent + 1;
-    endrule
 
-    rule do_consume (phase == 1 && cur_case < 4 && received < total_msgs);
-        let dnode = getNode(c.dst_chip, c.dst_lx, c.dst_ly);
-        ChannelMessage cm = unpack(dnode.destinations[0].data_out.dataout);
-        if (cm.id != cur_id) begin
-            $display("FAIL case=%0d payload id mismatch", cur_case);
-            $finish(1);
-        end
-        if (received == num_tiles) begin
-            if (cm.body != tagged Tag_EndToken) begin
-                $display("FAIL case=%0d expected EndToken at idx %0d", cur_case, received);
+        rule do_open (phase == 0 && cur_case == fromInteger(k));
+            snode_k.sources[0].open(dst_loc_k, id_k, 1, fromInteger(k));
+            open_cc <= cycle;
+            sent <= 0;
+            received <= 0;
+            phase <= 1;
+        endrule
+
+        rule do_inject (phase == 1 && cur_case == fromInteger(k) && sent < total_msgs);
+            ChannelMessage cm = ChannelMessage {
+                id: id_k,
+                body: tagged Tag_Data tuple3(tagged Tag_Scalar unpack(truncate(pack(sent))), 0, 0)
+            };
+            if (sent == num_tiles) cm.body = tagged Tag_EndToken;
+            snode_k.sources[0].put(pack(cm));
+            if (sent == 0) first_send_cc <= cycle;
+            sent <= sent + 1;
+        endrule
+
+        rule do_consume (phase == 1 && cur_case == fromInteger(k) && received < total_msgs);
+            ChannelMessage cm = unpack(dnode_k.destinations[0].data_out.dataout);
+            if (cm.id != id_k) begin
+                $display("FAIL case=%0d payload id mismatch", k);
                 $finish(1);
             end
-            end_recv_cc <= cycle;
-            phase <= 2;
-        end else begin
-            if (cm.body matches tagged Tag_Data {.d, .st, .tst}) begin
-                if (d matches tagged Tag_Scalar .v) begin
-                    if (pack(v) != truncate(pack(received))) begin
-                        $display("FAIL case=%0d payload mismatch at idx %0d", cur_case, received);
+            if (received == num_tiles) begin
+                if (cm.body != tagged Tag_EndToken) begin
+                    $display("FAIL case=%0d expected EndToken at idx %0d", k, received);
+                    $finish(1);
+                end
+                end_recv_cc <= cycle;
+                phase <= 2;
+            end else begin
+                if (cm.body matches tagged Tag_Data {.d, .st, .tst}) begin
+                    if (d matches tagged Tag_Scalar .v) begin
+                        if (pack(v) != truncate(pack(received))) begin
+                            $display("FAIL case=%0d payload mismatch at idx %0d", k, received);
+                            $finish(1);
+                        end
+                    end else begin
+                        $display("FAIL case=%0d non-scalar data at idx %0d", k, received);
                         $finish(1);
                     end
                 end else begin
-                    $display("FAIL case=%0d non-scalar data at idx %0d", cur_case, received);
+                    $display("FAIL case=%0d early EndToken at idx %0d", k, received);
                     $finish(1);
                 end
-            end else begin
-                $display("FAIL case=%0d early EndToken at idx %0d", cur_case, received);
-                $finish(1);
+                if (received == 0) first_recv_cc <= cycle;
+                if (received == num_tiles - 1) last_recv_cc <= cycle;
             end
-            if (received == 0) first_recv_cc <= cycle;
-            if (received == num_tiles - 1) last_recv_cc <= cycle;
-        end
-        received <= received + 1;
-        dnode.destinations[0].data_out.ack;
-    endrule
+            received <= received + 1;
+            dnode_k.destinations[0].data_out.ack;
+        endrule
 
-    rule do_report (phase == 2 && cur_case < 4 &&
-                    getNode(c.src_chip, c.src_lx, c.src_ly).endpoints_idle &&
-                    getNode(c.dst_chip, c.dst_lx, c.dst_ly).endpoints_idle);
-        UInt#(32) setup_and_first_lat = first_recv_cc - open_cc;
-        UInt#(32) data_lat = first_recv_cc - first_send_cc;
-        UInt#(32) steady_span = last_recv_cc - first_recv_cc;
-        UInt#(32) total_span = end_recv_cc - open_cc;
-        $display("PRIVATELINK_PERF setting=%0d src=%0d,%0d dst=%0d,%0d hops=%0d tiles=%0d open_cc=%0d first_send_cc=%0d first_recv_cc=%0d last_recv_cc=%0d end_recv_cc=%0d setup_and_first_lat=%0d data_lat=%0d steady_span=%0d total_span=%0d",
-            cur_case, src_loc.x, src_loc.y, dst_loc.x, dst_loc.y, c.hops, num_tiles,
-            open_cc, first_send_cc, first_recv_cc, last_recv_cc, end_recv_cc,
-            setup_and_first_lat, data_lat, steady_span, total_span);
-        if (cur_case == 3) begin
-            phase <= 3;
-        end else begin
-            cur_case <= cur_case + 1;
-            phase <= 0;
-        end
-    endrule
+        rule do_report (phase == 2 && cur_case == fromInteger(k) &&
+                        snode_k.endpoints_idle && dnode_k.endpoints_idle);
+            UInt#(32) setup_and_first_lat = first_recv_cc - open_cc;
+            UInt#(32) data_lat = first_recv_cc - first_send_cc;
+            UInt#(32) steady_span = last_recv_cc - first_recv_cc;
+            UInt#(32) total_span = end_recv_cc - open_cc;
+            $display("PRIVATELINK_PERF setting=%0d src=%0d,%0d dst=%0d,%0d hops=%0d tiles=%0d open_cc=%0d first_send_cc=%0d first_recv_cc=%0d last_recv_cc=%0d end_recv_cc=%0d setup_and_first_lat=%0d data_lat=%0d steady_span=%0d total_span=%0d",
+                k, src_loc_k.x, src_loc_k.y, dst_loc_k.x, dst_loc_k.y, fromInteger(hops_k), num_tiles,
+                open_cc, first_send_cc, first_recv_cc, last_recv_cc, end_recv_cc,
+                setup_and_first_lat, data_lat, steady_span, total_span);
+            if (k == 3) begin
+                phase <= 3;
+            end else begin
+                cur_case <= fromInteger(k + 1);
+                phase <= 0;
+            end
+        endrule
+    end
 
     rule do_finish (phase == 3);
         $display("PASS mkPrivateLinkPerfTest");

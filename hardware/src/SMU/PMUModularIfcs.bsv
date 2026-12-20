@@ -43,8 +43,8 @@ import MemoryBackendIfc::*;
 
 typedef 1152 LOCAL_BANK_HANDLES;
 typedef 512  LINK_TLB_ENTRIES;
-typedef 32   VTM_ROB_SLOTS;
-typedef 16   VTM_CH_ROB_SLOTS;
+typedef 48   VTM_ROB_SLOTS;
+typedef 32   VTM_CH_ROB_SLOTS;
 
 // Self-describing page handle: names either a local BankHandle (x==px && y==py)
 // or any remote donor lease (x, y, vp) at arbitrary BFS_DEPTH = 1..64.
@@ -54,8 +54,8 @@ typedef Bit#(11)    BankHandle;    // Local 0..1151 physical page index in BankS
 typedef Bit#(9)     LinkTlbIdx;    // 0..511 Active Link-TLB index
 typedef Bit#(3)     FrameOffset;   // 0..7 (FRAMES_PER_SET = 8)
 typedef Bit#(3)     EvictPri;      // 0..7 (7 = pinned / non-evictable)
-typedef Bit#(5)     RobTag;        // [4] = 0: CH_MODE (0..15), 1: CH_IO (16..31)
-typedef Bit#(4)     ChRobSlot;     // Per-channel 16-slot ROB index (0..15)
+typedef Bit#(6)     RobTag;        // [5] = 0: CH_MODE (0..31), [5:4] = 2'b10: CH_IO (32..47)
+typedef Bit#(5)     ChRobSlot;     // CH_MODE 32-slot ROB index (0..31)
 
 typedef struct {
     PageHandle  page;
@@ -147,7 +147,7 @@ typedef enum {
 
 function PMUReqDataMsg encodeRemoteDataReq(PMUCoord ox, PMUCoord oy,
                                            PageSlotId slot, RobTag tag);
-    Bit#(8) fl = { 1'b1, 2'b00, tag };
+    Bit#(8) fl = { 1'b1, 1'b0, tag };
     VPStorageLoc loc = VPStorageLoc {
         x: slot.page.x, y: slot.page.y, vp: slot.page.vp, idx: unpack(slot.offset)
     };
@@ -177,7 +177,7 @@ function Bool decodeRemoteFooterReqIsIO(MsgReqLoad req);
 endfunction
 
 function RobTag decodeRemoteReqRobTag(MsgReqLoad req);
-    return pack(req.frame_limit)[4:0];
+    return pack(req.frame_limit)[5:0];
 endfunction
 
 function PMUNocMsg encodeRemoteLoadRsp(PMUCoord donor_x, PMUCoord donor_y,
@@ -194,7 +194,7 @@ function PMUNocMsg encodeRemoteLoadRsp(PMUCoord donor_x, PMUCoord donor_y,
     };
     return PMUNocMsg {
         hdr: mkHdr(donor_x, donor_y, cli_x, cli_y),
-        operation: NocData,
+        operation: (tag[5] == 1'b1) ? NocAccumUpdate : NocData,
         needs_successor: (tag[4] == 1'b1),
         is_load: True,
         body: MsgStoreLoad {
@@ -244,7 +244,8 @@ function Bool decodeRemoteFooterRspIsIO(PMUNocMsg msg);
 endfunction
 
 function RobTag decodeRemoteRspRobTag(PMUNocMsg msg);
-    return { pack(msg.needs_successor), pack(msg.body.store_rank)[3:0] };
+    Bit#(1) b5 = (msg.operation == NocAccumUpdate) ? 1'b1 : 1'b0;
+    return { b5, pack(msg.needs_successor), pack(msg.body.store_rank)[3:0] };
 endfunction
 
 function PageFooterRsp decodeRemoteRspFooter(PMUNocMsg msg);
@@ -960,7 +961,7 @@ interface VPDescriptorCoreIfc;
     method Action close_open_tail(TaggedPage tail_page, FrameOffset tail_idx);
     method Action install_refilled_footer(PageFooterRspBits rsp_bits);
     method Action notify_page_retired(PageHandle retired_page);
-    (* always_ready *) method Bool is_page_cached(PageHandle page);
+    (* always_ready *) method Tuple3#(Bool, Bool, PageHandle) lookup_cached_link(PageHandle page);
     (* always_ready *) method VPTraverseResBits traverse_next(PageSlotId slot);
     method Action reset_descriptors();
 endinterface

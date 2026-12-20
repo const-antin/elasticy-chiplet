@@ -548,7 +548,7 @@ module mkHybridVCRouterCoreImpl#(Bool bypassInputs, Location initial_location)(H
     Vector#(HybridUpperRouterInputs, RWire#(HybridDataFlit)) heads <- replicateM(mkRWire);
     Vector#(HybridUpperRouterOutputs, RWire#(Tuple2#(HybridUpperInputIndex, HybridDataFlit))) selected <- replicateM(mkRWire);
     Vector#(HybridUpperRouterOutputs, RWire#(HybridUpperInputIndex)) selected_index <- replicateM(mkRWire);
-    Vector#(HybridUpperRouterOutputs, Vector#(HybridUpperRouterInputs, Wire#(Bool))) eligible_head <- replicateM(replicateM(mkDWire(False)));
+    Vector#(HybridUpperRouterInputs, Wire#(HybridDirection)) head_routes <- replicateM(mkDWire(HLocal));
     Vector#(HybridUpperRouterOutputs, PulseWire) committed <- replicateM(mkPulseWire);
     Vector#(HybridUpperRouterOutputs, Reg#(HybridUpperInputIndex)) turn <- replicateM(mkReg(0));
 
@@ -641,12 +641,23 @@ module mkHybridVCRouterCoreImpl#(Bool bypassInputs, Location initial_location)(H
         endrule
     end
 
-    for (Integer o = 0; o < valueOf(HybridUpperRouterOutputs); o = o + 1) begin
+    rule decode_head_routes;
         for (Integer i = 0; i < valueOf(HybridUpperRouterInputs); i = i + 1) begin
-            rule candidate;
+            let f = fromMaybe(?, heads[i].wget);
+            head_routes[i] <= hybridUpperRoute(location, f.key.target, False);
+        end
+    endrule
+
+    for (Integer o = 0; o < valueOf(HybridUpperRouterOutputs); o = o + 1) begin
+        rule arbitrate;
+            Bit#(HybridUpperRouterInputs) eligible = 0;
+            Bit#(HybridUpperRouterInputs) after_turn = 0;
+            // Two linear priority encoders implement circular priority. Keeping
+            // the flit out of the encoder avoids duplicating wide payload muxes.
+            for (Integer i = valueOf(HybridUpperRouterInputs) - 1; i >= 0; i = i - 1) begin
                 let head = heads[i].wget;
                 let f = fromMaybe(?, head);
-                HybridDirection route = hybridUpperRoute(location, f.key.target, False);
+                HybridDirection route = head_routes[i];
                 Bool executable = False;
                 if (i >= valueOf(HybridMeshPorts)*valueOf(HybridDataVCs) || legalHybridTurn(i/valueOf(HybridDataVCs),o)) begin
                     if (o < valueOf(HybridMeshPorts))
@@ -659,27 +670,19 @@ module mkHybridVCRouterCoreImpl#(Bool bypassInputs, Location initial_location)(H
                         executable = route==HLocal && f.key.target_port.pid==fromInteger(lp) && owns && ready;
                     end
                 end
-                eligible_head[o][i] <= isValid(head) && executable;
-            endrule
-        end
-        rule arbitrate;
-            Bit#(HybridUpperRouterInputs) eligible = 0;
-            Bit#(HybridUpperRouterInputs) after_turn = 0;
-            // Two linear priority encoders implement circular priority. Keeping
-            // the flit out of the encoder avoids duplicating wide payload muxes.
-            for (Integer i = valueOf(HybridUpperRouterInputs) - 1; i >= 0; i = i - 1) begin
-                eligible[i] = pack(eligible_head[o][i]);
-                after_turn[i] = eligible[i] & pack(fromInteger(i) >= turn[o]);
+                Bool elig_i = isValid(head) && executable;
+                eligible[i] = pack(elig_i);
+                after_turn[i] = pack(elig_i) & pack(fromInteger(i) >= turn[o]);
             end
             let choices = after_turn != 0 ? after_turn : eligible;
             HybridUpperInputIndex source = truncate(countZerosLSB(choices));
             if (choices != 0) selected_index[o].wset(source);
         endrule
         rule select_payload (selected_index[o].wget matches tagged Valid .source);
-            Vector#(HybridUpperRouterInputs, HybridDataFlit) values = newVector;
+            Vector#(HybridUpperRouterInputs, Bit#(SizeOf#(HybridDataFlit))) values = newVector;
             for (Integer i = 0; i < valueOf(HybridUpperRouterInputs); i = i + 1)
-                values[i] = fromMaybe(?, heads[i].wget);
-            selected[o].wset(tuple2(source, values[source]));
+                values[i] = pack(fromMaybe(?, heads[i].wget));
+            selected[o].wset(tuple2(source, unpack(values[source])));
         endrule
         rule advance_turn (committed[o] &&& selected[o].wget matches tagged Valid {.source, .f});
             turn[o] <= source == fromInteger(valueOf(HybridUpperRouterInputs) - 1) ? 0 : source + 1;

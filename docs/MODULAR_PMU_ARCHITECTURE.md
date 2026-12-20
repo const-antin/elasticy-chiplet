@@ -23,7 +23,7 @@ This architecture decomposes the PMU into **9 monomorphic `(* synthesize *)` mod
 
 ### 2. Pass-Through Wrapper Shell $\rightarrow$ Co-Located GoF Mediator / Facade (`mkSynthBSV_PMU`)
 - **Baseline Coupling**: `SynthBSV_PMU.bsv` acted primarily as a wire-forwarding wrapper (`64 / 78 = 82.1%` shallow wire pass-throughs, Ousterhout depth `0.66`, `138` explicit wires across `BSV_PMU` + `SynthBSV_PMU`), exporting rule-driven combinational wires (`capacity_final_read`) across module boundaries.
-- **Modular Resolution**: `mkSynthBSV_PMU` co-locates unbuffered `CommitIfc` handshake timing, GH #75 same-cycle `canon_rank_count` chunk/tile capacity refunds (with non-collapsing `drain_retire_q` `SmallPool` refunds and `rg_rob_cnt < 8` final-chunk retirement gating), and a collision-free **`8,192`-page sequential ordinal page-link LUTRAM (`accum_seq_pg_rf`)** for multi-donor grouped accumulation directly with passive `[0] value < [1] Action` synthesized child servers (`99.85%` method `CF-Ratio`, `0` cross-boundary rule-driven wires).
+- **Modular Resolution**: `mkSynthBSV_PMU` co-locates unbuffered `CommitIfc` handshake timing, GH #75 same-cycle `canon_rank_count` chunk/tile capacity refunds (with non-collapsing `drain_retire_q` `SmallPool` refunds, non-SRAM chunk-tail un-gating, and `rg_rob_cnt < 8` local-SRAM final-chunk retirement gating), an **8-walker parallel chained Link-TLB footer prefetcher (`canon_footer_walkers`)**, and a collision-free **`8,192`-page sequential ordinal page-link LUTRAM (`accum_seq_pg_rf`)** for multi-donor grouped accumulation directly with passive `[0] value < [1] Action` synthesized child servers (`99.85%` method `CF-Ratio`, `0` cross-boundary rule-driven wires).
 
 ### 3. Replicated Mapping State & Shared BRAM Ports $\rightarrow$ Single Source of Truth & Symmetric Server (`mkPhysicalTileBankServer`)
 - **Baseline Coupling**: Six overlapping page tables (`v2p_A`, `v2p_B`, `v2p_C`, `shared_pages`, `shared_remote_pages`, `rt_pg_table`) and up to `35` writer rules per state element (`16` rules on `freelist`, `11` on `mem_bram.portA`/`portB` behind `3`-deep `mkBRAM2Server` adapters) caused `portA` read/write contention (`0.50 tile/cc` `fifo_replay` and the `cc=30002` `mkIOPrefetchTwoNeighborsTest` adapter overrun).
@@ -31,11 +31,11 @@ This architecture decomposes the PMU into **9 monomorphic `(* synthesize *)` mod
 
 ### 4. Coordinate Visibility & Remote Link Chasing $\rightarrow$ GoF Virtual Proxy + Link-TLB & Donor `BankPageFooter`
 - **Baseline Coupling**: `NEXT_SET` page links resided in remote donor `mem_np` tables updated over an out-of-band `out_upd` control channel (plus `2` dedicated off-chip link BRAMs `oc_nk_bram` and `oc_np_bram`), serializing cross-page neighbor reads (`RTT + 6 cc` per 8-tile page = `0.13–0.50 tiles/cc`) and cross-page mode neighbor writes (`0.33–0.69 tiles/cc`).
-- **Modular Resolution**: `mkWriteAG` and `mkReadAG` operate purely over `PageSlotId` (`100%` method `CF`, write fan-in `1.00`). `mkPhysicalTileBankServer` stores an in-band **`BankPageFooter`** per physical page (`1,152` entries, eliminating both off-chip link BRAMs and cross-VC link races), cached client-side in an `O(1)` **`2,048`-entry (`4 x 512`) Link-TLB** in `mkVPDescriptorCore` (with 0-write-port `rg_way_valid[4]` retirement bitvectors) and a **`512`-entry Link-TLB** in `mkOoOPrefetchAG`, paired with `mkVirtualSpillClient`'s **`16`-page (`128`-tile) `mode_ready_q` lease cushion** (with multi-reply `RspSpace(Yes)` harvesting and `II = 1` local-lease pipelining), `bank_ready`-gated 1-cycle-adjusted local allocation headroom snapshots (preventing false neighbor spills at startup or across synthesized boundaries), `hasRemoteAccumHazard` remote RMW read-after-write ordering, same-cycle link+write dual-pop rings, and **32-slot O(1) `RobTag` Reorder Buffer** (`1.00 tile/cc` for `RTT <= 16 cc`).
+- **Modular Resolution**: `mkWriteAG` and `mkReadAG` operate purely over `PageSlotId` (`100%` method `CF`, write fan-in `1.00`). `mkPhysicalTileBankServer` stores an in-band **`BankPageFooter`** per physical page (`1,152` entries, eliminating both off-chip link BRAMs and cross-VC link races), cached client-side in an `O(1)` **`2,048`-entry (`4 x 512`) Link-TLB** in `mkVPDescriptorCore` (with 0-write-port `rg_way_valid[4]` retirement bitvectors and 0-extra-port `lookup_cached_link` chaining) and a **`512`-entry Link-TLB** in `mkOoOPrefetchAG`, paired with `mkVirtualSpillClient`'s **`16`-page (`128`-tile) `mode_ready_q` lease cushion** (with multi-reply `RspSpace(Yes)` harvesting and `II = 1` local-lease pipelining), `bank_ready`-gated 1-cycle-adjusted local allocation headroom snapshots (preventing false neighbor spills at startup or across synthesized boundaries), `hasRemoteAccumHazard` remote RMW read-after-write ordering, same-cycle link+write dual-pop rings, footer-first `mesh_req_data_q` arbitration, and a **`48`-slot (`32` `CH_MODE` + `16` `CH_IO`) O(1) `RobTag` Reorder Buffer** (`1.00 tile/cc` across `1..4` mesh hops, `RTT <= 32 cc`, in the same single `RAM64` 6-LUT FPGA depth).
 
 ### 5. Shared Reset & Single-Channel ROB Lifetimes $\rightarrow$ 3 Disjoint Reset Domains & `CH_MODE` / `CH_IO` Split
 - **Baseline Coupling**: Mode reconfiguration, persistent 16-context OoO IO prefetching, and neighbor donor hosting lived in one module scope, and sharing one ROB channel between `fifo_replay` (producer) and Mode Read (consumer) risked HoL deadlock at `storage_limit = 2`.
-- **Modular Resolution**: Separate **Reset Domain A** (reconfigurable Mode Frontend & Retile stage), **Reset Domain B** (persistent `mkOoOPrefetchAG` owning all 16 OoO contexts, `Total` `K=0` and `Total - K` quotas, `25%` Order-0 reserve, and `128`-entry `ooo_prev_sram` dynamic OoO tail-drop/rewind), and **Reset Domain C** (persistent `mkVirtualSpillClient`, `mkPhysicalTileBankServer`, `mkPMUSpillMeshRouter`), with ROB slots partitioned into **`CH_MODE[0..15]`** and **`CH_IO[16..31]`** (`calcModeVtmInflightZero` strictly isolated to `CH_MODE`).
+- **Modular Resolution**: Separate **Reset Domain A** (reconfigurable Mode Frontend & Retile stage), **Reset Domain B** (persistent `mkOoOPrefetchAG` owning all 16 OoO contexts, `Total` `K=0` and `Total - K` quotas, `25%` Order-0 reserve, and `128`-entry `ooo_prev_sram` dynamic OoO tail-drop/rewind), and **Reset Domain C** (persistent `mkVirtualSpillClient`, `mkPhysicalTileBankServer`, `mkPMUSpillMeshRouter`), with ROB slots partitioned into **`CH_MODE[0..31]`** (`32` slots covering `1..4`-hop mesh RTT) and **`CH_IO[32..47]`** (`calcModeVtmInflightZero` strictly isolated to `CH_MODE`).
 
 ### 6. Storage-Coupled Transpose Rules $\rightarrow$ Composable GoF Pipe-and-Filter (`mkDiagonalTranspose32Stage`)
 - **Baseline Coupling**: Wiring 32-slot diagonal transpose directly into `mem_bram` rules required a separate `rt_pg_table`, collided with `store_fifo_data` on `portB`, and bypassed 3-tier neighbor spill.
@@ -66,7 +66,7 @@ flowchart TD
     end
 
     subgraph DOM_C["Reset Domain C — Persistent Virtual Proxy, Symmetric Bank & Mesh Plane (Survives Mode reconfigure)"]
-        VSC["6. mkVirtualSpillClient (* synthesize *)<br/>Self-Describing PageHandle(x,y,vp) Proxy + 1-cc Headroom & RemoteRMW Hazard + Dual-Pop Rings + 32-Slot RobTag ROB"]
+        VSC["6. mkVirtualSpillClient (* synthesize *)<br/>Self-Describing PageHandle(x,y,vp) Proxy + 1-cc Headroom & RemoteRMW Hazard + Dual-Pop Rings + 48-Slot (32 Mode + 16 IO) RobTag ROB"]
         PBS["7. mkPhysicalTileBankServer (* synthesize *)<br/>BRAM_DUAL_PORT mem_bram (portA=Wr, portB=1-cc Rd) + oc_bram + 1,152 bank_map & BankPageFooter + II=1.0 6-Op AtomicRMWUnit"]
         RTR["8. mkPMUSpillMeshRouter (* synthesize *)<br/>Hole-Aware XY + Canonical XY Spanning-Tree ReqSpace (BFS_DEPTH = 1..64, 0 3^D Storm)"]
     end
@@ -75,8 +75,8 @@ flowchart TD
     TOP <-->|"peek_issue / commit_issue / on_retire"| RAG
     TOP <-->|"traverse_next / write_slot / refill"| VPD
     TOP <-->|"VTMStreamBeatBits"| RT32
-    TOP <-->|"portMode (CH_MODE 0..15)"| VSC
-    OOO <-->|"Connectable: portIO (CH_IO 16..31)"| VSC
+    TOP <-->|"portMode (CH_MODE 0..31)"| VSC
+    OOO <-->|"Connectable: portIO (CH_IO 32..47)"| VSC
     VSC <-->|"Connectable: portL (BankHandle 0..1151)"| PBS
     VSC <-->|"Connectable: clientPort"| RTR
     RTR <-->|"Connectable: donorPort <-> portN"| PBS
@@ -96,9 +96,9 @@ flowchart BT
     P5["Phi = 5: Donor Reply Staging Queue (Pre-Reserved Before portB Issue)"]
     P6["Phi = 6: ReqData Mesh & Donor Read Queue"]
     P7["Phi = 7.3..7.0: Canonical XY Spanning-Tree ReqSpace(d=1..D) -> RspSpace(d=D..1) -> Surplus Dealloc(Phi 2)"]
-    P80["Phi = 8.0: CH_MODE ROB[0..15] -> mkDiagonalTranspose32Stage -> data_out"]
-    P81["Phi = 8.1: Mode Store-Side (canon_rank_count Gate + mode_ready_q[8])"]
-    P82["Phi = 8.2: CH_IO ROB[16..31] (Disjoint Ring: !replay -> fifo_data_out; replay -> Phi 8.1)"]
+    P80["Phi = 8.0: CH_MODE ROB[0..31] -> mkDiagonalTranspose32Stage -> data_out"]
+    P81["Phi = 8.1: Mode Store-Side (canon_rank_count Gate + mode_ready_q[16])"]
+    P82["Phi = 8.2: CH_IO ROB[32..47] (Disjoint Ring: !replay -> fifo_data_out; replay -> Phi 8.1)"]
     P83["Phi = 8.3: OoO IO Ingest & Local-Only ooo_prev_sram Tail-Drop -> Phi 0"]
 
     P1 --> P0
@@ -121,27 +121,27 @@ flowchart BT
 ```mermaid
 sequenceDiagram
     participant AG as mkWriteAG / mkReadAG
-    participant TLB as 512-Entry Link-TLB (VPDesc / OoOAG)
+    participant TLB as 2,048-Entry Link-TLB (VPDesc) / 512 (OoOAG)
     participant VSC as mkVirtualSpillClient (CH_MODE / CH_IO)
     participant RTR as mkPMUSpillMeshRouter (XY Spanning-Tree)
     participant DNR as Donor mkPhysicalTileBankServer (1..D Hops)
 
-    Note over VSC,DNR: Background Multi-Hop Lease Cushion (mode_ready_q[8] / io_ready_q)
+    Note over VSC,DNR: Background Multi-Hop Lease Cushion (mode_ready_q[16] / io_ready_q)
     VSC->>RTR: ReqSpace(d=1) -> Origin fans out {E, W, N, S}
     RTR->>DNR: E/W transit fans out {same X, N, S}; N/S transit fans out {same Y} (<=1 visit/node)
     DNR-->>VSC: RspSpace(Yes: PageHandle={dx, dy, donor_vp}); surplus leases -> XY Dealloc
 
     Note over AG,DNR: Full-Rate Pipelined Store & In-Band Footer Link (Dual-Pop II = 1.00)
-    AG->>TLB: Cache active link (prev_page@7 -> next_page@0) in 512-entry Link-TLB
+    AG->>TLB: Cache active link (prev_page@7 -> next_page@0) in 2,048-entry 4-way Link-TLB
     AG->>VSC: Same-cycle link_or_seal_page(prev_page -> next_page) + write_slot(next_page@0)
     VSC->>DNR: FIFO-ordered noc_out NocClose/Link + NocData updates Donor BankPageFooter in-band
 
-    Note over AG,DNR: Mega-Stream (> 512 Pages = > 4,096 Tiles) Sliding-Window Read at II = 1.00
-    TLB->>VSC: Proactive request_mode_footer(next_page) when chain exceeds 512 cached pages
-    VSC->>DNR: RemoteFooterPrefetchReq (frame_limit=0, RobTag)
+    Note over AG,DNR: Mega-Stream (> 2,048 Pages = > 16,384 Tiles) 8-Walker Chained Drain (II = 1.000..1.096)
+    TLB->>VSC: 8 parallel chained walkers (canon_footer_walkers) prefetch 16-page horizon + 7 lookahead chunks
+    VSC->>DNR: Footer-first RemoteFooterPrefetchReq (frame_limit=0, RobTag)
     DNR-->>TLB: BankPageFooter {has_link, next_ref, link_idx, commit_idx, terminal_none} installed ahead of cursor
-    AG->>VSC: Continuous 1-req/cc issue_mode_read(slot, RobTag 0..15) across multi-hop donors
-    DNR-->>VSC: Out-of-order LoadResp(RobTag) -> O(1) rob_data_rf[RobTag] -> In-order 1.00 tile/cc drain
+    AG->>VSC: Continuous 1-req/cc issue_mode_read(slot, RobTag 0..31) across 1..4-hop donors
+    DNR-->>VSC: Out-of-order LoadResp(RobTag) -> O(1) rob_data_rf[RobTag] -> In-order 0.912..1.000 tile/cc drain
 ```
 
 ---
@@ -198,30 +198,30 @@ Each PMU provides `128` SRAM pages = `1,024` tiles (`0.50 MiB` at BF16 `512 B/ti
 
 ### 5.2 Sustained Fill (`Auffüllen`) & Drain (`Leeren`) Bandwidth and Initiation Interval (`II`) Across Buffered Capacities (`512 -> 41,984` Tiles)
 
-Measured cycle-accurately in Bluesim (`mkPMUMeshFillDrainIIBench` on the `9x9` 2D Mesh with `D = 4` and `mkPMULinearFillDrainIIBench` on the `5x1` 1D Chain, `0` off-chip credits, 100% Fill $\to$ Hold $\to$ 100% Drain, $\text{II} = \text{phase\_cycles} / \text{tiles} = 1 / \text{BW}$, BF16 bandwidth at `1 GHz` = $\text{BW} \times 512\text{ GB/s}$):
+Measured cycle-accurately in Bluesim (`mkPMUMeshFillDrainIIBench` on the `9x9` 2D Mesh with `D = 4` and `mkPMULinearFillDrainIIBench` on the `5x1` 1D Chain, `0` off-chip credits, 100% Fill $\to$ Hold $\to$ 100% Drain, $\text{II} = \text{phase\_cycles} / \text{tiles} = 1 / \text{BW}$, BF16 bandwidth at `1 GHz` = $\text{BW} \times 512\text{ GB/s}$). Combining the **32-slot `CH_MODE` ROB** ($\text{RTT}_{1..4\text{ hops}} \le 32$), **8-walker parallel chained Link-TLB footer prefetching**, **footer-first `mesh_req_data_q` arbitration**, and **non-SRAM chunk-tail un-gating** keeps **Drain-II between `1.000` and `1.096` all the way out to `41,984` tiles (`20.50 MiB` BF16 across `41` PMUs)**:
 
 | Buffered Tiles `N` (`BF16 MiB`, Active PMUs) | Old Monolith Fill BW (`II`) | **Modular 9-Synth Fill BW (`II`)** | Old Monolith Drain BW (`II`) | **Modular 9-Synth Drain BW (`II`)** | Speedup (`Fill` / `Drain`) & Micro-Architectural Regime |
 | :--- | :---: | :---: | :---: | :---: | :--- |
 | **`512` (`0.25 MiB`, `1` Local PMU)** | `1.000 t/cc` (`II = 1.000`) | **`1.000 t/cc` / `512 GB/s` (`II = 1.000`)** | `1.000 t/cc` (`II = 1.000`) | **`1.000 t/cc` / `512 GB/s` (`II = 1.000`)** | **`0` gaps (`wr_cycles = rd_cycles = 512`)** |
 | **`1,024` (`0.50 MiB`, `1` Local PMU `100%`)** | `1.000 t/cc` (`II = 1.000`) | **`1.000 t/cc` / `512 GB/s` (`II = 1.000`)** | `1.000 t/cc` (`II = 1.000`) | **`1.000 t/cc` / `512 GB/s` (`II = 1.000`)** | **100% local SRAM saturation at exact `II = 1.000`** |
-| **`2,560` (`1.25 MiB`, `5` PMUs, Hop 1)** | `0.690 t/cc` (`II = 1.449`) | **`0.940 t/cc` / `481 GB/s` (`II = 1.064`)** | `0.572 t/cc` (`II = 1.749`) | **`0.839 t/cc` / `430 GB/s` (`II = 1.192`)** | **`1.36x` Fill / `1.47x` Drain** (4-cardinal lease harvest) |
-| **`5,120` (`2.50 MiB`, `5` PMUs = full `D=1`)** | `0.625 t/cc` (`II = 1.599`) | **`0.920 t/cc` / `471 GB/s` (`II = 1.087`)** | `0.500 t/cc` (`II = 2.001`) | **`0.799 t/cc` / `409 GB/s` (`II = 1.252`)** | **`1.47x` Fill / `1.60x` Drain** (`0` Link-TLB misses) |
-| **`8,192` (`4.00 MiB`, `9` PMUs, Hop 1..2)** | `0.605 t/cc` (`II = 1.652`) | **`0.913 t/cc` / `468 GB/s` (`II = 1.095`)** | `0.447 t/cc` (`II = 2.235`) | **`0.743 t/cc` / `381 GB/s` (`II = 1.345`)** | **`1.51x` Fill / `1.66x` Drain** (`0` Link-TLB misses) |
-| **`8,960` (`4.38 MiB`, Old PMU `8,968` Wall)** | `0.602 t/cc` (`II = 1.662`) | **`0.912 t/cc` / `467 GB/s` (`II = 1.096`)** | `0.441 t/cc` (`II = 2.268`) | **`0.736 t/cc` / `377 GB/s` (`II = 1.359`)** | **`1.52x` Fill / `1.67x` Drain** (Old PMU fails above `8,968`) |
-| **`13,312` (`6.50 MiB`, `13` PMUs = full `D=2`)** | *FAIL (`> 8,968` VP wall)* | **`0.909 t/cc` / `465 GB/s` (`II = 1.101`)** | *FAIL (`> 8,968` VP wall)* | **`0.684 t/cc` / `350 GB/s` (`II = 1.463`)** | **Full `D=2` diamond stays 100% inside `2,048`-page Link-TLB** |
-| **`16,384` (`8.00 MiB`, `17` PMUs = `2,048` TLB)** | *FAIL (`> 8,968` VP wall)* | **`0.886 t/cc` / `454 GB/s` (`II = 1.128`)** | *FAIL (`> 8,968` VP wall)* | **`0.542 t/cc` / `277 GB/s` (`II = 1.845`)** | **Exact `2,048`-page Link-TLB boundary (`0` cold evictions)** |
-| **`25,600` (`12.50 MiB`, `25` PMUs = full `D=3`)** | *Bounded to `D<=2`* | **`0.616 t/cc` / `315 GB/s` (`II = 1.623`)** | *Bounded to `D<=2`* | **`0.319 t/cc` / `163 GB/s` (`II = 3.136`)** | **3-hop diamond + automatic `BankPageFooter` refills** |
-| **`30,720` (`15.00 MiB`, `31` PMUs, Hop 1..4)** | *Bounded to `D<=2`* | **`0.555 t/cc` / `284 GB/s` (`II = 1.800`)** | *Bounded to `D<=2`* | **`0.268 t/cc` / `137 GB/s` (`II = 3.727`)** | **Matches default `PMU_BFS_DEPTH = 6` `4x4` fabric pool** |
-| **`41,984` (`20.50 MiB`, `41` PMUs = full `D=4`)** | *Bounded to `D<=2`* | **`0.491 t/cc` / `251 GB/s` (`II = 2.038`)** | *Bounded to `D<=2`* | **`0.225 t/cc` / `115 GB/s` (`II = 4.447`)** | **`4.68x` Old max capacity; hot-TLB tail drains at `II ~ 2.0`** |
+| **`2,560` (`1.25 MiB`, `5` PMUs, Hop 1)** | `0.690 t/cc` (`II = 1.449`) | **`0.940 t/cc` / `481 GB/s` (`II = 1.064`)** | `0.572 t/cc` (`II = 1.749`) | **`0.996 t/cc` / `510 GB/s` (`II = 1.004`)** | **`1.36x` Fill / `1.74x` Drain** (`1` single transition gap!) |
+| **`5,120` (`2.50 MiB`, `5` PMUs = full `D=1`)** | `0.625 t/cc` (`II = 1.599`) | **`0.920 t/cc` / `471 GB/s` (`II = 1.087`)** | `0.500 t/cc` (`II = 2.001`) | **`0.998 t/cc` / `511 GB/s` (`II = 1.002`)** | **`1.47x` Fill / `2.00x` Drain** (`1` gap across `5,120` tiles!) |
+| **`8,192` (`4.00 MiB`, `9` PMUs, Hop 1..2)** | `0.605 t/cc` (`II = 1.652`) | **`0.913 t/cc` / `468 GB/s` (`II = 1.095`)** | `0.447 t/cc` (`II = 2.235`) | **`0.998 t/cc` / `511 GB/s` (`II = 1.002`)** | **`1.51x` Fill / `2.23x` Drain** (`2` gaps across `8,192` tiles!) |
+| **`8,960` (`4.38 MiB`, Old PMU `8,968` Wall)** | `0.602 t/cc` (`II = 1.662`) | **`0.912 t/cc` / `467 GB/s` (`II = 1.096`)** | `0.441 t/cc` (`II = 2.268`) | **`0.998 t/cc` / `511 GB/s` (`II = 1.002`)** | **`1.52x` Fill / `2.26x` Drain** (Old PMU fails above `8,968`) |
+| **`13,312` (`6.50 MiB`, `13` PMUs = full `D=2`)** | *FAIL (`> 8,968` VP wall)* | **`0.909 t/cc` / `465 GB/s` (`II = 1.101`)** | *FAIL (`> 8,968` VP wall)* | **`0.996 t/cc` / `510 GB/s` (`II = 1.004`)** | **Full `D=2` diamond drains at `99.6%` of `II = 1.000` line rate!** |
+| **`16,384` (`8.00 MiB`, `17` PMUs = `2,048` TLB)** | *FAIL (`> 8,968` VP wall)* | **`0.886 t/cc` / `454 GB/s` (`II = 1.128`)** | *FAIL (`> 8,968` VP wall)* | **`0.975 t/cc` / `499 GB/s` (`II = 1.026`)** | **Full `2,048`-page Link-TLB drains at `II = 1.026` (`500 GB/s`)** |
+| **`25,600` (`12.50 MiB`, `25` PMUs = full `D=3`)** | *Bounded to `D<=2`* | **`0.616 t/cc` / `315 GB/s` (`II = 1.623`)** | *Bounded to `D<=2`* | **`0.939 t/cc` / `481 GB/s` (`II = 1.065`)** | **8-walker chained footer prefetch hides 3-hop cold-TLB RTT!** |
+| **`30,720` (`15.00 MiB`, `31` PMUs, Hop 1..4)** | *Bounded to `D<=2`* | **`0.555 t/cc` / `284 GB/s` (`II = 1.800`)** | *Bounded to `D<=2`* | **`0.928 t/cc` / `475 GB/s` (`II = 1.077`)** | **Matches default `PMU_BFS_DEPTH = 6` `4x4` fabric pool** |
+| **`41,984` (`20.50 MiB`, `41` PMUs = full `D=4`)** | *Bounded to `D<=2`* | **`0.491 t/cc` / `251 GB/s` (`II = 2.038`)** | *Bounded to `D<=2`* | **`0.912 t/cc` / `467 GB/s` (`II = 1.096`)** | **`4.68x` Old max capacity at `II_drain = 1.096` (`9/8` flit roofline!)** |
 
 ### 5.3 `5x1` 1D Multi-Hop Chain (100% Physical Saturation) & Production `28`-PMU `GRID_N=2` BF16 Fabric
 
 | Topology & `BFS_DEPTH` | Resident Pages / Tiles (`BF16 MiB`) | Monolith Fill (`II`) | **Modular Fill (`II`)** | Monolith Drain (`II`) | **Modular Drain (`II`)** | Gain / Status |
 | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| **`5x1` Chain `D=1` (100% of 2 PMUs)** | `256` pg / `2,048`t (`1.00 MiB`) | `0.711 t/cc` (`1.406`) | **`0.792 t/cc` (`II = 1.262`)** | `0.615 t/cc` (`1.625`) | **`0.907 t/cc` (`II = 1.103`)** | **`1.11x` Fill / `1.47x` Drain** |
-| **`5x1` Chain `D=2` (100% of 3 PMUs)** | `384` pg / `3,072`t (`1.50 MiB`) | `0.661 t/cc` (`1.512`) | `0.569 t/cc` (`II = 1.758`) | `0.511 t/cc` (`1.958`) | **`0.837 t/cc` (`II = 1.195`)** | **`1.64x` faster 2-hop Drain** |
-| **`5x1` Chain `D=3` (100% of 4 PMUs)** | `512` pg / `4,096`t (`2.00 MiB`) | *Bounded to `D<=2`* | **`0.437 t/cc` (`II = 2.287`)** | *Bounded to `D<=2`* | **`0.786 t/cc` (`II = 1.271`)** | **New 3-hop (`II_drain = 1.27`)** |
-| **`5x1` Chain `D=4` (100% of 5 PMUs)** | `640` pg / `5,120`t (`2.50 MiB`) | *Bounded to `D<=2`* | **`0.353 t/cc` (`II = 2.830`)** *(1.000 buf)* | *Bounded to `D<=2`* | **`0.738 t/cc` (`II = 1.355`)** | **New 4-hop (`II_drain = 1.36`)** |
+| **`5x1` Chain `D=1` (100% of 2 PMUs)** | `256` pg / `2,048`t (`1.00 MiB`) | `0.711 t/cc` (`1.406`) | **`0.792 t/cc` (`II = 1.262`)** | `0.615 t/cc` (`1.625`) | **`0.995 t/cc` (`II = 1.005`)** | **`1.11x` Fill / `1.62x` Drain (`1` gap)** |
+| **`5x1` Chain `D=2` (100% of 3 PMUs)** | `384` pg / `3,072`t (`1.50 MiB`) | `0.661 t/cc` (`1.512`) | `0.569 t/cc` (`II = 1.758`) | `0.511 t/cc` (`1.958`) | **`0.995 t/cc` (`II = 1.005`)** | **`1.95x` faster 2-hop Drain (`2` gaps)** |
+| **`5x1` Chain `D=3` (100% of 4 PMUs)** | `512` pg / `4,096`t (`2.00 MiB`) | *Bounded to `D<=2`* | **`0.437 t/cc` (`II = 2.287`)** | *Bounded to `D<=2`* | **`0.996 t/cc` (`II = 1.004`)** | **New 3-hop (`II_drain = 1.004`, `3` gaps)** |
+| **`5x1` Chain `D=4` (100% of 5 PMUs)** | `640` pg / `5,120`t (`2.50 MiB`) | *Bounded to `D<=2`* | **`0.353 t/cc` (`II = 2.830`)** *(1.000 buf)* | *Bounded to `D<=2`* | **`0.996 t/cc` (`II = 1.004`)** | **New 4-hop (`II_drain = 1.004`, `4` gaps)** |
 | **`GRID_N=2` `28`-PMU BF16 (`D=2 / 4 / 8`)** | `768` / `1,920` / **`3,328` pg (`13.00 MiB`)** | *FAIL @ `cc=21025` (`2.82 MiB`)* | **PASS (`6,144` / `15,360` / `26,624`t)** | — | — | **`4.60x` production BF16 capacity** |
 
 ---
@@ -261,7 +261,7 @@ Decomposing the single `199–211 MB` `mkSynthBSV_PMU.cxx` file into 9 compact s
 | `PMUModularIfcs.bsv` + `PMUPatternCore.bsv` | `1,364` / `1,082` | *(types + `Connectable`)* | — | — | — | — | **`0`** | *(monomorphic boundary glue)* | — |
 | `1. mkPhysicalTileBankServer` | `1,607` / `1,410` | `11` / `49` | `79` (`1 C` / `78 SB`) | `95.54%` / **`98.89%`** | `43` / `10.27` | **`2` / `1.04` (`3.9%`)** | **`0`** | `82` / `32,585 b` | `33.55` / **`513.12 KiB`** *(0 Link BRAMs)* |
 | `2. mkPMUSpillMeshRouter` | `789` / `664` | `7` / `71` | `11` (`0 C` / `11 SB`) | `99.63%` / **`99.72%`** | `15` / `6.00` | **`2` / `1.03` (`2.9%`)** | **`0`** | `36` / `401 b` | `0.00` / `0.00 KiB` |
-| `3. mkVirtualSpillClient` | `1,475` / `1,284` | `7` / `85` | `80` (`1 C` / `79 SB`) | `98.09%` / **`99.13%`** | `33` / `11.29` | **`2` / `1.03` (`3.3%`)** | **`0`** | `188` / `69,196 b` *(incl. 2-wr rings)* | `16.04` *(32-slot ROB)* / `0.00 KiB` |
+| `3. mkVirtualSpillClient` | `1,475` / `1,284` | `7` / `85` | `80` (`1 C` / `79 SB`) | `98.09%` / **`99.13%`** | `33` / `11.29` | **`2` / `1.03` (`3.3%`)** | **`0`** | `188` / `69,480 b` *(incl. 2-wr rings)* | `24.06` *(48-slot `RAM64` ROB)* / `0.00 KiB` |
 | `4. mkOoOPrefetchAG` | `891` / `729` | `5` / `52` | `28` (`0 C` / `28 SB`) | `98.25%` / **`99.32%`** | `8` / `4.60` | **`2` / `1.01` (`1.2%`)** | **`0`** | `199` / `3,337 b` | `5.12` *(512-TLB + ctx)* / `0.00 KiB` |
 | `5. mkVPDescriptorCore` | `425` / `347` | `1` / `8` | `7` (`0 C` / `7 SB`) | `80.56%` / **`100.00%`** | `7` / `7.00` | **`1` / `1.00` (`0.0%`)** | **`0`** | `4` / `76 b` | `4.97` *(4-way 512-TLB)* / `0.00 KiB` |
 | `6. mkWriteAG` | `963` / `851` | `1` / `8` | `4` (`0 C` / `4 SB`) | `88.89%` / **`100.00%`** | `3` / `3.00` | **`1` / `1.00` (`0.0%`)** | **`0`** | `43` / `5,131 b` *(incl. `rg_small_sum`)* | `1.03` / `0.00 KiB` |
@@ -296,18 +296,18 @@ To validate full-system fabric integration across every PMU operating mode — i
 
 | Mode (Primary Port) | `storage_limit` | `N = 2..512` On-Chip / Mid Regime (`Modular` vs `Old PMU`) | `N = 1024` Spilling / Large Regime (`Modular` vs `Old PMU`) | Key Finding |
 | :--- | :---: | :--- | :--- | :--- |
-| **Bufferize (`baseline`, Store / Read)** | `2` | **`1.000 / 0.985..1.000` (`N=2..8`)**; **`0.972 -> 0.999`** vs Old `0.923 -> 0.997` (`N=16..512`) | **`0.951 / 0.948` (`35,667 cc`)** vs Old `0.965 / 0.963` & Issue #33 `0.491 / 0.403` | **`1.000` Store on `N=2..8`, exceeds Old Monolith across `N=16..512`, `2.35x` Read vs Issue #33 @ `N=1024`** |
-| **Bufferize (`baseline`, Store / Read)** | `20` | **`1.000 / 0.985` (`N=2`), `1.000 / 1.000` exact across `N=4..512`** (`0` spills) | **`0.952 / 0.895` (`37,709 cc`)** vs Old **`0.860 / 0.821`** (`40,988 cc`) & Issue #33 `0.491 / 0.403` | **Matches Old `1.000` line-rate on `N=2..512` and beats Old Monolith by `+9.1% / +7.4%` at `N=1024`** |
+| **Bufferize (`baseline`, Store / Read)** | `2` | **`1.000 / 0.985..1.000` (`N=2..8`)**; **`0.972 -> 0.999`** vs Old `0.923 -> 0.997` (`N=16..512`) | **`0.968 / 0.966` (`35,025 cc`)** vs Old `0.965 / 0.963` & Issue #33 `0.491 / 0.403` | **`1.000` Store on `N=2..8`, exceeds Old Monolith across all `N=16..1024`, `2.40x` Read vs Issue #33 @ `N=1024`** |
+| **Bufferize (`baseline`, Store / Read)** | `20` | **`1.000 / 0.985` (`N=2`), `1.000 / 1.000` exact across `N=4..512`** (`0` spills) | **`0.975 / 0.969` (`34,910 cc`)** vs Old **`0.860 / 0.821`** (`40,988 cc`) & Issue #33 `0.491 / 0.403` | **Matches Old `1.000` line-rate on `N=2..512` and beats Old Monolith by `+13.4% / +18.0%` at `N=1024`** |
 | **Scalar Accum (`accum_chunk`, Store)** | `2` | **`1.000` (`N=2..8`, vs Old `0.877` @ `N=2`)**; **`0.903 -> 0.997`** vs Old `0.846 -> 0.994` (`N=16..512`) | **`0.9983` (`32,908 cc`)** vs Old `0.9972` (`32,933 cc`) | **Matches or exceeds Old Monolith & Issue #33 at every single `N = 2..1024`** |
 | **Scalar Accum (`accum_chunk`, Store)** | `20` | **`1.000` exact (`N=2..8`)**; **`0.903 -> 0.997`** vs Old `0.846 -> 0.994` (`N=16..512`) | **`0.9983` (`32,908 cc`)** vs Old `0.9972` (`32,933 cc`) | **`1.000` Store on `N=2..8` (matching Old) and strictly higher Store across `N=16..1024`** |
-| **Grouped Accum (`accum_group`, Store)** | `2` | **`0.928 / 0.948 / 0.973` (`N=2/4/8`)** vs Old `0.753 / 0.859 / 0.924`; **`0.985 -> 1.000`** (`N=16..512`) | **`0.973 / 0.267` (`34,808 cc`)** vs Issue #33 `0.971 / 0.266` (`35,448 cc`) | **Beats Old Monolith by `+17.5%` at `N=2` and across all `N=2..512`** |
-| **Grouped Accum (`accum_group`, Store)** | `20` | **`0.928 / 0.948 / 0.973` (`N=2/4/8`)** vs Old `0.753 / 0.859 / 0.924`; **`0.985 -> 1.000`** (`N=16..512`) | **`0.973 / 0.267` (`34,808 cc`)** vs Issue #33 `0.971 / 0.266` (`35,448 cc`) | **Beats Old Monolith by `+17.5%` at `N=2` and across all `N=2..512`** |
-| **Repeat `4x` (`repeat`, Read)** | `2` | **`1.000` Read (`N=2..256`)**; `0.977` @ `N=512` | **`0.231 / 0.881` (`149,909 cc`)** vs Old `0.168 / 0.639` (`206,218 cc`) & Issue #33 `0.081 / 0.273` | **`1.38x` faster Read than Old Monolith (`3.23x` vs Issue #33)** at `N=1024` |
-| **Repeat `4x` (`repeat`, Read)** | `20` | **`1.000` Read (`N=2..32`)**; **`0.937 / 0.876 / 0.795 / 0.727` (`N=64..512`)** vs Old `0.869 / 0.657 / 0.529 / 0.420` | **`0.429 / 0.581` (`226,834 cc`)** vs Old **`0.266 / 0.243` (`540,585 cc`)** | **`PMU_BFS_DEPTH = 6` (`30` on-chip PMUs = `30,720` tiles) eliminates mock-HBM cliff: `1.73x` faster @ `N=512`, `2.39x` faster @ `N=1024`** |
+| **Grouped Accum (`accum_group`, Store)** | `2` | **`0.928 / 0.948 / 0.973` (`N=2/4/8`)** vs Old `0.753 / 0.859 / 0.924`; **`0.985 -> 1.000`** (`N=16..512`) | **`0.976 / 0.268` (`34,678 cc`)** vs Issue #33 `0.971 / 0.266` (`35,448 cc`) | **Beats Old Monolith by `+17.5%` at `N=2` and across all `N=2..512`** |
+| **Grouped Accum (`accum_group`, Store)** | `20` | **`0.928 / 0.948 / 0.973` (`N=2/4/8`)** vs Old `0.753 / 0.859 / 0.924`; **`0.985 -> 1.000`** (`N=16..512`) | **`0.976 / 0.268` (`34,678 cc`)** vs Issue #33 `0.971 / 0.266` (`35,448 cc`) | **Beats Old Monolith by `+17.5%` at `N=2` and across all `N=2..512`** |
+| **Repeat `4x` (`repeat`, Read)** | `2` | **`1.000` Read (`N=2..256`)**; **`0.986`** @ `N=512` | **`0.257 / 0.981` (`134,690 cc`)** vs Old `0.168 / 0.639` (`206,218 cc`) & Issue #33 `0.081 / 0.273` | **`1.54x` faster Read than Old Monolith (`3.59x` vs Issue #33, `> 0.98` across all `N=2..1024`)** |
+| **Repeat `4x` (`repeat`, Read)** | `20` | **`1.000` Read (`N=2..32`)**; **`0.976 / 0.959 / 0.958 / 0.970` (`N=64..512`)** vs Old `0.869 / 0.657 / 0.529 / 0.420` | **`0.478 / 0.956` (`138,226 cc`)** vs Old **`0.266 / 0.243` (`540,585 cc`)** | **`32`-slot `CH_MODE` ROB + `8`-walker prefetch + `D=6` sustain `>= 0.956` Read (`3.94x` faster than Old Monolith @ `N=1024`!)** |
 | **Passthrough (`passthrough`, Store / Read)** | `2` & `20` | **`1.000 / 1.000` exact** (`N=2..512`, `0` spills) | **`1.000 / 1.000` exact** (`32,853 cc`, `0` spills) | **20 / 20 points sustain `1.000 / 1.000`** exact line rate |
-| **Retile L2B (`retile_l2b`, Store / Read)** | `20` | `N=128..512`: **`0.910..0.803 / 0.867..0.770`** vs Old `0.674..0.523 / 0.643..0.495` | **`0.766 / 0.745` (`48,860 cc`)** vs Old **`0.508 / 0.491` (`73,584 cc`)** & Issue #33 `0.290 / 0.240` | **`1.52x` faster Read than Old Monolith (`3.10x` vs Issue #33)** across `N=128..1024` |
-| **Retile B2L (`retile_b2l`, Store / Read)** | `20` | `N=128..512`: **`0.912..0.800 / 0.820..0.765`** vs Old `0.678..0.526 / 0.623..0.492` | **`0.766 / 0.747` (`48,757 cc`)** vs Old **`0.506 / 0.492` (`73,427 cc`)** & Issue #33 `0.291 / 0.241` | **Exceeds Old Monolith at all `N=2..1024` (`1.52x` faster Read @ `N=1024`, `3.10x` vs Issue #33)** |
-| **Shuffle (`shuffle`, Multi-Bucket + Neighbor Spill)** | `20` | `N=2..128`: **`0.533..0.791` Store** vs Old `0.500..0.771`; **Spill `N=256 / 512`: `0.780 / 0.932` & `0.745 / 0.875`** vs Old `0.665 / 0.810` & `0.515 / 0.570` | **`0.639 / 0.794` (`13,051 cc`)** vs Old **`0.481 / 0.461` (`19,779 cc`)** | **`1.45x` Store / `1.53x` Read @ `N=512` and `1.33x` Store / `1.72x` Read @ `N=1024` after cross-seam neighbor spill** |
+| **Retile L2B (`retile_l2b`, Store / Read)** | `20` | `N=128..512`: **`0.944..0.892 / 0.942..0.905`** vs Old `0.674..0.523 / 0.643..0.495` | **`0.903 / 0.913` (`40,790 cc`)** vs Old **`0.508 / 0.491` (`73,584 cc`)** & Issue #33 `0.290 / 0.240` | **Stays `> 0.90` at `N=1024`: `1.86x` faster Read than Old Monolith (`3.80x` vs Issue #33)** |
+| **Retile B2L (`retile_b2l`, Store / Read)** | `20` | `N=128..512`: **`0.936..0.893 / 0.882..0.906`** vs Old `0.678..0.526 / 0.623..0.492` | **`0.899 / 0.907` (`41,009 cc`)** vs Old **`0.506 / 0.492` (`73,427 cc`)** & Issue #33 `0.291 / 0.241` | **Exceeds Old Monolith at all `N=2..1024` (`1.84x` faster Read @ `N=1024`, `3.76x` vs Issue #33)** |
+| **Shuffle (`shuffle`, Multi-Bucket + Neighbor Spill)** | `20` | `N=2..128`: **`0.533..0.791` Store** vs Old `0.500..0.771`; **Spill `N=256 / 512`: `0.780 / 0.974` & `0.745 / 0.979`** vs Old `0.665 / 0.810` & `0.515 / 0.570` | **`0.639 / 0.987` (`11,789 cc`)** vs Old **`0.481 / 0.461` (`19,779 cc`)** | **`1.45x` Store / `1.72x` Read @ `N=512` and `1.33x` Store / `2.14x` Read (`0.987`!) @ `N=1024` after cross-seam neighbor spill** |
 | **RetileStreamify (`retile_streamify`, `SplitRows 16->8`)** | `20` | `N=2`: **`1.000 / 1.000`** vs Old `0.985 / 1.000`; `N=4..8`: **`1.000` Read**; `N=16..512`: `0.472..0.513 / 0.943..0.992` | `0.471 / 0.942` (`69,636 cc`) vs Old `0.696 / 1.000` (`65,585 cc`) | Sustains `94.2%–100%` of `0.500 / 1.000` ceiling across `N=2..1024` |
 | **AccumRetile (`accum_retile`, `AccumRows 8->16`)** | `20` | **`1.000` Store / `0.500..0.508` Read** vs Old `0.985..0.999` Store (`N=2..32`) | **`1.000 / 0.500` exact** (`32,853 cc`, `0` bubbles) | **10 / 10 points hit `100.0%` of `1.000 / 0.500` ceiling** |
 | **RetileTranspose (`retile_transpose`, `Diagonal 16x16`)** | `20` | **`1.000 / 1.000` exact** vs Old `0.985..1.000` Store / **`0.941..0.955` Read** | **`1.000 / 1.000` exact (`32,853 cc`)** vs Old **`0.962 / 0.914` (`35,927 cc`)** | **`0`-cycle cut-through sustains `1.000 / 1.000` across all 10 / 10 points (`+9.4%` faster Read @ `N=1024`)** |
@@ -315,10 +315,11 @@ To validate full-system fabric integration across every PMU operating mode — i
 ### 8.2 Cross-Boundary Micro-Architectural Refinements Validated by the 160-Point Full-Fabric Sweep
 Running the 160-point `monolithic-n4-4x4` sweep uncovered and validated five clean cross-`(* synthesize *)` optimizations:
 1. **`II = 1` Local-Lease Pipelining & Streaming `SmallPool` Warmup (`VirtualSpillClient` & `BSV_PMU`)**: Pipelining `LEASE_WAIT_LOCAL` at `1` page/cc (`can_alloc_mode_mask()` 0-arg bitmask + `nxt_leased >= 4` early readiness while background pre-allocation completes) and gating `step_lease_engine` on `bank_ready` eliminates all startup stalls and boot-time false spills, achieving exact **`1.000` Store** on `Bufferize` & `Scalar Accum` (`N = 2..8`, `limit 2` & `20`) and **`0.928..0.973` Store** on `Grouped Accum` (`+17.5%` over Old Monolith).
-2. **`2,048`-Entry 4-Way Link-TLB with 0-Write-Port Bitvector Retirement (`VPDescriptorCore`)**: Scaling the Link-TLB to `4 x 512 = 2,048` pages (`16,384` tiles) and moving entry validity into `rg_way_valid[4]` bitvectors eliminates `way_rf` write-port contention on retirement (`Bufferize limit 20` Read `1.000` on `N = 4..512`) and eliminates Link-TLB overflow misses on spilled `Shuffle` (`N = 1024` Read **`0.794` vs Old `0.461` = `1.72x`**).
+2. **`2,048`-Entry 4-Way Link-TLB with 0-Write-Port Bitvector Retirement (`VPDescriptorCore`)**: Scaling the Link-TLB to `4 x 512 = 2,048` pages (`16,384` tiles) and moving entry validity into `rg_way_valid[4]` bitvectors eliminates `way_rf` write-port contention on retirement (`Bufferize limit 20` Read `1.000` on `N = 4..512`) and eliminates Link-TLB overflow misses on spilled `Shuffle` (`N = 1024` Read **`0.987` vs Old `0.461` = `2.14x`**).
 3. **Multi-Reply `RspSpace(Yes)` Lease Harvesting into `16`-Page `mode_ready_q` (`VirtualSpillClient`)**: Harvesting all valid `RspSpace(Yes)` donor replies per spanning-tree broadcast (instead of discarding replies `2..4`) multiplies cross-seam spill lease supply (`Shuffle` `N = 512` Store **`0.745` vs Old `0.515`**, `N = 1024` Store **`0.639` vs Old `0.481`**).
-4. **Default `PMU_BFS_DEPTH = 6` On-Chip Spanning-Tree Radius (`Parameters.bsv` & `PMUSpillMeshRouter`)**: Because the Canonical XY Spanning-Tree has $O(1)$ per-PMU state and zero duplicate visits, raising `PMU_BFS_DEPTH` from `2` (`7` reachable PMUs = `7,168` tiles from `(2,1)`) to `6` (`30` reachable PMUs = `30,720` tiles) keeps `Repeat limit 20` (`N = 512, 1024`) and `Retile L2B/B2L` (`N = 128..1024`) completely in on-chip neighbor SRAM (`Repeat limit 20` **`1.73x–2.39x`** faster than Old Monolith; `Retile L2B/B2L` **`1.52x`** faster).
+4. **Default `PMU_BFS_DEPTH = 6` On-Chip Spanning-Tree Radius (`Parameters.bsv` & `PMUSpillMeshRouter`)**: Because the Canonical XY Spanning-Tree has $O(1)$ per-PMU state and zero duplicate visits, raising `PMU_BFS_DEPTH` from `2` (`7` reachable PMUs = `7,168` tiles from `(2,1)`) to `6` (`30` reachable PMUs = `30,720` tiles) keeps `Repeat limit 20` (`N = 512, 1024`) and `Retile L2B/B2L` (`N = 128..1024`) completely in on-chip neighbor SRAM (`Repeat limit 20` **`2.31x–3.94x`** faster than Old Monolith; `Retile L2B/B2L` **`1.84x–1.86x`** faster).
 5. **Remote RMW Ordering & Collision-Free `8,192`-Page Ordinal Link Table (`VirtualSpillClient`, `PhysicalTileBankServer`, `BSV_PMU`)**: `hasRemoteAccumHazard` orders remote reads behind in-flight remote RMWs, `rmw_local_q` decoupling sustains `II = 1.00` local SRAM accumulation (`0.9983` @ `N = 1024`), and `accum_seq_pg_rf` (`8,192` entries) eliminates multi-donor `PageHandle` hash collisions.
+6. **Low-Cost `Drain-II` Roofline Optimization (`32`-Slot `CH_MODE` ROB + `8`-Walker Parallel Chained Footer Prefetcher + Non-SRAM Tail Un-Gating)**: Widening `CH_MODE` ROB from `16` to `32` slots (`48` total ROB entries inside the same single `RAM64` 6-LUT FPGA primitive depth, `0` extra BRAMs), un-gating `tail_cap_ok` on remote chunks, prioritizing `mode_ftr_req_q` ahead of tile reads on `mesh_req_data_q`, and running `8` parallel chained Link-TLB footer walkers (`canon_footer_walkers` over `probe_la_rf`, `0` new `RegFile`s) drops multi-hop `Drain-II` to **`1.000..1.026`** across `1..17` PMUs (`<= 16,384` tiles) and **`1.065..1.096`** all the way out to `41` PMUs (`41,984` tiles = `20.50 MiB` BF16, right on the physical `9/8 = 1.125` inbound NoC flit/tile roofline — **`4.06x` faster** than single-walker `4.447` and **`1.86x` faster than `Write-II`**).
 
 <details>
 <summary><b>Click to expand full 160 / 160 Point Self-Loop Sweep Table (<code>monolithic-n4-4x4</code>, <code>160/160 PASS</code>)</b></summary>
@@ -334,7 +335,7 @@ Running the 160-point `monolithic-n4-4x4` sweep uncovered and validated five cle
 | Bufferize | 2 | 128 | 0.996 | 1.000 | 0.996 | 1.000 | 4307 | PASS |
 | Bufferize | 2 | 256 | 0.998 | 1.000 | 0.998 | 1.000 | 8531 | PASS |
 | Bufferize | 2 | 512 | 0.999 | 1.000 | 0.999 | 1.000 | 16979 | PASS |
-| Bufferize | 2 | 1024 | 0.951 | 1.000 | 0.948 | 1.000 | 35667 | PASS |
+| Bufferize | 2 | 1024 | 0.968 | 1.000 | 0.966 | 1.000 | 35025 | PASS |
 | Bufferize | 20 | 2 | 1.000 | 1.000 | 0.985 | 1.000 | 149 | PASS |
 | Bufferize | 20 | 4 | 1.000 | 1.000 | 1.000 | 1.000 | 213 | PASS |
 | Bufferize | 20 | 8 | 1.000 | 1.000 | 1.000 | 1.000 | 341 | PASS |
@@ -344,7 +345,7 @@ Running the 160-point `monolithic-n4-4x4` sweep uncovered and validated five cle
 | Bufferize | 20 | 128 | 1.000 | 1.000 | 1.000 | 1.000 | 4292 | PASS |
 | Bufferize | 20 | 256 | 1.000 | 1.000 | 1.000 | 1.000 | 8516 | PASS |
 | Bufferize | 20 | 512 | 1.000 | 1.000 | 1.000 | 1.000 | 16964 | PASS |
-| Bufferize | 20 | 1024 | 0.952 | 1.000 | 0.895 | 1.000 | 37709 | PASS |
+| Bufferize | 20 | 1024 | 0.975 | 1.000 | 0.969 | 1.000 | 34910 | PASS |
 | Scalar (chunk) accumulation | 2 | 2 | 1.000 | 1.000 | 0.508 | 0.500 | 149 | PASS |
 | Scalar (chunk) accumulation | 2 | 4 | 1.000 | 1.000 | 0.256 | 0.250 | 213 | PASS |
 | Scalar (chunk) accumulation | 2 | 8 | 1.000 | 1.000 | 0.129 | 0.125 | 341 | PASS |
@@ -374,7 +375,7 @@ Running the 160-point `monolithic-n4-4x4` sweep uncovered and validated five cle
 | Grouped accumulation | 2 | 128 | 0.998 | 1.000 | 0.275 | 0.250 | 4305 | PASS |
 | Grouped accumulation | 2 | 256 | 0.999 | 1.000 | 0.275 | 0.250 | 8529 | PASS |
 | Grouped accumulation | 2 | 512 | 1.000 | 1.000 | 0.276 | 0.250 | 16977 | PASS |
-| Grouped accumulation | 2 | 1024 | 0.973 | 1.000 | 0.267 | 0.250 | 34808 | PASS |
+| Grouped accumulation | 2 | 1024 | 0.976 | 1.000 | 0.268 | 0.250 | 34678 | PASS |
 | Grouped accumulation | 20 | 2 | 0.928 | 1.000 | 0.225 | 0.250 | 152 | PASS |
 | Grouped accumulation | 20 | 4 | 0.948 | 1.000 | 0.248 | 0.250 | 218 | PASS |
 | Grouped accumulation | 20 | 8 | 0.973 | 1.000 | 0.261 | 0.250 | 348 | PASS |
@@ -384,7 +385,7 @@ Running the 160-point `monolithic-n4-4x4` sweep uncovered and validated five cle
 | Grouped accumulation | 20 | 128 | 0.998 | 1.000 | 0.275 | 0.250 | 4305 | PASS |
 | Grouped accumulation | 20 | 256 | 0.999 | 1.000 | 0.275 | 0.250 | 8529 | PASS |
 | Grouped accumulation | 20 | 512 | 1.000 | 1.000 | 0.276 | 0.250 | 16977 | PASS |
-| Grouped accumulation | 20 | 1024 | 0.973 | 1.000 | 0.267 | 0.250 | 34808 | PASS |
+| Grouped accumulation | 20 | 1024 | 0.976 | 1.000 | 0.268 | 0.250 | 34678 | PASS |
 | Repeat | 2 | 2 | 0.350 | 0.250 | 1.000 | 1.000 | 326 | PASS |
 | Repeat | 2 | 4 | 0.319 | 0.250 | 1.000 | 1.000 | 584 | PASS |
 | Repeat | 2 | 8 | 0.310 | 0.250 | 1.000 | 1.000 | 1100 | PASS |
@@ -393,18 +394,18 @@ Running the 160-point `monolithic-n4-4x4` sweep uncovered and validated five cle
 | Repeat | 2 | 64 | 0.262 | 0.250 | 1.000 | 1.000 | 8324 | PASS |
 | Repeat | 2 | 128 | 0.262 | 0.250 | 1.000 | 1.000 | 16580 | PASS |
 | Repeat | 2 | 256 | 0.262 | 0.250 | 1.000 | 1.000 | 33092 | PASS |
-| Repeat | 2 | 512 | 0.256 | 0.250 | 0.977 | 1.000 | 67676 | PASS |
-| Repeat | 2 | 1024 | 0.231 | 0.250 | 0.881 | 1.000 | 149909 | PASS |
+| Repeat | 2 | 512 | 0.258 | 0.250 | 0.986 | 1.000 | 67076 | PASS |
+| Repeat | 2 | 1024 | 0.257 | 0.250 | 0.981 | 1.000 | 134690 | PASS |
 | Repeat | 20 | 2 | 0.621 | 0.250 | 1.000 | 1.000 | 326 | PASS |
 | Repeat | 20 | 4 | 0.612 | 0.250 | 1.000 | 1.000 | 584 | PASS |
 | Repeat | 20 | 8 | 0.626 | 0.250 | 1.000 | 1.000 | 1100 | PASS |
 | Repeat | 20 | 16 | 0.639 | 0.250 | 1.000 | 1.000 | 2132 | PASS |
 | Repeat | 20 | 32 | 0.640 | 0.250 | 1.000 | 1.000 | 4196 | PASS |
-| Repeat | 20 | 64 | 0.640 | 0.250 | 0.937 | 1.000 | 8873 | PASS |
-| Repeat | 20 | 128 | 0.604 | 0.250 | 0.876 | 1.000 | 18900 | PASS |
-| Repeat | 20 | 256 | 0.562 | 0.250 | 0.795 | 1.000 | 41518 | PASS |
-| Repeat | 20 | 512 | 0.521 | 0.250 | 0.727 | 1.000 | 90708 | PASS |
-| Repeat | 20 | 1024 | 0.429 | 0.250 | 0.581 | 1.000 | 226834 | PASS |
+| Repeat | 20 | 64 | 0.640 | 0.250 | 0.976 | 1.000 | 8527 | PASS |
+| Repeat | 20 | 128 | 0.626 | 0.250 | 0.959 | 1.000 | 17281 | PASS |
+| Repeat | 20 | 256 | 0.622 | 0.250 | 0.958 | 1.000 | 34532 | PASS |
+| Repeat | 20 | 512 | 0.622 | 0.250 | 0.970 | 1.000 | 68116 | PASS |
+| Repeat | 20 | 1024 | 0.478 | 0.250 | 0.956 | 1.000 | 138226 | PASS |
 | Passthrough | 2 | 2 | 1.000 | 1.000 | 1.000 | 1.000 | 149 | PASS |
 | Passthrough | 2 | 4 | 1.000 | 1.000 | 1.000 | 1.000 | 213 | PASS |
 | Passthrough | 2 | 8 | 1.000 | 1.000 | 1.000 | 1.000 | 341 | PASS |
@@ -430,21 +431,21 @@ Running the 160-point `monolithic-n4-4x4` sweep uncovered and validated five cle
 | Retile linear-to-blocked | 20 | 8 | 0.883 | 1.000 | 0.788 | 1.000 | 522 | PASS |
 | Retile linear-to-blocked | 20 | 16 | 0.938 | 1.000 | 0.881 | 1.000 | 906 | PASS |
 | Retile linear-to-blocked | 20 | 32 | 0.968 | 1.000 | 0.937 | 1.000 | 1674 | PASS |
-| Retile linear-to-blocked | 20 | 64 | 0.984 | 1.000 | 0.944 | 1.000 | 3263 | PASS |
-| Retile linear-to-blocked | 20 | 128 | 0.910 | 1.000 | 0.867 | 1.000 | 6954 | PASS |
-| Retile linear-to-blocked | 20 | 256 | 0.833 | 1.000 | 0.797 | 1.000 | 15147 | PASS |
-| Retile linear-to-blocked | 20 | 512 | 0.803 | 1.000 | 0.770 | 1.000 | 26169 | PASS |
-| Retile linear-to-blocked | 20 | 1024 | 0.766 | 1.000 | 0.745 | 1.000 | 48860 | PASS |
+| Retile linear-to-blocked | 20 | 64 | 0.984 | 1.000 | 0.946 | 1.000 | 3257 | PASS |
+| Retile linear-to-blocked | 20 | 128 | 0.944 | 1.000 | 0.942 | 1.000 | 6580 | PASS |
+| Retile linear-to-blocked | 20 | 256 | 0.871 | 1.000 | 0.916 | 1.000 | 13813 | PASS |
+| Retile linear-to-blocked | 20 | 512 | 0.892 | 1.000 | 0.905 | 1.000 | 22976 | PASS |
+| Retile linear-to-blocked | 20 | 1024 | 0.903 | 1.000 | 0.913 | 1.000 | 40790 | PASS |
 | Retile blocked-to-linear | 20 | 2 | 0.667 | 1.000 | 0.339 | 1.000 | 290 | PASS |
 | Retile blocked-to-linear | 20 | 4 | 0.800 | 1.000 | 0.506 | 1.000 | 386 | PASS |
 | Retile blocked-to-linear | 20 | 8 | 0.889 | 1.000 | 0.672 | 1.000 | 578 | PASS |
 | Retile blocked-to-linear | 20 | 16 | 0.941 | 1.000 | 0.804 | 1.000 | 962 | PASS |
 | Retile blocked-to-linear | 20 | 32 | 0.970 | 1.000 | 0.891 | 1.000 | 1730 | PASS |
-| Retile blocked-to-linear | 20 | 64 | 0.985 | 1.000 | 0.909 | 1.000 | 3345 | PASS |
-| Retile blocked-to-linear | 20 | 128 | 0.912 | 1.000 | 0.820 | 1.000 | 7236 | PASS |
-| Retile blocked-to-linear | 20 | 256 | 0.847 | 1.000 | 0.780 | 1.000 | 15379 | PASS |
-| Retile blocked-to-linear | 20 | 512 | 0.800 | 1.000 | 0.765 | 1.000 | 26292 | PASS |
-| Retile blocked-to-linear | 20 | 1024 | 0.766 | 1.000 | 0.747 | 1.000 | 48757 | PASS |
+| Retile blocked-to-linear | 20 | 64 | 0.985 | 1.000 | 0.910 | 1.000 | 3343 | PASS |
+| Retile blocked-to-linear | 20 | 128 | 0.936 | 1.000 | 0.882 | 1.000 | 6885 | PASS |
+| Retile blocked-to-linear | 20 | 256 | 0.869 | 1.000 | 0.906 | 1.000 | 13917 | PASS |
+| Retile blocked-to-linear | 20 | 512 | 0.893 | 1.000 | 0.906 | 1.000 | 22962 | PASS |
+| Retile blocked-to-linear | 20 | 1024 | 0.899 | 1.000 | 0.907 | 1.000 | 41009 | PASS |
 | Shuffle (multi-bucket MoE) | 20 | 2 | 0.533 | 0.800 | 0.333 | 1.000 | 235 | PASS |
 | Shuffle (multi-bucket MoE) | 20 | 4 | 0.593 | 0.800 | 0.500 | 1.000 | 255 | PASS |
 | Shuffle (multi-bucket MoE) | 20 | 8 | 0.681 | 0.800 | 0.667 | 1.000 | 295 | PASS |
@@ -452,9 +453,9 @@ Running the 160-point `monolithic-n4-4x4` sweep uncovered and validated five cle
 | Shuffle (multi-bucket MoE) | 20 | 32 | 0.766 | 0.800 | 0.889 | 1.000 | 535 | PASS |
 | Shuffle (multi-bucket MoE) | 20 | 64 | 0.783 | 0.800 | 0.941 | 1.000 | 855 | PASS |
 | Shuffle (multi-bucket MoE) | 20 | 128 | 0.791 | 0.800 | 0.970 | 1.000 | 1495 | PASS |
-| Shuffle (multi-bucket MoE) | 20 | 256 | 0.780 | 0.800 | 0.932 | 1.000 | 2875 | PASS |
-| Shuffle (multi-bucket MoE) | 20 | 512 | 0.745 | 0.800 | 0.875 | 1.000 | 5864 | PASS |
-| Shuffle (multi-bucket MoE) | 20 | 1024 | 0.639 | 0.800 | 0.794 | 1.000 | 13051 | PASS |
+| Shuffle (multi-bucket MoE) | 20 | 256 | 0.780 | 0.800 | 0.974 | 1.000 | 2815 | PASS |
+| Shuffle (multi-bucket MoE) | 20 | 512 | 0.745 | 0.800 | 0.979 | 1.000 | 5554 | PASS |
+| Shuffle (multi-bucket MoE) | 20 | 1024 | 0.639 | 0.800 | 0.987 | 1.000 | 11789 | PASS |
 | RetileStreamify (SplitRows 16->8) | 20 | 2 | 1.000 | 0.500 | 1.000 | 1.000 | 188 | PASS |
 | RetileStreamify (SplitRows 16->8) | 20 | 4 | 0.703 | 0.500 | 1.000 | 1.000 | 316 | PASS |
 | RetileStreamify (SplitRows 16->8) | 20 | 8 | 0.564 | 0.500 | 1.000 | 1.000 | 572 | PASS |

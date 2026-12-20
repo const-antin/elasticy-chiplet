@@ -229,7 +229,7 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
     FIFOF#(PMUDeallocBits)                                 mesh_dealloc_q      <- mkUGSizedFIFOF(8);
     FIFOF#(PMUReqDataBits)                                 mesh_req_data_q     <- mkUGSizedFIFOF(8);
     FIFOF#(PMUNocBits)                                     mesh_noc_out_q      <- mkUGSizedFIFOF(8);
-    FIFOF#(PMUNocBits)                                     mesh_load_rsp_q     <- mkUGSizedFIFOF(4);
+    FIFOF#(PMUNocBits)                                     mesh_load_rsp_q     <- mkUGSizedFIFOF(8);
     FIFOF#(PMUAccumCompletionBits)                         mesh_accum_ack_q    <- mkUGSizedFIFOF(8);
 
     // ------------------------------------------------------------------------
@@ -261,7 +261,7 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
     FIFOF#(PageHandle)                 lease_surplus_free_q <- mkUGSizedFIFOF(8);
     FIFOF#(PageHandle)                 mode_free_q          <- mkUGSizedFIFOF(8);
     FIFOF#(PageHandle)                 io_free_q            <- mkUGSizedFIFOF(8);
-    FIFOF#(PageHandle)                 mode_retire_free_q   <- mkUGSizedFIFOF(8);
+    FIFOF#(PageHandle)                 mode_retire_free_q   <- mkUGSizedFIFOF(16);
     FIFOF#(PageHandle)                 io_retire_free_q     <- mkUGSizedFIFOF(8);
 
     // ------------------------------------------------------------------------
@@ -292,25 +292,25 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
     Reg#(UInt#(5))                  rg_rem_accum_inflight[3] <- mkCReg(3, 0);
 
     // ------------------------------------------------------------------------
-    // Read & Footer Prefetch Queues + 32-Slot Dual-Channel RobTag ROB
+    // Read & Footer Prefetch Queues + 48-Slot Dual-Channel RobTag ROB (32 Mode + 16 IO)
     // ------------------------------------------------------------------------
-    FIFOF#(Tuple2#(PageSlotId, RobTag)) mode_rd_q      <- mkUGSizedFIFOF(4);
+    FIFOF#(Tuple2#(PageSlotId, RobTag)) mode_rd_q      <- mkUGSizedFIFOF(8);
     FIFOF#(Tuple2#(PageSlotId, RobTag)) io_rd_q        <- mkUGSizedFIFOF(4);
-    FIFOF#(PageHandle)                  mode_ftr_req_q <- mkUGSizedFIFOF(4);
+    FIFOF#(PageHandle)                  mode_ftr_req_q <- mkUGSizedFIFOF(8);
     FIFOF#(PageHandle)                  io_ftr_req_q   <- mkUGSizedFIFOF(4);
-    FIFOF#(PageFooterRspBits)           mode_ftr_rsp_q <- mkUGSizedFIFOF(4);
+    FIFOF#(PageFooterRspBits)           mode_ftr_rsp_q <- mkUGSizedFIFOF(8);
     FIFOF#(PageFooterRspBits)           io_ftr_rsp_q   <- mkUGSizedFIFOF(4);
     Reg#(Bool)                          rg_rd_rr       <- mkReg(False);
 
     RegFile#(RobTag, PMUTaggedTileBits) rob_data_rf <- mkRegFileFull;
 
-    // CH_MODE ROB slots 0..15 (out-of-order fill, caller-indexed head_tag retirement)
-    Reg#(Bit#(16))              rg_mode_rob_busy[2]     <- mkCReg(2, 0);
-    Reg#(Bit#(16))              rg_mode_rob_rdy[2]      <- mkCReg(2, 0);
-    Vector#(16, Reg#(PageHandle)) mode_rob_page         <- replicateM(mkConfigRegU);
-    Vector#(16, Reg#(Bool))     mode_rob_free_on_ret    <- replicateM(mkConfigReg(False));
-    Vector#(16, Reg#(Bool))     mode_rob_need_chunk_ref <- replicateM(mkConfigReg(False));
-    Vector#(16, Reg#(Bool))     mode_rob_need_tile_ref  <- replicateM(mkConfigReg(False));
+    // CH_MODE ROB slots 0..31 (out-of-order fill, caller-indexed head_tag retirement)
+    Reg#(Bit#(32))              rg_mode_rob_busy[2]     <- mkCReg(2, 0);
+    Reg#(Bit#(32))              rg_mode_rob_rdy[2]      <- mkCReg(2, 0);
+    Vector#(32, Reg#(PageHandle)) mode_rob_page         <- replicateM(mkConfigRegU);
+    Vector#(32, Reg#(Bool))     mode_rob_free_on_ret    <- replicateM(mkConfigReg(False));
+    Vector#(32, Reg#(Bool))     mode_rob_need_chunk_ref <- replicateM(mkConfigReg(False));
+    Vector#(32, Reg#(Bool))     mode_rob_need_tile_ref  <- replicateM(mkConfigReg(False));
 
     // GH #75 Remote/OC Refund Counters (clear on [0], capture increment on [1])
     Reg#(UInt#(2))              rg_chunk_refunds[2]     <- mkCReg(2, 0);
@@ -979,7 +979,8 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
         Bool has_mesh_req = False;
         PMUReqDataBits mesh_req_bits = ?;
 
-        // 1. Dispatch data read request (fair RR between Mode and IO; gated on no pending write/RMW to slot.page)
+        // 1. Prioritize BankPageFooter Link-TLB prefetch requests over data reads on mesh_req_data_q
+        //    so proactive chain-ahead prefetches launch immediately without waiting for data reads to stall!
         LocalBankWriteReq pend_bwr = unpack(bank_wr_q.first);
         PMUNocMsg pend_noc = unpack(mesh_noc_out_q.first);
         Bit#(16) rem_acc_mask = 0;
@@ -987,6 +988,34 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
             rem_acc_mask[i] = pack(rem_accum_valid[i][0]);
         Vector#(16, VPStorageLoc) rem_acc_locs = readVReg(rem_accum_loc);
 
+        PageHandle m_ftr_pg = mode_ftr_req_q.first;
+        PageHandle i_ftr_pg = io_ftr_req_q.first;
+        Bool m_ftr_rdy = mode_ftr_req_q.notEmpty
+            && !hasMutBufHazard(readVReg(mode_mut_buf), rg_mode_mut_head, rg_mode_mut_cnt, m_ftr_pg, True)
+            && !(!isPageLocal(m_ftr_pg) && (hasRemoteAccumHazard(rem_acc_mask, rem_acc_locs, m_ftr_pg)
+                                            || (mesh_noc_out_q.notEmpty && sameRemoteNocPage(pend_noc, m_ftr_pg))));
+        Bool i_ftr_rdy = io_ftr_req_q.notEmpty
+            && !hasMutBufHazard(readVReg(io_mut_buf), rg_io_mut_head, rg_io_mut_cnt, i_ftr_pg, True)
+            && !(!isPageLocal(i_ftr_pg) && (hasRemoteAccumHazard(rem_acc_mask, rem_acc_locs, i_ftr_pg)
+                                            || (mesh_noc_out_q.notEmpty && sameRemoteNocPage(pend_noc, i_ftr_pg))));
+        if (m_ftr_rdy || i_ftr_rdy) begin
+            Bool ftr_io = !m_ftr_rdy;
+            PageHandle fpg = ftr_io ? io_ftr_req_q.first : mode_ftr_req_q.first;
+            if (isPageLocal(fpg)) begin
+                if (bank_ftr_req_q.notFull) begin
+                    bank_ftr_req_q.enq(tuple2(pageHandleToBank(fpg), ftr_io));
+                    if (ftr_io) io_ftr_req_q.deq; else mode_ftr_req_q.deq;
+                end
+            end else begin
+                if (mesh_req_data_q.notFull) begin
+                    has_mesh_req  = True;
+                    mesh_req_bits = pack(encodeRemoteFooterPrefetchReq(px, py, fpg, ftr_io));
+                    if (ftr_io) io_ftr_req_q.deq; else mode_ftr_req_q.deq;
+                end
+            end
+        end
+
+        // 2. Dispatch data read request (fair RR between Mode and IO; local bank_rd_q runs in parallel with remote footer req!)
         PageHandle m_rd_pg = tpl_1(mode_rd_q.first).page;
         PageHandle i_rd_pg = tpl_1(io_rd_q.first).page;
         Bool m_rd_rdy = mode_rd_q.notEmpty
@@ -1009,40 +1038,12 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
                     if (pick_mode) begin mode_rd_q.deq; rg_rd_rr <= True; end
                     else           begin io_rd_q.deq;   rg_rd_rr <= False; end
                 end
-            end else begin
+            end else if (!has_mesh_req) begin
                 if (mesh_req_data_q.notFull) begin
                     has_mesh_req  = True;
                     mesh_req_bits = pack(encodeRemoteDataReq(px, py, slot, rtag));
                     if (pick_mode) begin mode_rd_q.deq; rg_rd_rr <= True; end
                     else           begin io_rd_q.deq;   rg_rd_rr <= False; end
-                end
-            end
-        end
-
-        // 2. Dispatch BankPageFooter prefetch request (Link-TLB refill for > 512 pages)
-        PageHandle m_ftr_pg = mode_ftr_req_q.first;
-        PageHandle i_ftr_pg = io_ftr_req_q.first;
-        Bool m_ftr_rdy = mode_ftr_req_q.notEmpty
-            && !hasMutBufHazard(readVReg(mode_mut_buf), rg_mode_mut_head, rg_mode_mut_cnt, m_ftr_pg, True)
-            && !(!isPageLocal(m_ftr_pg) && (hasRemoteAccumHazard(rem_acc_mask, rem_acc_locs, m_ftr_pg)
-                                            || (mesh_noc_out_q.notEmpty && sameRemoteNocPage(pend_noc, m_ftr_pg))));
-        Bool i_ftr_rdy = io_ftr_req_q.notEmpty
-            && !hasMutBufHazard(readVReg(io_mut_buf), rg_io_mut_head, rg_io_mut_cnt, i_ftr_pg, True)
-            && !(!isPageLocal(i_ftr_pg) && (hasRemoteAccumHazard(rem_acc_mask, rem_acc_locs, i_ftr_pg)
-                                            || (mesh_noc_out_q.notEmpty && sameRemoteNocPage(pend_noc, i_ftr_pg))));
-        if (!has_mesh_req && (m_ftr_rdy || i_ftr_rdy)) begin
-            Bool ftr_io = !m_ftr_rdy;
-            PageHandle fpg = ftr_io ? io_ftr_req_q.first : mode_ftr_req_q.first;
-            if (isPageLocal(fpg)) begin
-                if (bank_ftr_req_q.notFull) begin
-                    bank_ftr_req_q.enq(tuple2(pageHandleToBank(fpg), ftr_io));
-                    if (ftr_io) io_ftr_req_q.deq; else mode_ftr_req_q.deq;
-                end
-            end else begin
-                if (mesh_req_data_q.notFull) begin
-                    has_mesh_req  = True;
-                    mesh_req_bits = pack(encodeRemoteFooterPrefetchReq(px, py, fpg, ftr_io));
-                    if (ftr_io) io_ftr_req_q.deq; else mode_ftr_req_q.deq;
                 end
             end
         end
@@ -1115,14 +1116,15 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
         // 3. Commit single ROB write & GH #75 non-SRAM completion refunds
         if (has_rob_wr) begin
             rob_data_rf.upd(rob_wr_tag, rob_wr_tile);
-            Bit#(4) slot4 = rob_wr_tag[3:0];
-            if (rob_wr_tag[4] == 1'b0) begin
-                rg_mode_rob_rdy[1] <= rg_mode_rob_rdy[1] | (16'd1 << slot4);
-                if (mode_rob_need_chunk_ref[slot4])
+            if (rob_wr_tag[5] == 1'b0) begin
+                Bit#(5) slot5 = rob_wr_tag[4:0];
+                rg_mode_rob_rdy[1] <= rg_mode_rob_rdy[1] | (32'd1 << slot5);
+                if (mode_rob_need_chunk_ref[slot5])
                     rg_chunk_refunds[1] <= rg_chunk_refunds[1] + 1;
-                if (mode_rob_need_tile_ref[slot4])
+                if (mode_rob_need_tile_ref[slot5])
                     rg_tile_refunds[1] <= rg_tile_refunds[1] + 1;
             end else begin
+                Bit#(4) slot4 = rob_wr_tag[3:0];
                 rg_io_rob_rdy[1] <= rg_io_rob_rdy[1] | (16'd1 << slot4);
             end
         end
@@ -1333,8 +1335,8 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
             if (mode_rd_q.notFull) begin
                 Bool on_sram = isPageOnchipSram(slot.page);
                 RobTag rtag = { 1'b0, mode_tag };
-                rg_mode_rob_busy[1] <= rg_mode_rob_busy[1] | (16'd1 << mode_tag);
-                for (Integer i = 0; i < 16; i = i + 1) begin
+                rg_mode_rob_busy[1] <= rg_mode_rob_busy[1] | (32'd1 << mode_tag);
+                for (Integer i = 0; i < 32; i = i + 1) begin
                     if (mode_tag == fromInteger(i)) begin
                         mode_rob_page[i]           <= slot.page;
                         mode_rob_free_on_ret[i]    <= free_page_on_retire;
@@ -1349,7 +1351,7 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
         method Bool mode_resp_valid(ChRobSlot head_tag) = (rg_mode_rob_rdy[0][head_tag] == 1'b1);
         method PMUTaggedTileBits mode_resp_peek(ChRobSlot head_tag) = rob_data_rf.sub({ 1'b0, head_tag });
         method Action mode_resp_ack(ChRobSlot head_tag) if (mode_retire_free_q.notFull);
-            Bit#(16) clr = ~(16'd1 << head_tag);
+            Bit#(32) clr = ~(32'd1 << head_tag);
             rg_mode_rob_rdy[0]  <= rg_mode_rob_rdy[0]  & clr;
             rg_mode_rob_busy[0] <= rg_mode_rob_busy[0] & clr;
             if (mode_rob_free_on_ret[head_tag])
@@ -1464,7 +1466,7 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
         method Action issue_io_read(PageSlotId slot, Bool free_page_on_retire)
                 if ((rg_io_rob_occ[1] < 16) && io_rd_q.notFull);
             UInt#(4) idx4 = rg_io_rob_tail;
-            RobTag rtag   = { 1'b1, pack(idx4) };
+            RobTag rtag   = { 2'b10, pack(idx4) };
             for (Integer i = 0; i < 16; i = i + 1) begin
                 if (idx4 == fromInteger(i)) begin
                     io_rob_page[i]        <= slot.page;
@@ -1481,7 +1483,7 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
         endmethod
 
         method PMUTaggedTileBits io_resp_peek();
-            return rob_data_rf.sub({ 1'b1, pack(rg_io_rob_head) });
+            return rob_data_rf.sub({ 2'b10, pack(rg_io_rob_head) });
         endmethod
 
         method Action io_resp_ack()
