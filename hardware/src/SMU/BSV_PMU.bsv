@@ -4747,15 +4747,21 @@ module mkBSV_PMU#(
     // This includes partial pages and singletons. A pending link alone cannot
     // prove that the payload has arrived, so consult the current lease's frontier.
     HostedPageProgress neighbor_progress = hosted_page_progress.sub(truncate(pack(neighbor_req_map.set)));
+    // Never serve a hosted on-chip frame before its payload store has committed:
+    // mem_nk_body[1..6] is not cleared on page lease/free, so a fast control-network
+    // read (shared_remote_read) overtaking its NoC store would otherwise see stale
+    // NEXT_FRAME (!= NEXT_PENDING) and return uninitialized BRAM (0x5555..., 5, 5).
+    Bool neighbor_payload_committed = isValid(neighbor_progress.last_committed)
+        && neighbor_req_loc.idx <= fromMaybe(0, neighbor_progress.last_committed);
     Bool neighbor_terminal_committed = neighbor_req_msg.body.discard_successor
         && neighbor_frames_left == 1
-        && isValid(neighbor_progress.last_committed)
-        && neighbor_req_loc.idx <= fromMaybe(0, neighbor_progress.last_committed);
+        && neighbor_payload_committed;
     NextKind neighbor_effective_nk = neighbor_req_nk == NEXT_PENDING
         && neighbor_terminal_committed ? NEXT_NONE : neighbor_req_nk;
     Bool neighbor_req_ready = isValid(neighbor_req_dir)
         && (neighbor_req_map.kind == LOC_ONCHIP
-            ? neighbor_effective_nk != NEXT_PENDING : (!oc_read_active && oc_rd_grant_w));
+            ? (neighbor_payload_committed && neighbor_effective_nk != NEXT_PENDING)
+            : (!oc_read_active && oc_rd_grant_w));
     // Charge the storage owner for each admitted off-chip read burst, just
     // like a local read. A parked burst retains its paid admission when it
     // resumes; incoming requests must not start reads on the issuer's credit.
@@ -11345,15 +11351,21 @@ module mkBSV_PMU#(
     // This includes partial pages and singletons. A pending link alone cannot
     // prove that the payload has arrived, so consult the current lease's frontier.
     HostedPageProgress neighbor_progress = hosted_page_progress.sub(truncate(pack(neighbor_req_map.set)));
+    // Never serve a hosted on-chip frame before its payload store has committed:
+    // mem_nk_body[1..6] is not cleared on page lease/free, so a fast control-network
+    // read (shared_remote_read) overtaking its NoC store would otherwise see stale
+    // NEXT_FRAME (!= NEXT_PENDING) and return uninitialized BRAM (0x5555..., 5, 5).
+    Bool neighbor_payload_committed = isValid(neighbor_progress.last_committed)
+        && neighbor_req_loc.idx <= fromMaybe(0, neighbor_progress.last_committed);
     Bool neighbor_terminal_committed = neighbor_req_msg.body.discard_successor
         && neighbor_frames_left == 1
-        && isValid(neighbor_progress.last_committed)
-        && neighbor_req_loc.idx <= fromMaybe(0, neighbor_progress.last_committed);
+        && neighbor_payload_committed;
     NextKind neighbor_effective_nk = neighbor_req_nk == NEXT_PENDING
         && neighbor_terminal_committed ? NEXT_NONE : neighbor_req_nk;
     Bool neighbor_req_ready = isValid(neighbor_req_dir)
         && (neighbor_req_map.kind == LOC_ONCHIP
-            ? neighbor_effective_nk != NEXT_PENDING : (!oc_read_active && oc_rd_grant_w));
+            ? (neighbor_payload_committed && neighbor_effective_nk != NEXT_PENDING)
+            : (!oc_read_active && oc_rd_grant_w));
     // Charge the storage owner for each admitted off-chip tile, just like
     // a local read. Parking before BRAM issue retains that paid admission;
     // continuing after a response requires a new credit for the next frame.
