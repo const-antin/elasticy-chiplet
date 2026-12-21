@@ -92,6 +92,8 @@ typedef struct {
     PMUCoord             cli_y;
     Bool                 is_legacy_burst;
     Maybe#(VPStorageLoc) leg_next;
+    Bool                 is_chain_burst;
+    Bool                 chain_is_last;
 } PortBStageMeta deriving (Bits, Eq, FShow);
 
 typedef enum {
@@ -319,6 +321,12 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
     Reg#(Bool)                                         rg_leg_active     <- mkReg(False);
     Reg#(FrameOffset)                                  rg_leg_idx        <- mkReg(0);
     Reg#(UInt#(8))                                     rg_leg_left       <- mkReg(0);
+    // Donor-side chained CH_IO stream-read FSM (autonomously chases local next_ref)
+    Reg#(Bool)                                         rg_ch_active      <- mkReg(False);
+    Reg#(BankHandle)                                   rg_ch_handle      <- mkReg(0);
+    Reg#(FrameOffset)                                  rg_ch_off         <- mkReg(0);
+    Reg#(UInt#(6))                                     rg_ch_left        <- mkReg(0);
+    Reg#(UInt#(5))                                     rg_ch_slot        <- mkReg(0);
 
     // Deferred terminal_none seal queue for standalone close updates (0 tile write)
     FIFOF#(Tuple2#(BankHandle, FrameOffset))           prog_seal_q       <- mkUGSizedFIFOF(8);
@@ -1020,14 +1028,20 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
                     used_l_rsp = True;
                 end
                 PB_DONOR_RD: begin
-                    PMUNocMsg rep = sm.is_legacy_burst
-                        ? msgLoad(px, py,
-                                  VPStorageLoc { x: px, y: py, vp: unpack(truncate(sm.handle)), idx: unpack(sm.offset) },
-                                  rtt, sm.leg_next, sm.cli_x, sm.cli_y)
-                        : encodeRemoteLoadRsp(
+                    PMUNocMsg rep = sm.is_chain_burst
+                        ? encodeRemoteChainLoadRsp(
                               px, py, sm.cli_x, sm.cli_y,
-                              unpack(truncate(sm.handle)), sm.rob_tag, rtt, ftr
-                          );
+                              unpack(truncate(sm.handle)), sm.offset,
+                              unpack(sm.rob_tag[4:0]), sm.chain_is_last, rtt, ftr
+                          )
+                        : (sm.is_legacy_burst
+                            ? msgLoad(px, py,
+                                      VPStorageLoc { x: px, y: py, vp: unpack(truncate(sm.handle)), idx: unpack(sm.offset) },
+                                      rtt, sm.leg_next, sm.cli_x, sm.cli_y)
+                            : encodeRemoteLoadRsp(
+                                  px, py, sm.cli_x, sm.cli_y,
+                                  unpack(truncate(sm.handle)), sm.rob_tag, rtt, ftr
+                              ));
                     n_reply_q.enq(pack(rep));
                     used_n_rep = True;
                 end
@@ -1079,14 +1093,20 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
                     end
                     PB_DONOR_RD: begin
                         if (!used_n_rep && n_reply_q.notFull) begin
-                            PMUNocMsg rep = om.is_legacy_burst
-                                ? msgLoad(px, py,
-                                          VPStorageLoc { x: px, y: py, vp: unpack(truncate(om.handle)), idx: unpack(om.offset) },
-                                          ott, om.leg_next, om.cli_x, om.cli_y)
-                                : encodeRemoteLoadRsp(
+                            PMUNocMsg rep = om.is_chain_burst
+                                ? encodeRemoteChainLoadRsp(
                                       px, py, om.cli_x, om.cli_y,
-                                      unpack(truncate(om.handle)), om.rob_tag, ott, ftr
-                                  );
+                                      unpack(truncate(om.handle)), om.offset,
+                                      unpack(om.rob_tag[4:0]), om.chain_is_last, ott, ftr
+                                  )
+                                : (om.is_legacy_burst
+                                    ? msgLoad(px, py,
+                                              VPStorageLoc { x: px, y: py, vp: unpack(truncate(om.handle)), idx: unpack(om.offset) },
+                                              ott, om.leg_next, om.cli_x, om.cli_y)
+                                    : encodeRemoteLoadRsp(
+                                          px, py, om.cli_x, om.cli_y,
+                                          unpack(truncate(om.handle)), om.rob_tag, ott, ftr
+                                      ));
                             n_reply_q.enq(pack(rep));
                             rg_oc_lat_hold[0] <= tagged Invalid;
                             used_n_rep = True;
@@ -1167,7 +1187,8 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
             mem_bram.b.put(False, ona, ?);
             rw_sram_pb_rd.wset(tuple2(ona, PortBStageMeta {
                 kind: PB_EVICT_RD, handle: rg_evict_handle, offset: rg_evict_idx[0],
-                rob_tag: 0, cli_x: 0, cli_y: 0, is_legacy_burst: False, leg_next: tagged Invalid
+                rob_tag: 0, cli_x: 0, cli_y: 0, is_legacy_burst: False, leg_next: tagged Invalid,
+                is_chain_burst: False, chain_is_last: False
             }));
             rg_evict_wr_cred[1]   <= False;
             rg_evict_rd_Flight[0] <= True;
@@ -1185,7 +1206,7 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
                 req_h = ritem.handle;
             end else if (n_req_data_q.notEmpty && rg_n_rep_cnt[1] < 3) begin
                 rsel  = 2;
-                req_h = dh;
+                req_h = (rg_ch_active && isRemoteChainReadReq(dmsg.body)) ? rg_ch_handle : dh;
             end else if (isValid(rg_l_rd_q[0]) && rg_l_rsp_cnt[1] < 3) begin
                 rsel  = 3;
                 req_h = lh;
@@ -1217,7 +1238,8 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
                         rw_sram_pb_rd.wset(tuple2(ona, PortBStageMeta {
                             kind: PB_RMW_RD, handle: req_h, offset: ritem.offset,
                             rob_tag: 0, cli_x: ritem.origin_x, cli_y: ritem.origin_y,
-                            is_legacy_burst: False, leg_next: tagged Invalid
+                            is_legacy_burst: False, leg_next: tagged Invalid,
+                            is_chain_burst: False, chain_is_last: False
                         }));
                     end else if (oc_pipe_free_s1 && w_oc_rd_grant) begin
                         if (pick_rem) rmw_remote_q.deq; else rmw_local_q.deq;
@@ -1229,7 +1251,8 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
                         rw_oc_pb_rd.wset(tuple2(oca, PortBStageMeta {
                             kind: PB_RMW_RD, handle: req_h, offset: ritem.offset,
                             rob_tag: 0, cli_x: ritem.origin_x, cli_y: ritem.origin_y,
-                            is_legacy_burst: False, leg_next: tagged Invalid
+                            is_legacy_burst: False, leg_next: tagged Invalid,
+                            is_chain_burst: False, chain_is_last: False
                         }));
                     end
                 end
@@ -1249,8 +1272,66 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
                 end
             end else if (rsel == 2 && !wr_haz && h_valid) begin
                 FrameOffset didx = truncate(pack(dmsg.body.loc.idx));
-                Bool is_rob_req = (pack(dmsg.body.frame_limit)[7] == 1'b1);
-                if (is_rob_req) begin
+                Bool is_ch_req  = isRemoteChainReadReq(dmsg.body);
+                Bool is_rob_req = !is_ch_req && (pack(dmsg.body.frame_limit)[7] == 1'b1);
+                if (is_ch_req) begin
+                    // Donor-side chained CH_IO stream-read: chase local next_ref links at 1.0 tile/cycle!
+                    FrameOffset coff = rg_ch_active ? rg_ch_off  : 0;
+                    UInt#(6)   cleft = rg_ch_active ? rg_ch_left : decodeRemoteChainMaxTiles(dmsg.body);
+                    UInt#(5)   cslot = rg_ch_active ? rg_ch_slot : decodeRemoteChainStartSlot(dmsg.body);
+                    Bool at_pg_end   = (coff == 7);
+                    Bool ftr_ready   = !at_pg_end || (cleft == 1) || ftr.has_link || ftr.terminal_none;
+                    Bool can_loc_nxt = at_pg_end && (cleft > 1) && ftr.has_link
+                                    && (ftr.next_ref.x == px) && (ftr.next_ref.y == py);
+                    Bool cont_same   = !at_pg_end && (cleft > 1)
+                                    && !(ftr.terminal_none && coff == ftr.commit_idx);
+                    Bool cont_ch     = cont_same || can_loc_nxt;
+                    if (fv[coff] == 1'b1 && ftr_ready) begin
+                        if (rm.kind == LOC_ONCHIP) begin
+                            if (cont_ch) begin
+                                rg_ch_active <= True;
+                                rg_ch_handle <= can_loc_nxt ? clampBankHandle(zeroExtend(pack(ftr.next_ref.vp))) : req_h;
+                                rg_ch_off    <= can_loc_nxt ? 0 : (coff + 1);
+                                rg_ch_left   <= cleft - 1;
+                                rg_ch_slot   <= cslot + 1;
+                            end else begin
+                                n_req_data_q.deq;
+                                rg_ch_active <= False;
+                            end
+                            Bit#(ON_ADDR_W) ona = calcOnAddr(rm.set, coff);
+                            mem_bram.b.put(False, ona, ?);
+                            rw_sram_pb_rd.wset(tuple2(ona, PortBStageMeta {
+                                kind: PB_DONOR_RD, handle: req_h, offset: coff,
+                                rob_tag: { 1'b1, pack(cslot) },
+                                cli_x: dmsg.hdr.origin_x, cli_y: dmsg.hdr.origin_y,
+                                is_legacy_burst: False, leg_next: tagged Invalid,
+                                is_chain_burst: True, chain_is_last: !cont_ch
+                            }));
+                            rg_n_rep_cnt[1] <= rg_n_rep_cnt[1] + 1;
+                        end else if (oc_pipe_free_s1 && w_oc_rd_grant) begin
+                            if (cont_ch) begin
+                                rg_ch_active <= True;
+                                rg_ch_handle <= can_loc_nxt ? clampBankHandle(zeroExtend(pack(ftr.next_ref.vp))) : req_h;
+                                rg_ch_off    <= can_loc_nxt ? 0 : (coff + 1);
+                                rg_ch_left   <= cleft - 1;
+                                rg_ch_slot   <= cslot + 1;
+                            end else begin
+                                n_req_data_q.deq;
+                                rg_ch_active <= False;
+                            end
+                            Bit#(OC_ADDR_W) oca = calcOcAddr(rm.set, coff);
+                            oc_bram.b.put(False, oca, ?);
+                            rw_oc_pb_rd.wset(tuple2(oca, PortBStageMeta {
+                                kind: PB_DONOR_RD, handle: req_h, offset: coff,
+                                rob_tag: { 1'b1, pack(cslot) },
+                                cli_x: dmsg.hdr.origin_x, cli_y: dmsg.hdr.origin_y,
+                                is_legacy_burst: False, leg_next: tagged Invalid,
+                                is_chain_burst: True, chain_is_last: !cont_ch
+                            }));
+                            rg_n_rep_cnt[1] <= rg_n_rep_cnt[1] + 1;
+                        end
+                    end
+                end else if (is_rob_req) begin
                     if (fv[didx] == 1'b1) begin
                         RobTag rtag = decodeRemoteReqRobTag(dmsg.body);
                         if (rm.kind == LOC_ONCHIP) begin
@@ -1260,7 +1341,8 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
                             rw_sram_pb_rd.wset(tuple2(ona, PortBStageMeta {
                                 kind: PB_DONOR_RD, handle: req_h, offset: didx,
                                 rob_tag: rtag, cli_x: dmsg.hdr.origin_x, cli_y: dmsg.hdr.origin_y,
-                                is_legacy_burst: False, leg_next: tagged Invalid
+                                is_legacy_burst: False, leg_next: tagged Invalid,
+                                is_chain_burst: False, chain_is_last: False
                             }));
                             rg_n_rep_cnt[1] <= rg_n_rep_cnt[1] + 1;
                         end else if (oc_pipe_free_s1 && w_oc_rd_grant) begin
@@ -1270,7 +1352,8 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
                             rw_oc_pb_rd.wset(tuple2(oca, PortBStageMeta {
                                 kind: PB_DONOR_RD, handle: req_h, offset: didx,
                                 rob_tag: rtag, cli_x: dmsg.hdr.origin_x, cli_y: dmsg.hdr.origin_y,
-                                is_legacy_burst: False, leg_next: tagged Invalid
+                                is_legacy_burst: False, leg_next: tagged Invalid,
+                                is_chain_burst: False, chain_is_last: False
                             }));
                             rg_n_rep_cnt[1] <= rg_n_rep_cnt[1] + 1;
                         end
@@ -1305,7 +1388,8 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
                             rw_sram_pb_rd.wset(tuple2(ona, PortBStageMeta {
                                 kind: PB_DONOR_RD, handle: req_h, offset: bidx,
                                 rob_tag: 0, cli_x: dmsg.hdr.origin_x, cli_y: dmsg.hdr.origin_y,
-                                is_legacy_burst: True, leg_next: leg_nxt
+                                is_legacy_burst: True, leg_next: leg_nxt,
+                                is_chain_burst: False, chain_is_last: False
                             }));
                             rg_n_rep_cnt[1] <= rg_n_rep_cnt[1] + 1;
                         end else if (oc_pipe_free_s1 && w_oc_rd_grant) begin
@@ -1322,7 +1406,8 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
                             rw_oc_pb_rd.wset(tuple2(oca, PortBStageMeta {
                                 kind: PB_DONOR_RD, handle: req_h, offset: bidx,
                                 rob_tag: 0, cli_x: dmsg.hdr.origin_x, cli_y: dmsg.hdr.origin_y,
-                                is_legacy_burst: True, leg_next: leg_nxt
+                                is_legacy_burst: True, leg_next: leg_nxt,
+                                is_chain_burst: False, chain_is_last: False
                             }));
                             rg_n_rep_cnt[1] <= rg_n_rep_cnt[1] + 1;
                         end
@@ -1336,7 +1421,8 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
                     rw_sram_pb_rd.wset(tuple2(ona, PortBStageMeta {
                         kind: PB_LOCAL_RD, handle: req_h, offset: lidx,
                         rob_tag: ltag, cli_x: px, cli_y: py,
-                        is_legacy_burst: False, leg_next: tagged Invalid
+                        is_legacy_burst: False, leg_next: tagged Invalid,
+                        is_chain_burst: False, chain_is_last: False
                     }));
                     rg_l_rsp_cnt[1] <= rg_l_rsp_cnt[1] + 1;
                 end else if (oc_pipe_free_s1 && w_oc_rd_grant) begin
@@ -1346,7 +1432,8 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
                     rw_oc_pb_rd.wset(tuple2(oca, PortBStageMeta {
                         kind: PB_LOCAL_RD, handle: req_h, offset: lidx,
                         rob_tag: ltag, cli_x: px, cli_y: py,
-                        is_legacy_burst: False, leg_next: tagged Invalid
+                        is_legacy_burst: False, leg_next: tagged Invalid,
+                        is_chain_burst: False, chain_is_last: False
                     }));
                     rg_l_rsp_cnt[1] <= rg_l_rsp_cnt[1] + 1;
                 end

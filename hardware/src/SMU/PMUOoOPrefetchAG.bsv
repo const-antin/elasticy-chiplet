@@ -143,6 +143,11 @@ function Bit#(512) setIoTlbBit(Bit#(512) bmap, IoTlbIdx idx);
     return bmap | (512'd1 << idx);
 endfunction
 
+(* noinline *)
+function Bit#(512) clrIoTlbBit(Bit#(512) bmap, IoTlbIdx idx);
+    return bmap & ~(512'd1 << idx);
+endfunction
+
 (* synthesize *)
 module mkOoOPrefetchAG(OoOPrefetchAGIfc);
 
@@ -192,6 +197,7 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
 
     // 4-tuple link event: { prev_page, prev_is_sram, new_page, new_is_sram }
     RWire#(Tuple4#(PageHandle, Bool, PageHandle, Bool)) rw_tlb_link_ins <- mkRWire;
+    RWire#(IoTlbIdx)                                    rw_tlb_fwd_inval <- mkRWire;
 
     // ------------------------------------------------------------------------
     // 16 Persistent OoO Contexts
@@ -219,6 +225,7 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
     Reg#(Bool)                 rg_read_page_loaded <- mkConfigReg(False);
     Reg#(Bool)                 rg_read_need_next   <- mkConfigReg(False);
     Reg#(Bool)                 rg_ftr_wait         <- mkConfigReg(False);
+    Reg#(Bool)                 rg_chain_inflight   <- mkConfigReg(False);
     Reg#(UInt#(32))            rg_read_issued      <- mkConfigReg(0);
     Reg#(UInt#(32))            rg_read_released[2] <- mkCReg(2, 0);
 
@@ -257,8 +264,10 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
     FIFOF#(VSCIOLinkSealReqBits)         vsc_lseal_q     <- mkUGSizedFIFOF(4);
     FIFOF#(PageHandle)                   vsc_ftr_req_q   <- mkUGSizedFIFOF(4);
     FIFOF#(PageFooterRspBits)            vsc_ftr_rsp_q   <- mkUGSizedFIFOF(4);
-    FIFOF#(Tuple2#(PageSlotId, Bool))    vsc_rd_req_q    <- mkUGSizedFIFOF(4);
-    FIFOF#(PMUTaggedTileBits)            vsc_ord_rsp_q   <- mkUGSizedFIFOF(4);
+    FIFOF#(Tuple2#(PageSlotId, Bool))                 vsc_rd_req_q       <- mkUGSizedFIFOF(4);
+    FIFOF#(Tuple3#(PageHandle, UInt#(2), Bool))       vsc_chain_rd_req_q <- mkUGSizedFIFOF(2);
+    FIFOF#(Tuple2#(UInt#(6), Maybe#(PageHandle)))     vsc_chain_done_q   <- mkUGSizedFIFOF(2);
+    FIFOF#(PMUTaggedTileBits)                         vsc_ord_rsp_q      <- mkUGSizedFIFOF(4);
 
     // ------------------------------------------------------------------------
     // Combinational Capacity & Context Predicates
@@ -280,18 +289,27 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
     endfunction
 
     Bool fifo_at_end = isValid(rg_output_owner)
+                    && !rg_chain_inflight
+                    && !vsc_chain_done_q.notEmpty
                     && checkReadCtxAtEnd(readVReg(ctx_closed), readVReg(ctx_tiles), rg_active_read_ctx, rg_read_released[0])
                     && !vsc_ord_rsp_q.notEmpty;
 
     // ========================================================================
-    // Rule 1: Link-TLB Init, In-Band Link Insert, and Footer Refill Install
+    // Rule 1: Link-TLB Init, In-Band Link Insert, Invalidate-on-Read & Refill
     // ========================================================================
-    rule step_tlb_and_footers (isValid(rw_tlb_link_ins.wget) || vsc_ftr_rsp_q.notEmpty);
+    rule step_tlb_and_footers (isValid(rw_tlb_link_ins.wget) || vsc_ftr_rsp_q.notEmpty || isValid(rw_tlb_fwd_inval.wget));
+        Bit#(512) nxt_fwd_valid = rg_tlb_fwd_valid;
+        if (rw_tlb_fwd_inval.wget matches tagged Valid .ih)
+            nxt_fwd_valid = clrIoTlbBit(nxt_fwd_valid, ih);
+
         if (rw_tlb_link_ins.wget matches tagged Valid {.prev_pg, .prev_sram, .new_pg, .new_sram}) begin
             IoTlbIdx fh = ioTlbHash(prev_pg);
-            rg_tlb_fwd_valid <= setIoTlbBit(rg_tlb_fwd_valid, fh);
-            tlb_fwd_tag_rf.upd(fh, prev_pg);
-            tlb_fwd_next_rf.upd(fh, new_pg);
+            // Keep-Earliest policy: never evict an existing early page link due to later OOO writes.
+            if (!testIoTlbBit(nxt_fwd_valid, fh)) begin
+                nxt_fwd_valid = setIoTlbBit(nxt_fwd_valid, fh);
+                tlb_fwd_tag_rf.upd(fh, prev_pg);
+                tlb_fwd_next_rf.upd(fh, new_pg);
+            end
 
             if (new_sram) begin
                 Bit#(7) s7 = truncate(pack(new_pg.vp));
@@ -306,11 +324,12 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
             vsc_ftr_rsp_q.deq;
             if (frsp.footer.has_link) begin
                 IoTlbIdx fh = ioTlbHash(frsp.page);
-                rg_tlb_fwd_valid <= setIoTlbBit(rg_tlb_fwd_valid, fh);
+                nxt_fwd_valid = setIoTlbBit(nxt_fwd_valid, fh);
                 tlb_fwd_tag_rf.upd(fh, frsp.page);
                 tlb_fwd_next_rf.upd(fh, frsp.footer.next_ref);
             end
         end
+        rg_tlb_fwd_valid <= nxt_fwd_valid;
     endrule
 
     // ========================================================================
@@ -541,6 +560,7 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                 rg_read_page_loaded <= False;
                 rg_read_need_next   <= False;
                 rg_ftr_wait         <= False;
+                rg_chain_inflight   <= False;
                 rg_read_issued      <= 0;
                 rg_read_released[1] <= 0;
                 rg_output_owner     <= tagged Valid owner;
@@ -579,11 +599,35 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                 Bool tlb_hit = testIoTlbBit(rg_tlb_fwd_valid, fh) && (tlb_fwd_tag_rf.sub(fh) == cur_pg);
                 PageHandle nxt_pg = tlb_fwd_next_rf.sub(fh);
 
-                if (rg_read_need_next) begin
+                if (vsc_chain_done_q.notEmpty) begin
+                    let {served, m_nxt_pg} = vsc_chain_done_q.first;
+                    vsc_chain_done_q.deq;
+                    UInt#(32) nxt_issued = rg_read_issued + zeroExtend(served);
+                    rg_read_issued    <= nxt_issued;
+                    rg_chain_inflight <= False;
+                    if (nxt_issued < rctx_tiles) begin
+                        if (m_nxt_pg matches tagged Valid .np) begin
+                            rg_read_page      <= np;
+                            rg_read_off       <= 0;
+                            rg_read_need_next <= False;
+                            rg_ftr_wait       <= False;
+                        end else begin
+                            rg_read_need_next <= True;
+                            rg_ftr_wait       <= False;
+                        end
+                    end else begin
+                        rg_read_need_next <= False;
+                        rg_ftr_wait       <= False;
+                    end
+                end else if (rg_chain_inflight) begin
+                    // Waiting for donor-side chained burst final beat
+                end else if (rg_read_need_next) begin
                     if (rg_read_issued < rctx_tiles) begin
                         if (tlb_hit && page_free_after_rel_q.notFull) begin
                             do_pfrel_enq      = True;
                             pfrel_val         = tuple2(rg_read_issued, cur_pg);
+                            if (!rg_fifo_replay)
+                                rw_tlb_fwd_inval.wset(fh);
                             rg_read_page      <= nxt_pg;
                             rg_read_off       <= 0;
                             rg_read_need_next <= False;
@@ -600,7 +644,26 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                         rg_ftr_wait       <= False;
                     end
                 end else if ((rg_read_issued < rctx_tiles)
-                             && ((rg_read_issued - rg_read_released[1]) < 16)
+                             && (rg_read_off == 0)
+                             && !isLocalPageHandle(cur_pg, rg_ox, rg_oy)
+                             && !tlb_hit
+                             && ((rctx_tiles - rg_read_issued) >= 8)) begin
+                    // Donor-side chained burst read on remote Link-TLB miss:
+                    // issue 1 request for up to 32 tiles (4 pages) so the donor chases local links at 1.0 tile/cc.
+                    UInt#(32) rem_t    = rctx_tiles - rg_read_issued;
+                    UInt#(32) in_fl    = rg_read_issued - rg_read_released[1];
+                    UInt#(32) free_rob = (in_fl < 32) ? (32 - in_fl) : 0;
+                    if (vsc_chain_rd_req_q.notFull
+                        && (free_rob >= 24 || (free_rob >= 16 && rem_t < 24) || (free_rob >= 8 && rem_t < 16))) begin
+                        UInt#(32) pages_n = min(4, min(rem_t >> 3, free_rob >> 3));
+                        UInt#(2)  pm1     = truncate(pages_n - 1);
+                        vsc_chain_rd_req_q.enq(tuple3(cur_pg, pm1, !rg_fifo_replay));
+                        rg_read_page        <= cur_pg;
+                        rg_read_page_loaded <= True;
+                        rg_chain_inflight   <= True;
+                    end
+                end else if ((rg_read_issued < rctx_tiles)
+                             && ((rg_read_issued - rg_read_released[1]) < 32)
                              && vsc_rd_req_q.notFull) begin
                     vsc_rd_req_q.enq(tuple2(PageSlotId { page: cur_pg, offset: rg_read_off }, False));
                     rg_read_page_loaded <= True;
@@ -610,6 +673,8 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                         if ((rg_read_issued + 1 < rctx_tiles) && tlb_hit && page_free_after_rel_q.notFull) begin
                             do_pfrel_enq      = True;
                             pfrel_val         = tuple2(rg_read_issued + 1, cur_pg);
+                            if (!rg_fifo_replay)
+                                rw_tlb_fwd_inval.wset(fh);
                             rg_read_page      <= nxt_pg;
                             rg_read_off       <= 0;
                             rg_read_need_next <= False;
@@ -878,6 +943,17 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
         method Tuple2#(PageSlotId, Bool) peek_io_rd_req() = vsc_rd_req_q.first;
         method Action ack_io_rd_req() if (vsc_rd_req_q.notEmpty);
             vsc_rd_req_q.deq;
+        endmethod
+
+        method Bool has_io_chain_rd_req() = vsc_chain_rd_req_q.notEmpty;
+        method Tuple3#(PageHandle, UInt#(2), Bool) peek_io_chain_rd_req() = vsc_chain_rd_req_q.first;
+        method Action ack_io_chain_rd_req() if (vsc_chain_rd_req_q.notEmpty);
+            vsc_chain_rd_req_q.deq;
+        endmethod
+
+        method Bool can_put_io_chain_done() = vsc_chain_done_q.notFull;
+        method Action put_io_chain_done(Tuple2#(UInt#(6), Maybe#(PageHandle)) done_info) if (vsc_chain_done_q.notFull);
+            vsc_chain_done_q.enq(done_info);
         endmethod
 
         method Bool can_put_ordered_io_resp() = vsc_ord_rsp_q.notFull;
