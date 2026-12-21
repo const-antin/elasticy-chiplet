@@ -217,7 +217,7 @@ module mkDiagonalTranspose32Stage(DiagonalTranspose32StageIfc);
             Bool sp   = (c.mode == Retile_SplitRows || c.mode == Retile_SplitCols);
             Bool blk  = (c.mode == Retile_Reblock || c.mode == Retile_Unblock);
             Bool a2d  = (c.mode == Retile_AccumRows && c.rank >= 3);
-            Bool s2d  = (c.mode == Retile_SplitRows && c.rank == 0 && c.out_granularity <= 1);
+            Bool s2d  = (c.mode == Retile_SplitRows && c.rank == 0);
             rg_cfg_valid     <= True;
             rg_is_split      <= sp;
             rg_is_block      <= blk;
@@ -418,7 +418,11 @@ module mkDiagonalTranspose32Stage(DiagonalTranspose32StageIfc);
                 Bool flush = next_row >= slot_cap || ptt.st >= cfg.rank;
                 if (flush) begin
                     StopToken out_st = is_split ? ptt.st
-                        : ((ptt.st >= cfg.rank) ? ptt.st - cfg.rank : 0);
+                        : ((cfg.rank == 3)
+                            ? ((ptt.st >= 3) ? (ptt.st - 1) : 0)
+                            : ((cfg.rank >= 4)
+                                ? ((ptt.st >= cfg.rank) ? (ptt.st - 1) : ((ptt.st >= cfg.rank - 1) ? ptt.st : 0))
+                                : ((ptt.st >= cfg.rank) ? (ptt.st - cfg.rank) : 0)));
                     closeSlot(out_st, ptt.t_st, min(next_row, slot_cap));
                     rg_write_row <= 0;
                 end else
@@ -431,15 +435,20 @@ module mkDiagonalTranspose32Stage(DiagonalTranspose32StageIfc);
                 writeBanks(src, truncate(rg_write_slot), all_en);
                 closeSlot(bt.t_last ? ptt.st : 0, bt.t_last ? ptt.t_st : 0, g_out_slot);
             end else if (is_split2d) begin
-                // Only bank (write_slot mod TS) carries source row split2d_row.
+                // Slice bt.split2d_row of height g_out_split starting at base_row.
                 RtBankIdx ws = truncate(rg_write_slot);
+                UInt#(10) base_row10 = zeroExtend(bt.split2d_row) * zeroExtend(g_out_split);
+                RtRowCnt base_row = truncate(base_row10);
+                RtRowCnt slice_rows = (base_row < g_in_blk) ? min(g_out_split, g_in_blk - base_row) : 0;
                 Vector#(RT_BANKS, Bool) en = newVector;
-                for (Integer b = 0; b < valueOf(RT_BANKS); b = b + 1)
-                    en[b] = fromInteger(b) == ws;
-                writeBanks(src, ws - truncate(bt.split2d_row), en);
+                for (Integer b = 0; b < valueOf(RT_BANKS); b = b + 1) begin
+                    RtBankIdx k = fromInteger(b) - ws;
+                    en[b] = zeroExtend(k) < slice_rows;
+                end
+                writeBanks(src, ws - truncate(base_row), en);
                 StopToken row_st = (ptt.st >= 2) ? 2 : ptt.st;
                 closeSlot(bt.t_last ? (bt.batch_last ? ptt.st : row_st) : 0,
-                          (bt.t_last && bt.batch_last) ? ptt.t_st : 0, 1);
+                          (bt.t_last && bt.batch_last) ? ptt.t_st : 0, slice_rows);
             end else begin
                 // 2D block (Reblock/Unblock rank >= 2).
                 writeBanks(src, truncate(rg_write_slot), all_en);

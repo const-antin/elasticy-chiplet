@@ -77,6 +77,15 @@ function Tile wagPrepareAccum2DTile(Tile in_tile, UInt#(5) g_in, UInt#(5) g_out,
     return pack(out_rows);
 endfunction
 
+function UInt#(5) wagSplit2DSlices(UInt#(5) g_in, UInt#(5) g_out);
+    UInt#(5) cnt = 0;
+    for (Integer i = 0; i < valueOf(TILE_SIZE); i = i + 1) begin
+        UInt#(10) prod = fromInteger(i) * zeroExtend(g_out);
+        if (prod < zeroExtend(g_in)) cnt = cnt + 1;
+    end
+    return (cnt == 0) ? 1 : cnt;
+endfunction
+
 (* synthesize *)
 module mkWriteAG(WriteAGIfc);
 
@@ -93,6 +102,7 @@ module mkWriteAG(WriteAGIfc);
     Reg#(Bool)          rg_rt_is_accum2d     <- mkConfigReg(False);
     Reg#(Bool)          rg_rt_is_split2d     <- mkConfigReg(False);
     Reg#(Bool)          rg_rt_is_unblock     <- mkConfigReg(False);
+    Reg#(UInt#(5))      rg_rt_split2d_slices <- mkConfigReg(1);
 
     // ------------------------------------------------------------------------
     // Stream, Chunk, Release-on-ET & SmallPool State
@@ -294,7 +304,7 @@ module mkWriteAG(WriteAGIfc);
                         UInt#(12) b_cnt_b = rg_rt_is_unblock
                             ? (rg_rt_wr_b + 1)
                             : (rg_rt_is_split2d
-                                ? zeroExtend(g_in)
+                                ? zeroExtend(rg_rt_split2d_slices)
                                 : ((rg_rt_wr_t == 0) ? (rg_rt_wr_b + 1) : rg_rt_cur_hidden));
                         plan.push_rt2d_batch = True;
                         plan.rt2d_batch = RT2DBatchDesc {
@@ -327,7 +337,7 @@ module mkWriteAG(WriteAGIfc);
                     end else begin
                         entries     = zeroExtend(rg_rt_wr_idx);
                         b_cnt_end   = rg_rt_is_split2d
-                            ? zeroExtend(g_in_end)
+                            ? zeroExtend(rg_rt_split2d_slices)
                             : ((rg_rt_wr_t == 0 && rg_rt_wr_b > 0) ? rg_rt_wr_b : rg_rt_cur_hidden);
                         n_tok12_end = rg_rt_wr_t + (rg_rt_wr_b > 0 ? 1 : 0);
                     end
@@ -593,17 +603,22 @@ module mkWriteAG(WriteAGIfc);
             Bool rt_a2d = False;
             Bool rt_s2d = False;
             Bool rt_unb = False;
+            UInt#(5) rt_s2d_slices = 1;
             if (nc.rt_cfg matches tagged Valid .rt) begin
                 Bool is_blk = (rt.mode == Retile_Reblock || rt.mode == Retile_Unblock);
                 rt_a2d = (rt.mode == Retile_AccumRows && rt.rank >= 3);
-                rt_s2d = (rt.mode == Retile_SplitRows && rt.rank == 0 && rt.out_granularity <= 1);
+                rt_s2d = (rt.mode == Retile_SplitRows && rt.rank == 0);
                 rt_unb = (rt.mode == Retile_Unblock);
                 rt_mem = (is_blk && rt.rank >= 2) || rt_a2d || rt_s2d;
+                UInt#(5) s_gin  = (rt.in_granularity == 0) ? fromInteger(valueOf(TILE_SIZE)) : rt.in_granularity;
+                UInt#(5) s_gout = (rt.out_granularity == 0) ? 1 : rt.out_granularity;
+                rt_s2d_slices = wagSplit2DSlices(s_gin, s_gout);
             end
-            rg_rt_use_mem_stage <= rt_mem;
-            rg_rt_is_accum2d    <= rt_a2d;
-            rg_rt_is_split2d    <= rt_s2d;
-            rg_rt_is_unblock    <= rt_unb;
+            rg_rt_use_mem_stage  <= rt_mem;
+            rg_rt_is_accum2d     <= rt_a2d;
+            rg_rt_is_split2d     <= rt_s2d;
+            rg_rt_is_unblock     <= rt_unb;
+            rg_rt_split2d_slices <= rt_s2d_slices;
 
             rg_data_stream_closed    <= False;
             rg_release_closed        <= False;

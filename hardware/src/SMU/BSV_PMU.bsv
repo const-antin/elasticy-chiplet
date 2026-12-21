@@ -986,7 +986,7 @@ module mkBSV_PMU#(
                 if (rtc matches tagged Valid .rt) begin
                     Bool is_blk = (rt.mode == Retile_Reblock || rt.mode == Retile_Unblock);
                     Bool rt_a2d = (rt.mode == Retile_AccumRows && rt.rank >= 3);
-                    Bool rt_s2d = (rt.mode == Retile_SplitRows && rt.rank == 0 && rt.out_granularity <= 1);
+                    Bool rt_s2d = (rt.mode == Retile_SplitRows && rt.rank == 0);
                     Bool rt_mem = (is_blk && rt.rank >= 2) || rt_a2d || rt_s2d;
                     rt_1d = !rt_mem;
                 end
@@ -1046,7 +1046,7 @@ module mkBSV_PMU#(
             if (mc.rt_cfg matches tagged Valid .rt) begin
                 Bool is_blk = (rt.mode == Retile_Reblock || rt.mode == Retile_Unblock);
                 Bool rt_a2d = (rt.mode == Retile_AccumRows && rt.rank >= 3);
-                Bool rt_s2d = (rt.mode == Retile_SplitRows && rt.rank == 0 && rt.out_granularity <= 1);
+                Bool rt_s2d = (rt.mode == Retile_SplitRows && rt.rank == 0);
                 rt_mem_now  = (is_blk && rt.rank >= 2) || rt_a2d || rt_s2d;
             end
 

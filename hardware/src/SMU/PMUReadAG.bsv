@@ -513,7 +513,7 @@ module mkReadAG(ReadAGIfc);
             if (nc.rt_cfg matches tagged Valid .rt) begin
                 Bool is_blk = (rt.mode == Retile_Reblock || rt.mode == Retile_Unblock);
                 rt_a2d = (rt.mode == Retile_AccumRows && rt.rank >= 3);
-                rt_s2d = (rt.mode == Retile_SplitRows && rt.rank == 0 && rt.out_granularity <= 1);
+                rt_s2d = (rt.mode == Retile_SplitRows && rt.rank == 0);
                 rt_unb = (rt.mode == Retile_Unblock);
                 rt_mem = (is_blk && rt.rank >= 2) || rt_a2d || rt_s2d;
                 rt_rep = (rt.repeat_count == 0) ? 1 : rt.repeat_count;
