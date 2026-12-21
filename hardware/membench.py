@@ -26,12 +26,13 @@ SIMULATORS = {
 SIZES = [2**i for i in range(1, 11)]  # N=1 is removed by the compiler.
 END = "Printer received end token"
 CYCLE = re.compile(r"\[CC:\s*(\d+)\]")
-SAVE = re.compile(r"VC Interconnect -> CU \[Port\s+0\]\s+\([^)]*\) to \(4,\s*9\):")
+SAVE = re.compile(r"VC Interconnect -> CU \[Port\s+0\]\s+\([^)]*\) to \(4,\s*9\):.*?\bpid:\s*0\b")
 DATA = re.compile(r"\bTag_Data\s*(?:<|\{\s*tpl_1:)\s*(?:tagged\s+)?Tag_(?:Tile|Scalar)\b")
 PAYLOAD = re.compile(r"\bTag_(Tile|Scalar)\s+'h([0-9a-fA-F]+)\b")
 PARAMETER = re.compile(r"\btypedef\s+\d+\s+NUM_TILES_PER_GROUP\s*;")
 STORAGE = re.compile(r"\bstorage_limit:\s*\d+")
-BUFFER_RANK = re.compile(r"Tag_Bufferize\s+BufferizeConfig\s*\{[^{}]*?\brank:\s*(\d+)")
+BUFFER_RANK = re.compile(r"Tag_(?:Bufferize|Shuffle|RetileTranspose)\s+\w+Config\s*\{[^{}]*?\brank:\s*(\d+)")
+PMU1_FIELD = re.compile(r"pmu1:\s*tagged\s+Valid\s+\(tagged\s+Tag_Bufferize\s+BufferizeConfig\s*\{[^{}]*(?:\{[^{}]*\}[^{}]*)*\}\)")
 ACCUM_RANK = re.compile(r"\baccum_rank:\s*tagged\s+Invalid\b")
 REPEAT_CFG = re.compile(r"\brepeat_cfg:\s*RepeatConfig\s*\{[^{}]*\}")
 PARALLEL = re.compile(r"\bparallel:\s*tagged\s+Invalid\b")
@@ -48,6 +49,12 @@ ACCUM_GROUPS = 8                   # accum_group: 8 groups x 4 chunks == CHUNKS
 ACCUM_CHUNKS = CHUNKS // ACCUM_GROUPS
 RETILE_N = 2                       # retile block geometry, mirroring PMUParallel{L2B,B2L}Test
 RETILE_M = 2
+SHUFFLE_REGIONS = 1                # single region (no inter-region store/drain dead time)
+SHUFFLE_CHUNKS = 4                 # 4 chunks x masks (1,2,3,4) -> 5*N buffered tiles (5120t = 5 PMUs @ N=1024)
+SHUFFLE_MASKS = (1, 2, 3, 4)       # 3 buckets {0,1,2} w/ multi-segment chaining & Top-2 fanout (5 copies / 4 chunks)
+SHUFFLE_COPIES_PER_REGION = sum(m.bit_count() for m in SHUFFLE_MASKS)
+PARALLEL_RETILE_MODES = ("retile_l2b", "retile_b2l")
+TRANSPOSE_RETILE_MODES = ("retile_streamify", "accum_retile", "retile_transpose")
 
 
 def retile_geometry(tiles):
@@ -178,7 +185,131 @@ MODES = {
     },
     "retile_l2b": retile_mode("Linear_To_Blocked", 1),
     "retile_b2l": retile_mode("Blocked_To_Linear", 2),
+    "shuffle": {
+        "fields": {},
+        "shape": [1, SHUFFLE_CHUNKS, 1, TILES],
+        "save": lambda n: SHUFFLE_REGIONS * SHUFFLE_CHUNKS * n,
+        "read": lambda n: SHUFFLE_REGIONS * SHUFFLE_COPIES_PER_REGION * n,
+        "targets": ("save", "read"),
+        "limits": (20,),
+        "sizes": SIZES,
+        "doc": "Single-region multi-bucket MoE shuffle (masks [1,2,3,4] -> 5/4x fanout, 5-PMU neighbor spill at N=1024).",
+    },
+    "retile_streamify": {
+        "fields": {},
+        "shape": None,
+        "rt_cfg": ("RetileTransposeConfig { data_input_idx: 0, data_output_idx: 0, "
+                   "mode: Retile_SplitRows, in_granularity: 16, out_granularity: 8, "
+                   "rank: 2, block_tiles: 16, repeat_count: 1 }"),
+        "save": lambda n: CHUNKS * n,
+        "read": lambda n: 2 * CHUNKS * n,
+        "targets": ("read",),
+        "limits": (20,),
+        "sizes": SIZES,
+        "doc": "Transpose-buffer RetileStreamify (SplitRows 16->8: 1 tile in -> 2 half-tiles out).",
+    },
+    "accum_retile": {
+        "fields": {},
+        "shape": None,
+        "rt_cfg": ("RetileTransposeConfig { data_input_idx: 0, data_output_idx: 0, "
+                   "mode: Retile_AccumRows, in_granularity: 8, out_granularity: 16, "
+                   "rank: 2, block_tiles: 16, repeat_count: 1 }"),
+        "save": lambda n: CHUNKS * n,
+        "read": lambda n: (CHUNKS * n) // 2,
+        "targets": ("save",),
+        "limits": (20,),
+        "sizes": SIZES,
+        "doc": "Transpose-buffer AccumRetile (AccumRows 8->16: 2 half-tiles in -> 1 full tile out).",
+    },
+    "retile_transpose": {
+        "fields": {},
+        "shape": None,
+        "rt_cfg": ("RetileTransposeConfig { data_input_idx: 0, data_output_idx: 0, "
+                   "mode: Retile_Reblock, in_granularity: 16, out_granularity: 16, "
+                   "rank: 1, block_tiles: 16, repeat_count: 1 }"),
+        "save": lambda n: CHUNKS * n,
+        "read": lambda n: CHUNKS * n,
+        "targets": ("save", "read"),
+        "limits": (20,),
+        "sizes": SIZES,
+        "doc": "Transpose-buffer 16x16 diagonal Reblock (32-slot skew banks + barrel rotators).",
+    },
 }
+
+
+def _specialize_shuffle_program(source):
+    """Add mask AddressStream reader + off-node index-output sink and switch PMU to Tag_Shuffle."""
+    pmu_repl = (
+        "pmu1: tagged Valid (tagged Tag_Shuffle ShuffleConfig { "
+        "data_input_idx: 0, index_input_idx: 1, data_output_idx: 0, index_output_idx: 1, "
+        "num_buckets: 128, rank: 3, logical_rank: 1, "
+        "index_offset: fromInteger(valueOf(TSub#(SizeOf#(Tile), 64))), "
+        "evict_priority: tagged Valid 4 })"
+    )
+    source, n_pmu = PMU1_FIELD.subn(pmu_repl, source)
+    if n_pmu != 1:
+        raise ValueError("Expected exactly one pmu1 Tag_Bufferize field to rewrite for shuffle")
+    # Route index_output_idx (pid 1) to config_idx_sink at placeholder (7, 9) so only
+    # shuffled data tiles enter config_1's local Printer in chip_0.log.
+    old_self = (
+        "Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:0, "
+        "compute_type:ComputeType_PMU }, pid: 1 }, location: Location{ x: fromInteger(4), "
+        "y: fromInteger(9) } }, "
+    )
+    new_sink_target = (
+        "Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: StreamID{ id:2, "
+        "compute_type:ComputeType_IO }, pid: 0 }, location: Location{ x: fromInteger(7), "
+        "y: fromInteger(9) } }, "
+    )
+    if source.count(old_self) != 1:
+        raise ValueError("Expected one PMU token output target to redirect to shuffle index sink")
+    source = source.replace(old_self, new_sink_target, 1)
+
+    extra_cfgs = f"""
+function AddressStreamCfg mkShuffleMaskStreamCfg();
+    AddressStreamCfg c = defaultAddressStreamCfg();
+    c.shape = vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons({SHUFFLE_REGIONS}, Cons({SHUFFLE_CHUNKS}, Nil)))))))), 0);
+    c.stride = vecFromListPad(Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(0, Cons(1, Nil)))))))), 0);
+    c.base = 1;
+    return c;
+endfunction
+ReconfigurableIO_3META_Config config_mask = ReconfigurableIO_3META_Config {{
+    io1: tagged Valid (tagged Tag_AddressStream mkShuffleMaskStreamCfg()),
+    mu1: tagged Invalid,
+    mu2: tagged Invalid,
+    mu3: tagged Invalid,
+    id: StreamID{{ id:1, compute_type: ComputeType_IO }},
+    targets: vecFromListPad(Cons(tagged Valid TargetLoc{{ gpid: GlobalPortID{{ sid: StreamID{{ id:0, compute_type:ComputeType_PMU }}, pid: 1 }}, location: Location{{ x: fromInteger(4), y: fromInteger(9) }} }}, Nil), tagged Invalid),
+    ready: True,
+    placement: tagged Valid Location{{ x: fromInteger(6), y: fromInteger(9) }},
+    order_index: 0
+}};
+ReconfigurableIO_3META_Config config_idx_sink = ReconfigurableIO_3META_Config {{
+    io1: tagged Invalid,
+    mu1: tagged Valid (tagged Tag_Printer PrinterConfig {{ input_idx: 0 }}),
+    mu2: tagged Invalid,
+    mu3: tagged Invalid,
+    id: StreamID{{ id:2, compute_type: ComputeType_IO }},
+    targets: replicate(tagged Invalid),
+    ready: True,
+    placement: tagged Valid Location{{ x: fromInteger(7), y: fromInteger(9) }},
+    order_index: 0
+}};
+"""
+    anchor = "(* synthesize *)\nmodule mkPackedConfigsSmoke(Empty);"
+    if anchor not in source:
+        raise ValueError("Cannot locate mkPackedConfigsSmoke anchor for shuffle specialization")
+    source = source.replace(anchor, extra_cfgs + anchor, 1)
+    enc_anchor = "  1: encoder.writeInstruction(tagged Tag_PMU_3META_COMPUTE config_1);"
+    enc_repl = (
+        enc_anchor + "\n"
+        "  2: encoder.writeInstruction(tagged Tag_IO_3META config_mask);\n"
+        "  3: encoder.writeInstruction(tagged Tag_IO_3META config_idx_sink);"
+    )
+    if enc_anchor not in source:
+        raise ValueError("Cannot locate encoder table for shuffle specialization")
+    source = source.replace(enc_anchor, enc_repl, 1)
+    return source
 
 
 def parameterize(source, tiles, storage_limit, mode="baseline"):
@@ -187,12 +318,12 @@ def parameterize(source, tiles, storage_limit, mode="baseline"):
     source = STORAGE.sub(f"storage_limit: {storage_limit}",
                          PARAMETER.sub(f"typedef {tiles} NUM_TILES_PER_GROUP;", source))
     # Only ordinary rank-sized chunks have this simple exact input length.
-    # Parallel retile uses a different grouping, so leave its hint unknown.
-    hint = 0 if mode.startswith("retile") else tiles
+    # Parallel retile, shuffle, and transpose-retile do not use Bufferize SmallPool.
+    hint = 0 if (mode in PARALLEL_RETILE_MODES or mode in TRANSPOSE_RETILE_MODES or mode == "shuffle") else tiles
     source = re.sub(r"\bsize_hint:\s*\d+", f"size_hint: {hint}", source)
     spec = MODES[mode]
     fields, shape = spec["fields"], spec["shape"]
-    if mode.startswith("retile"):
+    if mode in PARALLEL_RETILE_MODES:
         geometry = retile_geometry(tiles)
         if geometry["n"] != RETILE_N or geometry["m"] != RETILE_M:
             fields = dict(fields)
@@ -205,6 +336,13 @@ def parameterize(source, tiles, storage_limit, mode="baseline"):
             if mode == "retile_b2l":
                 shape = [geometry["m"], geometry["n"],
                          geometry["rows_per_mgroup"], geometry["cols_per_chunk"]]
+    if mode in TRANSPOSE_RETILE_MODES:
+        source, n_rt = PMU1_FIELD.subn(
+            f"pmu1: tagged Valid (tagged Tag_RetileTranspose {spec['rt_cfg']})", source)
+        if n_rt != 1:
+            raise ValueError(f"Expected one pmu1 field to rewrite for {mode}")
+    elif mode == "shuffle":
+        source = _specialize_shuffle_program(source)
     patterns = {"accum_rank": ACCUM_RANK, "repeat_cfg": REPEAT_CFG, "parallel": PARALLEL,
                 "passthrough": PASSTHROUGH}
     for field, replacement in fields.items():
@@ -389,7 +527,7 @@ def validate_boundaries(lines, size, mode):
             expected.extend(saved[start:start + size - 1])
             st, tst = saved[start + ACCUM_CHUNKS * size - 1]
             expected.append((st - 1, tst))
-    elif mode.startswith("retile"):
+    elif mode in PARALLEL_RETILE_MODES:
         geometry = retile_geometry(size)
         order = retile_indices(CHUNKS, size, geometry["m"], geometry["n"])
         if mode == "retile_l2b":
@@ -412,6 +550,28 @@ def validate_boundaries(lines, size, mode):
                 if target + 1 == len(saved):
                     stop = saved[-1][0] - 2
                 expected[target] = (stop, saved[source][1])
+    elif mode == "shuffle":
+        sys.path.insert(0, str(ROOT / "test/golden_model"))
+        from pmu_shuffle_model import PhysicalTile, shuffle_physical
+        masks = list(SHUFFLE_MASKS) * SHUFFLE_REGIONS
+        phys_in = [PhysicalTile(idx, st, tst) for idx, (st, tst) in enumerate(saved)]
+        expected = [(t.st, t.t_st) for t in shuffle_physical(phys_in, masks, 1, 2, 0)]
+    elif mode == "retile_streamify":
+        expected = []
+        for st, tst in saved:
+            expected.append((0, 0))
+            expected.append((st, tst))
+    elif mode == "accum_retile":
+        expected = []
+        for i in range(0, len(saved), 2):
+            st1, tst1 = saved[i + 1]
+            expected.append((st1 - 2 if st1 >= 2 else 0, tst1))
+    elif mode == "retile_transpose":
+        expected = []
+        for start in range(0, len(saved), 16):
+            last_st, last_tst = saved[start + 15]
+            expected.extend([(0, 0)] * 15)
+            expected.append((last_st, last_tst))
     if tags["read"] != expected:
         mismatch = next((i for i, pair in enumerate(zip(tags["read"], expected)) if pair[0] != pair[1]),
                         min(len(tags["read"]), len(expected)))
@@ -430,6 +590,8 @@ def validate_payloads(lines, size, mode, scalar_width=None):
     if mode not in MODES:
         raise ValueError(f"No payload oracle for mode {mode}")
     payloads = {"save": [], "read": []}
+    save_stops = []
+    stop_pattern = re.compile(r"Tag_(?:Tile|Scalar)\s+'h[0-9a-fA-F]+,\s*(\d+),\s*(\d+)")
     for line in lines:
         if END in line:
             break
@@ -442,11 +604,16 @@ def validate_payloads(lines, size, mode, scalar_width=None):
         if match is None:
             raise ValueError(f"Cannot decode {name} payload")
         payloads[name].append((match[1], int(match[2], 16)))
+        if name == "save" and mode == "shuffle":
+            sm = stop_pattern.search(line)
+            if sm is None:
+                raise ValueError("Cannot decode save stop tokens for shuffle payload oracle")
+            save_stops.append((int(sm[1]), int(sm[2])))
     saved = payloads["save"]
     copies = REPEAT_COUNT if mode == "repeat" else 1
     expected = [payload for start in range(0, len(saved), size)
                 for _ in range(copies) for payload in saved[start:start + size]]
-    if mode.startswith("retile"):
+    if mode in PARALLEL_RETILE_MODES:
         geometry = retile_geometry(size)
         order = retile_indices(CHUNKS, size, geometry["m"], geometry["n"])
         if len(saved) != len(order):
@@ -458,7 +625,42 @@ def validate_payloads(lines, size, mode, scalar_width=None):
             expected = [None] * len(saved)
             for index, payload in zip(order, saved):
                 expected[index] = payload
-    if mode.startswith("accum"):
+    elif mode == "shuffle":
+        sys.path.insert(0, str(ROOT / "test/golden_model"))
+        from pmu_shuffle_model import PhysicalTile, shuffle_physical
+        if len(saved) != MODES[mode]["save"](size) or len(save_stops) != len(saved):
+            raise ValueError("Unexpected shuffle input count")
+        phys_in = [PhysicalTile(p, st, tst) for p, (st, tst) in zip(saved, save_stops)]
+        masks = list(SHUFFLE_MASKS) * SHUFFLE_REGIONS
+        expected = [pt.payload for pt in shuffle_physical(phys_in, masks, 1, 2, 0)]
+    elif mode in TRANSPOSE_RETILE_MODES:
+        width = accumulation_scalar_width() if scalar_width is None else scalar_width
+        row_bits = 16 * width
+        row_mask = (1 << row_bits) - 1
+        half_bits = 8 * row_bits
+        half_mask = (1 << half_bits) - 1
+        if mode == "retile_streamify":
+            expected = []
+            for kind, val in saved:
+                expected.append((kind, val & half_mask))
+                expected.append((kind, (val >> half_bits) & half_mask))
+        elif mode == "accum_retile":
+            expected = []
+            for i in range(0, len(saved), 2):
+                k0, v0 = saved[i]
+                _, v1 = saved[i + 1]
+                expected.append((k0, (v0 & half_mask) | ((v1 & half_mask) << half_bits)))
+        elif mode == "retile_transpose":
+            expected = []
+            for start in range(0, len(saved), 16):
+                blk = saved[start:start + 16]
+                for r in range(16):
+                    out_val = 0
+                    for t in range(16):
+                        row_v = (blk[t][1] >> (r * row_bits)) & row_mask
+                        out_val |= row_v << (t * row_bits)
+                    expected.append((blk[0][0], out_val))
+    elif mode in ("accum_chunk", "accum_group"):
         width = accumulation_scalar_width() if scalar_width is None else scalar_width
         if mode == "accum_chunk":
             expected = [add_payloads(saved[start:start + size], width)
@@ -573,7 +775,7 @@ def simulate_point(point_dir, size, timeout, cancel, mode="baseline", system="fu
             log.seek(0)
             correctness = validate_payloads(log, size, mode)
             result = {"tiles": size, **measurements, "payload_correctness": correctness}
-            if mode.startswith("retile"):
+            if mode in PARALLEL_RETILE_MODES:
                 result["retile_geometry"] = retile_geometry(size)
                 log.seek(0)
                 result["retile_group_timing"] = measure_retile_groups(log, size)

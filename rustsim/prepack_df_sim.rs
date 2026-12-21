@@ -2160,7 +2160,7 @@ pub fn attach_prepack_df_simulation<'a>(
                 }));
                 let data = take_recv(&mut slots, trs.input)?;
                 let out = take_send(&mut slots, trs.output)?;
-                program_builder.add_child(DfTiledRetileStreamify::new(0, data, out));
+                program_builder.add_child(DfTiledRetileStreamify::new_with_entries(0, trs.num_entries, data, out));
             }
             continue;
         }

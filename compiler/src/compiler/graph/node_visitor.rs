@@ -54,6 +54,8 @@ pub trait NodeVisitor {
         visit_repeat_static => RepeatStatic,
         visit_retile_streamify => RetileStreamify,
         visit_tiled_retile_streamify => TiledRetileStreamify,
+        visit_retile_reblock => RetileReblock,
+        visit_retile_unblock => RetileUnblock,
         visit_reshape     => Reshape,
         visit_tiled_reshape => TiledReshape,
         visit_rotate      => Rotate,

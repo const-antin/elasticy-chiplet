@@ -126,7 +126,7 @@ impl NodeVisitor for NodeTypeVisitor {
     }
 
     fn visit_accum_retile(&mut self, _node: &nodes::AccumRetile) -> Box<dyn Any> {
-        Box::new(NodeType::ElementWise)
+        Box::new(NodeType::PMU)
     }
 
     fn visit_logical_tile_accum_retile(&mut self, _node: &nodes::LogicalTileAccumRetile) -> Box<dyn Any> {
@@ -248,15 +248,23 @@ impl NodeVisitor for NodeTypeVisitor {
         Box::new(NodeType::Meta)
     }
 
-    fn visit_retile_streamify(&mut self, _node: &nodes::RetileStreamify) -> Box<dyn Any> {
-        Box::new(NodeType::ElementWise)
+    fn visit_retile_streamify(&mut self, node: &nodes::RetileStreamify) -> Box<dyn Any> {
+        Box::new(if node.filter_mask.is_none() { NodeType::PMU } else { NodeType::ElementWise })
     }
 
     fn visit_tiled_retile_streamify(
         &mut self,
-        _node: &nodes::TiledRetileStreamify,
+        node: &nodes::TiledRetileStreamify,
     ) -> Box<dyn Any> {
-        Box::new(NodeType::ElementWise)
+        Box::new(if node.filter_mask.is_none() { NodeType::PMU } else { NodeType::ElementWise })
+    }
+
+    fn visit_retile_reblock(&mut self, _node: &nodes::RetileReblock) -> Box<dyn Any> {
+        Box::new(NodeType::PMU)
+    }
+
+    fn visit_retile_unblock(&mut self, _node: &nodes::RetileUnblock) -> Box<dyn Any> {
+        Box::new(NodeType::PMU)
     }
 
     fn visit_reshape(&mut self, _node: &nodes::Reshape) -> Box<dyn Any> {

@@ -9,8 +9,9 @@
 //! see [`super::super::elements::memory_unit`]'s module docs.
 
 use super::super::configs::{
-    frag_tags, BufferizeConfig, FragReader, FragWriter, FragmentCodec, ReconfigurableAnyConfig,
-    ReconfigurableComputeUnitConfig, ReconfigurableMetaUnitConfig, SchedulableConfig,
+    frag_tags, FragReader, FragWriter, FragmentCodec, ReconfigurableAnyConfig,
+    ReconfigurableComputeUnitConfig, ReconfigurableMemoryUnitConfig, ReconfigurableMetaUnitConfig,
+    SchedulableConfig,
 };
 use super::super::elements::{MemoryUnit, MetaUnit, MetaUnitExtra, ScalarUnit};
 use crate::frag_struct;
@@ -48,7 +49,7 @@ pub struct Pmu3MetaComputeConfig {
     pub scan: Option<ScanPmuConfig>,
     pub id: StreamID,
     pub targets: [Option<GlobalPortID>; NUM_PORTS],
-    pub pmu1: Option<BufferizeConfig>,
+    pub pmu1: Option<ReconfigurableMemoryUnitConfig>,
     pub mu1: Option<ReconfigurableMetaUnitConfig>,
     pub mu2: Option<ReconfigurableMetaUnitConfig>,
     pub mu3: Option<ReconfigurableMetaUnitConfig>,
@@ -216,7 +217,7 @@ impl Pmu3MetaCompute {
             pid: 0,
         };
         self.pmu1.set_id(gid);
-        self.pmu1.reconfigure(cfg.pmu1);
+        self.pmu1.reconfigure_mem(cfg.pmu1);
         let mut metadata = vec![cfg.mu1, cfg.mu2, cfg.mu3, None, None, None, None, None];
         let mut arithmetic = vec![None; 6];
         if let Some(sc) = cfg.scan {
@@ -294,22 +295,24 @@ mod tests {
             scan: None,
             id: sid,
             targets: [None; NUM_PORTS],
-            pmu1: Some(BufferizeConfig {
-                data_input_idx: 0,
-                rank: 0, // finalize on every element
-                storage_limit: 16,
-                token_output_idx: 1,
-                token_input_idx: 1,
-                data_output_idx: 0,
-                evict_priority: None,
-                accum_rank: None,
-                self_loop_repeat: 0,
-                self_loop_promotes: false,
-                parallel: None,
-                accum_reduces_t_st_level: false,
-                token_promotes_t_st_level: false,
-                passthrough: false,
-            }),
+            pmu1: Some(ReconfigurableMemoryUnitConfig::Bufferize(
+                crate::compiler::elasticy::configs::BufferizeConfig {
+                    data_input_idx: 0,
+                    rank: 0, // finalize on every element
+                    storage_limit: 16,
+                    token_output_idx: 1,
+                    token_input_idx: 1,
+                    data_output_idx: 0,
+                    evict_priority: None,
+                    accum_rank: None,
+                    self_loop_repeat: 0,
+                    self_loop_promotes: false,
+                    parallel: None,
+                    accum_reduces_t_st_level: false,
+                    token_promotes_t_st_level: false,
+                    passthrough: false,
+                },
+            )),
             mu1: None,
             mu2: None,
             mu3: None,

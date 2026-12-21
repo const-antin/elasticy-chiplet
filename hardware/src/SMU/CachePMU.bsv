@@ -1754,17 +1754,31 @@ module mkCachePMU#(
             method UInt#(32) available=0;
             method Action reserve() if(False);noAction;endmethod
             method Action configure_input(GlobalPortID owner) if(False);noAction;endmethod
+            method Bool can_configure_input(StreamID sid)=False;
             method Action configure_output(GlobalPortID owner, Bool replay) if(False);noAction;endmethod
             method Bool input_closed=True;
             method Bool output_closed=True;
             method Maybe#(StreamID) input_owner=tagged Invalid;
             method UInt#(32) occupied_and_reserved=0;
+            method UInt#(32) output_released=0;
+            method Action set_ooo_tail_drop(Bool en); noAction; endmethod
+            method Action in_order_demand(Bool needed); noAction; endmethod
+            method Action set_can_rewind(Bool ok); noAction; endmethod
+            method Action ooo_victim(Maybe#(StreamID) victim_sid); noAction; endmethod
+            method ActionValue#(Tuple2#(StreamID, UInt#(16))) drop_ooo_tail_page() if (False); return ?; endmethod
+            method UInt#(32) pages_allocated() = 0;
+            method Bool ooo_drop_pending() = False;
         endinterface
         interface RecvCommit data_in;
             method Action datain(ChannelMessageBits bits) if (configured == CONFIGURED);
                 w_data_in_msg <= tagged Valid unpack(bits);
             endmethod
             method Bool accept() = w_data_in_accept;
+        endinterface
+
+        interface RecvCommit fifo_data_in;
+            method Action datain(ChannelMessageBits bits); noAction; endmethod
+            method Bool accept() = False;
         endinterface
 
         interface RecvCommit token_in;
@@ -1796,6 +1810,11 @@ module mkCachePMU#(
                 else
                     rg_pending_end_token_data_out <= False;
             endmethod
+        endinterface
+
+        interface SendCommit fifo_data_out;
+            method Maybe#(ChannelMessageBits) dataout() = tagged Invalid;
+            method Action ack(); noAction; endmethod
         endinterface
 
         // Same priority on the token side (BSV_PMU.bsv:3873): a pending real ref
@@ -2003,6 +2022,10 @@ module mkCachePMU#(
         method Action configure_small_chunk(Bool enabled, UInt#(32) slots, UInt#(16) repeats, UInt#(16) length);
             noAction;
         endmethod
+        method Action configure_retile_transpose(Maybe#(RetileTransposeConfig) cfg);
+            if (isValid(cfg))
+                $fatal(1, "CachePMU does not support RetileTranspose mode");
+        endmethod
 
         method Action set_default();
             configured <= NOT_SELECTED;
@@ -2033,6 +2056,7 @@ module mkCachePMU#(
         method Bool capacity_pool_active() = False;
         method Bool capacity_matrix_retired() = pw_capacity_matrix_retired;
         method Bool capacity_parallel() = rg_parallel_active;
+        method Bool config_busy() = False;
         method Bool has_remote_output() = False;
 
         method Bool offchip_read_credit_wanted() = False;

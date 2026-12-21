@@ -49,6 +49,7 @@ class Fabric:
     pmu: tuple = (2, 1)
     io: tuple = (1, 0)
     mask_io: tuple = (0, 1)
+    idx_sink: tuple = (7, 0)  # off-node IO Printer for Shuffle bucket-selector output
     node: int = 0  # the DAM node whose log holds the benchmark's units
 
     @property
@@ -66,14 +67,14 @@ class Fabric:
         return f'sim/chip_{self.node}.log'
 
     def save_pattern(self):
-        """Fabric deliveries into the PMU: the benchmark's captured inputs."""
+        """Fabric data deliveries (pid 0) into the PMU: the benchmark's captured inputs."""
         x, y = self.pmu
-        return re.compile(rf'VC Interconnect -> CU \[Port\s+0\]\s+\([^)]*\) to \({x},\s*{y}\):')
+        return re.compile(rf'VC Interconnect -> CU \[Port\s+0\]\s+\([^)]*\) to \({x},\s*{y}\):.*?\bpid:\s*0\b')
 
 
 FABRIC = Fabric()
 CHIPLETS = Fabric(chiplet=True, transport_mode='legacy', scalar_bits=4,
-                  pmu=(5, 11), io=(4, 11), mask_io=(4, 8), node=9)
+                  pmu=(5, 11), io=(4, 11), mask_io=(4, 8), idx_sink=(4, 7), node=9)
 
 
 def location(x, y):
@@ -90,17 +91,25 @@ TOKEN_SELF_TARGET = ('Cons(tagged Valid TargetLoc{ gpid: GlobalPortID{ sid: Stre
 def place(source, fabric):
     """Move PMUMaxPerformance's PMU (4,9) and IO reader (5,9) onto the fabric.
 
-    Every sweep mode loops the PMU's tokens internally or has none, so its
-    token output never carries a stream, and its leftover target is dropped as
-    the compiler omits unused outputs. The hybrid fabric opens a connection for
-    every configured target and closes it only on an end token, so a silent
-    output with a target keeps the group busy forever.
+    Every sweep mode loops the PMU's tokens internally or has none (except
+    Tag_Shuffle, whose bucket-selector output targets config_idx_sink at (7,9)),
+    so an unused token output target is dropped. The hybrid fabric opens a
+    connection for every configured target and closes it only on an end token.
     """
-    if source.count(TOKEN_SELF_TARGET) != 1:
-        raise ValueError('Expected the PMU token output to target its own token input once')
-    source = source.replace(TOKEN_SELF_TARGET, 'Cons(tagged Invalid, ')
-    marked = source.replace(location(4, 9), '@PMU@').replace(location(5, 9), location(*fabric.io))
-    return marked.replace('@PMU@', location(*fabric.pmu))
+    if 'Tag_Shuffle' not in source:
+        if source.count(TOKEN_SELF_TARGET) != 1:
+            raise ValueError('Expected the PMU token output to target its own token input once')
+        source = source.replace(TOKEN_SELF_TARGET, 'Cons(tagged Invalid, ')
+    marked = (source
+              .replace(location(4, 9), '@PMU@')
+              .replace(location(5, 9), '@IO@')
+              .replace(location(6, 9), '@MASK_IO@')
+              .replace(location(7, 9), '@IDX_SINK@'))
+    return (marked
+            .replace('@PMU@', location(*fabric.pmu))
+            .replace('@IO@', location(*fabric.io))
+            .replace('@MASK_IO@', location(*fabric.mask_io))
+            .replace('@IDX_SINK@', location(*fabric.idx_sink)))
 
 
 def mock_reads(root):
@@ -255,6 +264,8 @@ def main():
     parser.add_argument('--timeout', type=float, default=3600)
     parser.add_argument('--mode', action='append', choices=sorted(bench.MODES),
                         help='Sweep only these modes (repeatable; default: all of them)')
+    parser.add_argument('--size', action='append', type=int, choices=bench.SIZES,
+                        help='Sweep only these chunk sizes N (repeatable; default: each mode\'s full sizes)')
     parser.add_argument('--chiplet', action='store_true',
                         help='Historical layout: 16 separate one-cell chips, legacy VC, 4-bit scalars')
     parser.add_argument('--transport-mode', choices=('legacy', 'hybrid'),
@@ -265,8 +276,11 @@ def main():
         fabric = replace(fabric, transport_mode=args.transport_mode)
     if not 1 <= args.jobs <= 3 or args.timeout <= 0:
         parser.error('jobs must be 1..3 and timeout must be positive')
-    modes = {name: spec for name, spec in bench.MODES.items()
-             if args.mode is None or name in args.mode}
+    modes = {
+        name: (dict(spec, sizes=[s for s in spec['sizes'] if s in args.size]) if args.size else spec)
+        for name, spec in bench.MODES.items()
+        if args.mode is None or name in args.mode
+    }
     out, hardware = args.output.resolve(), args.work.resolve()
     out.mkdir(parents=True, exist_ok=False)
     snapshot(hardware)
@@ -293,7 +307,7 @@ def main():
                            'reordering of identical zero tiles.'))
     write_json(out / 'provenance.json', provenance)
     bench.SAVE = fabric.save_pattern()
-    source = place((hardware / bench.PROGRAM).read_text(), fabric)
+    raw_source = (hardware / bench.PROGRAM).read_text()
     lock, cancel = threading.Lock(), threading.Event()
     total = sum(len(spec['limits']) * len(spec['sizes']) for spec in modes.values())
     status = dict(state='running', total=total, completed=0, active=[], failures=[],
@@ -346,8 +360,8 @@ def main():
                     for size in spec['sizes']:
                         point = group / f'tiles_{size:04}'
                         point.mkdir()
-                        program = apply_self_loop(
-                            bench.parameterize(source, size, limit, mode), mode)
+                        program = place(apply_self_loop(
+                            bench.parameterize(raw_source, size, limit, mode), mode), fabric)
                         encode(hardware, program, point, fabric)
                         pending.append(pool.submit(run, mode, limit, size, point, group, results))
             for future in as_completed(pending):

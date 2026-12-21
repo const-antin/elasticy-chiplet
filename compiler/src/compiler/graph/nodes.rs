@@ -876,6 +876,8 @@ pub struct AccumRetile {
     pub rank: usize,
     /// Width of the gather window (from protobuf `tile_col` for row retile, `tile_row` for col retile).
     pub retile_until: usize,
+    /// Number of valid rows/cols carried by each incoming beat (`1` for vector beats, `n` for pre-packed beats).
+    pub in_granularity: usize,
     pub axis: AccumRetileAxis,
     pub id: usize,
     pub meta: NodeMeta,
@@ -896,6 +898,7 @@ impl AccumRetile {
             output,
             rank,
             retile_until,
+            in_granularity: 1,
             axis,
             id: next_id(),
             meta: NodeMeta::default(),
@@ -917,6 +920,7 @@ impl AccumRetile {
             output,
             rank,
             retile_until,
+            in_granularity: 1,
             axis,
             id: next_id(),
             meta: NodeMeta::default(),
@@ -3506,6 +3510,8 @@ pub struct TiledRetileStreamify {
     pub id: usize,
     pub meta: NodeMeta,
     pub num_entries: usize,
+    pub in_granularity: usize,
+    pub out_granularity: usize,
     pub tile_size: Option<[SymTileDim; 2]>,
 }
 
@@ -3525,7 +3531,9 @@ impl TiledRetileStreamify {
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: None,
-            num_entries
+            num_entries,
+            in_granularity: if num_entries > 0 { num_entries } else { 16 },
+            out_granularity: 1,
         }
     }
 
@@ -3542,6 +3550,8 @@ impl TiledRetileStreamify {
             output,
             split_row,
             num_entries,
+            in_granularity: if num_entries > 0 { num_entries } else { 16 },
+            out_granularity: 1,
             filter_mask,
             id: next_id(),
             meta: NodeMeta::default(),
@@ -3564,6 +3574,144 @@ impl Node for TiledRetileStreamify {
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
         rewrite_port!(self.input, old_source, new_sources)
             || rewrite_optional_port!(self.filter_mask, old_source, new_sources)
+    }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
+/// Re-blocks packed `[N_tokens, B_hidden, 1, t*t]` vector tiles into GEMM-ready
+/// `[ceil(N_tokens/t), R, T//t, <=t, t]` tiles inside a single PMU.
+#[derive(Debug, Clone)]
+pub struct RetileReblock {
+    pub input: EdgeID,
+    pub output: EdgeID,
+    pub rank: usize,
+    pub block_tiles: usize,
+    pub repeat_count: usize,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl RetileReblock {
+    pub fn new(
+        input: EdgeID,
+        output: EdgeID,
+        rank: usize,
+        block_tiles: usize,
+        repeat_count: usize,
+    ) -> Self {
+        Self {
+            input,
+            output,
+            rank,
+            block_tiles,
+            repeat_count,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: None,
+        }
+    }
+
+    pub fn new_with_tile_size(
+        input: EdgeID,
+        output: EdgeID,
+        rank: usize,
+        block_tiles: usize,
+        repeat_count: usize,
+        tile_size: [SymTileDim; 2],
+    ) -> Self {
+        Self {
+            input,
+            output,
+            rank,
+            block_tiles,
+            repeat_count,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: Some(tile_size),
+        }
+    }
+}
+
+impl Node for RetileReblock {
+    impl_default_functions!(visit_retile_reblock);
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.input]
+    }
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.input, old_source, new_sources)
+    }
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.output, old_target, new_targets)
+    }
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.tile_size.clone()
+    }
+}
+
+/// Unblocks `[ceil(N_tokens/t), B_hidden, t_row, <=t, t]` GEMM tiles back into
+/// densely packed `[1, t*t]` vector tiles inside a single PMU.
+#[derive(Debug, Clone)]
+pub struct RetileUnblock {
+    pub input: EdgeID,
+    pub output: EdgeID,
+    pub rank: usize,
+    pub block_tiles: usize,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl RetileUnblock {
+    pub fn new(input: EdgeID, output: EdgeID, rank: usize, block_tiles: usize) -> Self {
+        Self {
+            input,
+            output,
+            rank,
+            block_tiles,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: None,
+        }
+    }
+
+    pub fn new_with_tile_size(
+        input: EdgeID,
+        output: EdgeID,
+        rank: usize,
+        block_tiles: usize,
+        tile_size: [SymTileDim; 2],
+    ) -> Self {
+        Self {
+            input,
+            output,
+            rank,
+            block_tiles,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size: Some(tile_size),
+        }
+    }
+}
+
+impl Node for RetileUnblock {
+    impl_default_functions!(visit_retile_unblock);
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        vec![self.input]
+    }
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        vec![self.output]
+    }
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        rewrite_port!(self.input, old_source, new_sources)
     }
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
         rewrite_port!(self.output, old_target, new_targets)
