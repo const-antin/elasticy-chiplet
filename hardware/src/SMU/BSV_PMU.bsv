@@ -4617,7 +4617,7 @@ module mkBSV_PMU#(
     // Arbitrate before resolving the VP so the four input directions share
     // one mapping-table read port, just as they share the link-update FIFO.
     Maybe#(Bit#(2)) local_upd_dir = tagged Invalid;
-    PMUUpdMsg local_upd_msg = ?;
+    PMUUpdMsg local_upd_msg = unpack(0);
     for (Integer d = 0; d < valueOf(NUM_DIRS); d = d + 1) begin
         if (!isValid(local_upd_dir) && fifo_in_upd[d].notEmpty) begin
             PMUUpdMsg m = unpack(fifo_in_upd[d].first);
@@ -4727,7 +4727,7 @@ module mkBSV_PMU#(
     endrule
 
     Maybe#(Bit#(2)) neighbor_req_dir = tagged Invalid;
-    PMUReqDataMsg neighbor_req_msg = ?;
+    PMUReqDataMsg neighbor_req_msg = unpack(0);
     for (Integer i = 0; i < valueOf(NUM_DIRS); i = i + 1) begin
         if (!isValid(neighbor_req_dir) && fifo_in_req_data[i].notEmpty) begin
             PMUReqDataMsg candidate = unpack(fifo_in_req_data[i].first);
@@ -11222,7 +11222,7 @@ module mkBSV_PMU#(
     // Arbitrate before resolving the VP so the four input directions share
     // one mapping-table read port, just as they share the link-update FIFO.
     Maybe#(Bit#(2)) local_upd_dir = tagged Invalid;
-    PMUUpdMsg local_upd_msg = ?;
+    PMUUpdMsg local_upd_msg = unpack(0);
     for (Integer d = 0; d < valueOf(NUM_DIRS); d = d + 1) begin
         if (!isValid(local_upd_dir) && fifo_in_upd[d].notEmpty) begin
             PMUUpdMsg m = unpack(fifo_in_upd[d].first);
@@ -11332,7 +11332,7 @@ module mkBSV_PMU#(
     endrule
 
     Maybe#(Bit#(2)) neighbor_req_dir = tagged Invalid;
-    PMUReqDataMsg neighbor_req_msg = ?;
+    PMUReqDataMsg neighbor_req_msg = unpack(0);
     for (Integer i = 0; i < valueOf(NUM_DIRS); i = i + 1) begin
         if (!isValid(neighbor_req_dir) && fifo_in_req_data[i].notEmpty) begin
             PMUReqDataMsg candidate = unpack(fifo_in_req_data[i].first);
