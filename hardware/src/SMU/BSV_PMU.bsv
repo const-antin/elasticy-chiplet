@@ -598,10 +598,23 @@ module mkBSV_PMU#(
     Reg#(Bit#(SETS)) rg_hosted_tail_pending <- mkReg(0);
     Wire#(Bit#(SETS)) w_invalidate_hosted_tail <- mkDWire(0);
     Wire#(Bit#(SETS)) w_publish_hosted_tail <- mkDWire(0);
+    Wire#(Bit#(SETS)) w_clear_hosted_tail <- mkDWire(0);
+
+    // Track which local VPs are currently leased to a neighbor. A delayed or
+    // duplicate remote dealloc arriving after the VP was already reclaimed and
+    // reallocated to a live local page must be ignored instead of freeing the
+    // live local page and invalidating its v2p mapping.
+    // Folded into `update_hosted_tail_pending` so mkSynthBSV_PMU's rule
+    // interface stays identical to existing schedules.
+    Reg#(Bit#(TOTAL_VP_SPACE)) rg_vp_is_hosted <- mkReg(0);
+    Wire#(Bit#(TOTAL_VP_SPACE)) w_mark_vp_hosted <- mkDWire(0);
+    Wire#(Bit#(TOTAL_VP_SPACE)) w_clear_vp_hosted <- mkDWire(0);
 
     rule update_hosted_tail_pending;
-        rg_hosted_tail_pending <= (rg_hosted_tail_pending & ~w_publish_hosted_tail)
+        rg_hosted_tail_pending <= (rg_hosted_tail_pending & ~(w_publish_hosted_tail | w_clear_hosted_tail))
                                  | w_invalidate_hosted_tail;
+        rg_vp_is_hosted <= (rg_vp_is_hosted & ~w_clear_vp_hosted)
+                         | w_mark_vp_hosted;
     endrule
 
     function Bool isHeadLink(Bit#(ON_ADDR_W) addr);
@@ -3434,6 +3447,9 @@ module mkBSV_PMU#(
         rg_last_issued_page <= tagged Valid loc;
         `PMU_L1(("[%0t] PMU[%0d,%0d] ISSUE: vp=%0d idx=%0d owner=(%0d,%0d) local=%0d",
                  $time, px, py, loc.vp, loc.idx, loc.x, loc.y, pack(is_local)));
+        if (is_local && !isValid(v2p_read_B(loc.vp)))
+            $fatal(1, "PMU[%0d,%0d] ISSUE: unmapped local vp=%0d idx=%0d (v2p is Invalid)",
+                   px, py, loc.vp, loc.idx);
         VPMapping loc_map = is_local ? w_pending_load_vp_map
                                      : VPMapping { kind: LOC_ONCHIP, set: 0 };
 
@@ -3909,18 +3925,19 @@ module mkBSV_PMU#(
             rg_token_et_pending[0] <= True;
         // Passthrough: a NEXT_NONE link now marks the real end of the stream rather
         // than a still-growing tail (was set by the end-token tile's store).
-        if (rg_passthrough) begin
+        if (rg_passthrough)
             rg_pt_end_stored <= True;
+        if ((rg_passthrough || (et_needs_release_close && !et_needs_force_drain))
+            &&& rg_last_stored_loc matches tagged Valid .tail
+            &&& !vpLocIsLocal(tail, px, py)) begin
             // Stores and close share the ordered data channel. A logical stop
-            // does not close a passthrough chain; its trailing End does. This
-            // also wakes a remote read already parked on the pending tail.
-            if (rg_last_stored_loc matches tagged Valid .tail
-                &&& !vpLocIsLocal(tail, px, py)) begin
-                PMUNocMsg close = msgStore(px, py, tail, unpack(0), tagged Invalid,
-                                           tail.x, tail.y, True, effectiveEvictRank());
-                close.operation = NocClose;
-                noc_out_fifo.enq(pack(close));
-            end
+            // does not close a passthrough or release-on-End chain; its trailing
+            // End does. This commits NEXT_NONE on the hosted tail and wakes any
+            // remote read already parked on NEXT_PENDING.
+            PMUNocMsg close = msgStore(px, py, tail, unpack(0), tagged Invalid,
+                                       tail.x, tail.y, True, effectiveEvictRank());
+            close.operation = NocClose;
+            noc_out_fifo.enq(pack(close));
         end
 
         `PMU_L1(("[%0t] PMU[%0d,%0d] DATA_IN END_TOKEN: release_close=%0d force_drain=%0d",
@@ -4437,11 +4454,14 @@ module mkBSV_PMU#(
                 next_ref: vpLocToRef(loc), kind: NEXT_FRAME
             }));
         Bool nbr_set_done = sl.eos || loc.idx == frpsMaxIdx(loc_map.kind);
-        hosted_page_progress.upd(truncate(pack(loc_map.set)), HostedPageProgress {
-            last_committed: tagged Valid loc.idx, complete: nbr_set_done
-        });
-        if (nbr_set_done && loc_map.kind == LOC_ONCHIP && fifo_nbr_evict_insert.notFull)
-            fifo_nbr_evict_insert.enq(tuple3(loc_map.set, unpack(truncate(pack(sl.store_rank))), loc.vp));
+        if (loc_map.kind == LOC_ONCHIP) begin
+            HostedPageProgress prev_progress = hosted_page_progress.sub(truncate(pack(loc_map.set)));
+            hosted_page_progress.upd(truncate(pack(loc_map.set)), HostedPageProgress {
+                last_committed: tagged Valid loc.idx, complete: prev_progress.complete || nbr_set_done
+            });
+            if (nbr_set_done && !prev_progress.complete && fifo_nbr_evict_insert.notFull)
+                fifo_nbr_evict_insert.enq(tuple3(loc_map.set, unpack(truncate(pack(sl.store_rank))), loc.vp));
+        end
     endrule
 
     // An ordered close carries no payload and cannot turn a logical boundary
@@ -4597,7 +4617,7 @@ module mkBSV_PMU#(
     // Arbitrate before resolving the VP so the four input directions share
     // one mapping-table read port, just as they share the link-update FIFO.
     Maybe#(Bit#(2)) local_upd_dir = tagged Invalid;
-    PMUUpdMsg local_upd_msg = ?;
+    PMUUpdMsg local_upd_msg = unpack(0);
     for (Integer d = 0; d < valueOf(NUM_DIRS); d = d + 1) begin
         if (!isValid(local_upd_dir) && fifo_in_upd[d].notEmpty) begin
             PMUUpdMsg m = unpack(fifo_in_upd[d].first);
@@ -4624,11 +4644,11 @@ module mkBSV_PMU#(
             && (!rg_evicting || fifo_staged_dealloc.first != rg_evict_vp));
         let vp = fifo_staged_dealloc.first;
         fifo_staged_dealloc.deq;
-        // A delayed/duplicate release can arrive after its VP was retired.
-        // resolveA defaults an absent mapping to on-chip set zero; using that
-        // default here would free an unrelated live lease and corrupt its data.
-        // Match the local retirement path: only mapped VPs own storage to free.
-        if (v2p_read_A(vp) matches tagged Valid .dref_map) begin
+        // A delayed/duplicate release can arrive after its VP was retired and
+        // even reallocated to a live local page. Only VPs currently marked
+        // hosted for a neighbor may be freed by a remote dealloc.
+        if (rg_vp_is_hosted[pack(vp)] == 1 &&& v2p_read_A(vp) matches tagged Valid .dref_map) begin
+            w_clear_vp_hosted <= 1 << pack(vp);
             if (dref_map.kind == LOC_OFFCHIP) begin
                 oc_freelist.free_safe(dref_map.set);
             end else begin
@@ -4637,6 +4657,7 @@ module mkBSV_PMU#(
                 else
                     freelist.free_safe(dref_map.set);
                 writeNextKind(onAddr(dref_map.set, 0), NEXT_PENDING);
+                w_clear_hosted_tail <= 1 << pack(dref_map.set);
             end
             fifo_pending_vp_free.enq(vp);
         end
@@ -4706,7 +4727,7 @@ module mkBSV_PMU#(
     endrule
 
     Maybe#(Bit#(2)) neighbor_req_dir = tagged Invalid;
-    PMUReqDataMsg neighbor_req_msg = ?;
+    PMUReqDataMsg neighbor_req_msg = unpack(0);
     for (Integer i = 0; i < valueOf(NUM_DIRS); i = i + 1) begin
         if (!isValid(neighbor_req_dir) && fifo_in_req_data[i].notEmpty) begin
             PMUReqDataMsg candidate = unpack(fifo_in_req_data[i].first);
@@ -4727,15 +4748,21 @@ module mkBSV_PMU#(
     // This includes partial pages and singletons. A pending link alone cannot
     // prove that the payload has arrived, so consult the current lease's frontier.
     HostedPageProgress neighbor_progress = hosted_page_progress.sub(truncate(pack(neighbor_req_map.set)));
+    // Never serve a hosted on-chip frame before its payload store has committed:
+    // mem_nk_body[1..6] is not cleared on page lease/free, so a fast control-network
+    // read (shared_remote_read) overtaking its NoC store would otherwise see stale
+    // NEXT_FRAME (!= NEXT_PENDING) and return uninitialized BRAM (0x5555..., 5, 5).
+    Bool neighbor_payload_committed = isValid(neighbor_progress.last_committed)
+        && neighbor_req_loc.idx <= fromMaybe(0, neighbor_progress.last_committed);
     Bool neighbor_terminal_committed = neighbor_req_msg.body.discard_successor
         && neighbor_frames_left == 1
-        && isValid(neighbor_progress.last_committed)
-        && neighbor_req_loc.idx <= fromMaybe(0, neighbor_progress.last_committed);
+        && neighbor_payload_committed;
     NextKind neighbor_effective_nk = neighbor_req_nk == NEXT_PENDING
         && neighbor_terminal_committed ? NEXT_NONE : neighbor_req_nk;
     Bool neighbor_req_ready = isValid(neighbor_req_dir)
         && (neighbor_req_map.kind == LOC_ONCHIP
-            ? neighbor_effective_nk != NEXT_PENDING : (!oc_read_active && oc_rd_grant_w));
+            ? (neighbor_payload_committed && neighbor_effective_nk != NEXT_PENDING)
+            : (!oc_read_active && oc_rd_grant_w));
     // Charge the storage owner for each admitted off-chip read burst, just
     // like a local read. A parked burst retains its paid admission when it
     // resumes; incoming requests must not start reads on the issuer's credit.
@@ -4764,12 +4791,15 @@ module mkBSV_PMU#(
 
             if (loc_map.kind == LOC_ONCHIP) begin
                 NextKind nk_val = neighbor_effective_nk;
+                Bool same_origin_oc = oc_read_active && isValid(rg_oc_nbr_loc)
+                    && rg_oc_nbr_ox == found_msg.hdr.origin_x
+                    && rg_oc_nbr_oy == found_msg.hdr.origin_y;
                 // NB: a NEXT_PENDING frame is neither served nor dequeued, so a
                 // request for a page that was deallocated (dealloc resets frame
                 // 0 to NEXT_PENDING) parks forever and head-of-line blocks this
                 // neighbor's whole request queue. count_req_data_blocked watches
                 // for that from the queue side (GH #2).
-                if (nk_val != NEXT_PENDING) begin
+                if (nk_val != NEXT_PENDING && !same_origin_oc) begin
                     mem_bram.portB.request.put(BRAMRequest {
                         write: False, responseOnWrite: False,
                         address: onAddr(loc_map.set, loc.idx), datain: ?
@@ -4908,6 +4938,7 @@ module mkBSV_PMU#(
                         // A filled page may wait for its cross-page link. Its
                         // old or uninitialized tail must never look traversable.
                         w_invalidate_hosted_tail <= 1 << pack(w_nf_vp_map.set);
+                        w_mark_vp_hosted <= 1 << pack(nf.vp);
                     end
                     rg_next_free <= tagged Invalid;
                     rg_current_vp_ref <= tagged Invalid;
@@ -7062,10 +7093,11 @@ module mkBSV_PMU#(
     // response adapter also blocks legacy writes on port A; allowing more
     // requests than response slots deadlocks ring -> linked replay when its
     // consumer is waiting to write the next tile through that same port.
-    // Four shallow pipeline registers cover the read/capture/get latency.
-    // They do not increase admitted SRAM capacity: get_tile alone releases
-    // a frame, and the physical shared_write/shared_release bound is unchanged.
-    Integer sharedReadSlots = 4;
+    // Keep local BRAM reads bounded to 4 shallow pipeline slots (covers
+    // 1-cycle local BRAM latency at 1.00 tile/cc without overrunning port A),
+    // while remote neighbor reads pipeline up to 24 slots across 1..3 hop RTT.
+    Integer sharedLocalReadSlots = 4;
+    Integer sharedReadSlots = 24;
     FIFOF#(PMUTaggedTile) shared_response <- mkSizedFIFOF(sharedReadSlots);
     Reg#(SharedSeq) shared_captured <- mkReg(0);
     Reg#(UInt#(32)) shared_live <- mkReg(0);
@@ -7146,7 +7178,7 @@ module mkBSV_PMU#(
     // and read before write: a scheduling cycle that halves dual-port throughput.
     rule shared_read (shared_remote[pageOf(shared_issue)]==0 && !shared_expected.notEmpty
         && shared_issue != shared_write
-        && shared_issue - shared_release[0] < fromInteger(sharedReadSlots)
+        && shared_issue - shared_release[0] < fromInteger(sharedLocalReadSlots)
         && (!shared_ends.notEmpty || shared_issue != shared_ends.first));
         // Legacy reads return on B. Use A for ring reads and B for ring writes
         // so neither client can consume the other's synchronous response.
@@ -7210,10 +7242,23 @@ module mkBSV_PMU#(
     Reg#(Bit#(SETS)) rg_hosted_tail_pending <- mkReg(0);
     Wire#(Bit#(SETS)) w_invalidate_hosted_tail <- mkDWire(0);
     Wire#(Bit#(SETS)) w_publish_hosted_tail <- mkDWire(0);
+    Wire#(Bit#(SETS)) w_clear_hosted_tail <- mkDWire(0);
+
+    // Track which local VPs are currently leased to a neighbor. A delayed or
+    // duplicate remote dealloc arriving after the VP was already reclaimed and
+    // reallocated to a live local page must be ignored instead of freeing the
+    // live local page and invalidating its v2p mapping.
+    // Folded into `update_hosted_tail_pending` so mkSynthBSV_PMU's rule
+    // interface stays identical to existing schedules.
+    Reg#(Bit#(TOTAL_VP_SPACE)) rg_vp_is_hosted <- mkReg(0);
+    Wire#(Bit#(TOTAL_VP_SPACE)) w_mark_vp_hosted <- mkDWire(0);
+    Wire#(Bit#(TOTAL_VP_SPACE)) w_clear_vp_hosted <- mkDWire(0);
 
     rule update_hosted_tail_pending;
-        rg_hosted_tail_pending <= (rg_hosted_tail_pending & ~w_publish_hosted_tail)
+        rg_hosted_tail_pending <= (rg_hosted_tail_pending & ~(w_publish_hosted_tail | w_clear_hosted_tail))
                                  | w_invalidate_hosted_tail;
+        rg_vp_is_hosted <= (rg_vp_is_hosted & ~w_clear_vp_hosted)
+                         | w_mark_vp_hosted;
     endrule
 
     function Bool isHeadLink(Bit#(ON_ADDR_W) addr);
@@ -10022,6 +10067,9 @@ module mkBSV_PMU#(
         rg_last_issued_page <= tagged Valid loc;
         `PMU_L1(("[%0t] PMU[%0d,%0d] ISSUE: vp=%0d idx=%0d owner=(%0d,%0d) local=%0d",
                  $time, px, py, loc.vp, loc.idx, loc.x, loc.y, pack(is_local)));
+        if (is_local && !isValid(v2p_read_B(loc.vp)))
+            $fatal(1, "PMU[%0d,%0d] ISSUE: unmapped local vp=%0d idx=%0d (v2p is Invalid)",
+                   px, py, loc.vp, loc.idx);
         VPMapping loc_map = is_local ? w_pending_load_vp_map
                                      : VPMapping { kind: LOC_ONCHIP, set: 0 };
 
@@ -10507,18 +10555,19 @@ module mkBSV_PMU#(
             rg_token_et_pending[0] <= True;
         // Passthrough: a NEXT_NONE link now marks the real end of the stream rather
         // than a still-growing tail (was set by the end-token tile's store).
-        if (rg_passthrough) begin
+        if (rg_passthrough)
             rg_pt_end_stored <= True;
+        if ((rg_passthrough || (et_needs_release_close && !et_needs_force_drain))
+            &&& rg_last_stored_loc matches tagged Valid .tail
+            &&& !vpLocIsLocal(tail, px, py)) begin
             // Stores and close share the ordered data channel. A logical stop
-            // does not close a passthrough chain; its trailing End does. This
-            // also wakes a remote read already parked on the pending tail.
-            if (rg_last_stored_loc matches tagged Valid .tail
-                &&& !vpLocIsLocal(tail, px, py)) begin
-                PMUNocMsg close = msgStore(px, py, tail, unpack(0), tagged Invalid,
-                                           tail.x, tail.y, True, effectiveEvictRank());
-                close.operation = NocClose;
-                noc_out_fifo.enq(pack(close));
-            end
+            // does not close a passthrough or release-on-End chain; its trailing
+            // End does. This commits NEXT_NONE on the hosted tail and wakes any
+            // remote read already parked on NEXT_PENDING.
+            PMUNocMsg close = msgStore(px, py, tail, unpack(0), tagged Invalid,
+                                       tail.x, tail.y, True, effectiveEvictRank());
+            close.operation = NocClose;
+            noc_out_fifo.enq(pack(close));
         end
 
         `PMU_L1(("[%0t] PMU[%0d,%0d] DATA_IN END_TOKEN: release_close=%0d force_drain=%0d",
@@ -10990,11 +11039,14 @@ module mkBSV_PMU#(
                 next_ref: vpLocToRef(loc), kind: NEXT_FRAME
             }));
         Bool nbr_set_done = sl.eos || loc.idx == frpsMaxIdx(loc_map.kind);
-        hosted_page_progress.upd(truncate(pack(loc_map.set)), HostedPageProgress {
-            last_committed: tagged Valid loc.idx, complete: nbr_set_done
-        });
-        if (nbr_set_done && loc_map.kind == LOC_ONCHIP && fifo_nbr_evict_insert.notFull)
-            fifo_nbr_evict_insert.enq(tuple3(loc_map.set, unpack(truncate(pack(sl.store_rank))), loc.vp));
+        if (loc_map.kind == LOC_ONCHIP) begin
+            HostedPageProgress prev_progress = hosted_page_progress.sub(truncate(pack(loc_map.set)));
+            hosted_page_progress.upd(truncate(pack(loc_map.set)), HostedPageProgress {
+                last_committed: tagged Valid loc.idx, complete: prev_progress.complete || nbr_set_done
+            });
+            if (nbr_set_done && !prev_progress.complete && fifo_nbr_evict_insert.notFull)
+                fifo_nbr_evict_insert.enq(tuple3(loc_map.set, unpack(truncate(pack(sl.store_rank))), loc.vp));
+        end
     endrule
 
     // An ordered close carries no payload and cannot turn a logical boundary
@@ -11041,7 +11093,9 @@ module mkBSV_PMU#(
         && shared_issue-shared_release[0]<fromInteger(sharedReadSlots)
         && (!shared_ends.notEmpty || shared_issue!=shared_ends.first)
         && ((shared_issue==shared_captured && !shared_expected.notEmpty)
-            || (shared_expected.notEmpty && vpLocSamePage(sharedRemoteAddress(shared_issue),shared_expected.first))));
+            || (shared_expected.notEmpty
+                && sharedRemoteAddress(shared_issue).x==shared_expected.first.x
+                && sharedRemoteAddress(shared_issue).y==shared_expected.first.y)));
         let loc=sharedRemoteAddress(shared_issue);
         let dir=routingDirection(px,py,loc.x,loc.y);
         if(dir matches tagged Valid .d) begin
@@ -11168,7 +11222,7 @@ module mkBSV_PMU#(
     // Arbitrate before resolving the VP so the four input directions share
     // one mapping-table read port, just as they share the link-update FIFO.
     Maybe#(Bit#(2)) local_upd_dir = tagged Invalid;
-    PMUUpdMsg local_upd_msg = ?;
+    PMUUpdMsg local_upd_msg = unpack(0);
     for (Integer d = 0; d < valueOf(NUM_DIRS); d = d + 1) begin
         if (!isValid(local_upd_dir) && fifo_in_upd[d].notEmpty) begin
             PMUUpdMsg m = unpack(fifo_in_upd[d].first);
@@ -11195,11 +11249,11 @@ module mkBSV_PMU#(
             && (!rg_evicting || fifo_staged_dealloc.first != rg_evict_vp));
         let vp = fifo_staged_dealloc.first;
         fifo_staged_dealloc.deq;
-        // A delayed/duplicate release can arrive after its VP was retired.
-        // resolveA defaults an absent mapping to on-chip set zero; using that
-        // default here would free an unrelated live lease and corrupt its data.
-        // Match the local retirement path: only mapped VPs own storage to free.
-        if (v2p_read_A(vp) matches tagged Valid .dref_map) begin
+        // A delayed/duplicate release can arrive after its VP was retired and
+        // even reallocated to a live local page. Only VPs currently marked
+        // hosted for a neighbor may be freed by a remote dealloc.
+        if (rg_vp_is_hosted[pack(vp)] == 1 &&& v2p_read_A(vp) matches tagged Valid .dref_map) begin
+            w_clear_vp_hosted <= 1 << pack(vp);
             if (dref_map.kind == LOC_OFFCHIP) begin
                 oc_freelist.free_safe(dref_map.set);
             end else begin
@@ -11208,6 +11262,7 @@ module mkBSV_PMU#(
                 else
                     freelist.free_safe(dref_map.set);
                 writeNextKind(onAddr(dref_map.set, 0), NEXT_PENDING);
+                w_clear_hosted_tail <= 1 << pack(dref_map.set);
             end
             fifo_pending_vp_free.enq(vp);
         end
@@ -11277,7 +11332,7 @@ module mkBSV_PMU#(
     endrule
 
     Maybe#(Bit#(2)) neighbor_req_dir = tagged Invalid;
-    PMUReqDataMsg neighbor_req_msg = ?;
+    PMUReqDataMsg neighbor_req_msg = unpack(0);
     for (Integer i = 0; i < valueOf(NUM_DIRS); i = i + 1) begin
         if (!isValid(neighbor_req_dir) && fifo_in_req_data[i].notEmpty) begin
             PMUReqDataMsg candidate = unpack(fifo_in_req_data[i].first);
@@ -11298,15 +11353,21 @@ module mkBSV_PMU#(
     // This includes partial pages and singletons. A pending link alone cannot
     // prove that the payload has arrived, so consult the current lease's frontier.
     HostedPageProgress neighbor_progress = hosted_page_progress.sub(truncate(pack(neighbor_req_map.set)));
+    // Never serve a hosted on-chip frame before its payload store has committed:
+    // mem_nk_body[1..6] is not cleared on page lease/free, so a fast control-network
+    // read (shared_remote_read) overtaking its NoC store would otherwise see stale
+    // NEXT_FRAME (!= NEXT_PENDING) and return uninitialized BRAM (0x5555..., 5, 5).
+    Bool neighbor_payload_committed = isValid(neighbor_progress.last_committed)
+        && neighbor_req_loc.idx <= fromMaybe(0, neighbor_progress.last_committed);
     Bool neighbor_terminal_committed = neighbor_req_msg.body.discard_successor
         && neighbor_frames_left == 1
-        && isValid(neighbor_progress.last_committed)
-        && neighbor_req_loc.idx <= fromMaybe(0, neighbor_progress.last_committed);
+        && neighbor_payload_committed;
     NextKind neighbor_effective_nk = neighbor_req_nk == NEXT_PENDING
         && neighbor_terminal_committed ? NEXT_NONE : neighbor_req_nk;
     Bool neighbor_req_ready = isValid(neighbor_req_dir)
         && (neighbor_req_map.kind == LOC_ONCHIP
-            ? neighbor_effective_nk != NEXT_PENDING : (!oc_read_active && oc_rd_grant_w));
+            ? (neighbor_payload_committed && neighbor_effective_nk != NEXT_PENDING)
+            : (!oc_read_active && oc_rd_grant_w));
     // Charge the storage owner for each admitted off-chip tile, just like
     // a local read. Parking before BRAM issue retains that paid admission;
     // continuing after a response requires a new credit for the next frame.
@@ -11335,12 +11396,15 @@ module mkBSV_PMU#(
 
             if (loc_map.kind == LOC_ONCHIP) begin
                 NextKind nk_val = neighbor_effective_nk;
+                Bool same_origin_oc = oc_read_active && isValid(rg_oc_nbr_loc)
+                    && rg_oc_nbr_ox == found_msg.hdr.origin_x
+                    && rg_oc_nbr_oy == found_msg.hdr.origin_y;
                 // NB: a NEXT_PENDING frame is neither served nor dequeued, so a
                 // request for a page that was deallocated (dealloc resets frame
                 // 0 to NEXT_PENDING) parks forever and head-of-line blocks this
                 // neighbor's whole request queue. count_req_data_blocked watches
                 // for that from the queue side (GH #2).
-                if (nk_val != NEXT_PENDING) begin
+                if (nk_val != NEXT_PENDING && !same_origin_oc) begin
                     mem_bram.portB.request.put(BRAMRequest {
                         write: False, responseOnWrite: False,
                         address: onAddr(loc_map.set, loc.idx), datain: ?
@@ -11467,8 +11531,13 @@ module mkBSV_PMU#(
             fifo_out_req_space[d].enq(pack(msgReqSpace(px,py)));
             shared_alloc_remote<=True;shared_alloc_page<=reserve_page;
             rg_space_req_in_flight<=True;rg_space_resps_pending<=1;rg_got_space_yes<=False;
+        end else begin
+            // Sticky-neighbor allocation: only rotate when the current neighbor
+            // is absent or its request FIFO is full (or when it rejects in
+            // phase6d_handle_space_rsp), keeping consecutive spill pages on the
+            // same neighbor so vpLocSameNeighbor stays True across pages.
+            shared_alloc_dir<=shared_alloc_dir+1;
         end
-        shared_alloc_dir<=shared_alloc_dir+1;
     endrule
     // ================================================================
     // Handle incoming space requests
@@ -11521,6 +11590,7 @@ module mkBSV_PMU#(
                         // A filled page may wait for its cross-page link. Its
                         // old or uninitialized tail must never look traversable.
                         w_invalidate_hosted_tail <= 1 << pack(w_nf_vp_map.set);
+                        w_mark_vp_hosted <= 1 << pack(nf.vp);
                     end
                     rg_next_free <= tagged Invalid;
                     rg_current_vp_ref <= tagged Invalid;
@@ -11646,6 +11716,8 @@ module mkBSV_PMU#(
                     end
                 end
             end
+            if (shared_alloc_remote && !accepted_any)
+                shared_alloc_dir <= shared_alloc_dir + 1;
             rg_got_space_yes <= False;
             shared_alloc_remote <= False;
         end else begin
@@ -12889,7 +12961,7 @@ module mkBSV_PMU#(
         method Bool input_closed=shared_closed;
         method Bool output_closed=!isValid(fifo_output_owner);
         method Maybe#(StreamID) input_owner=isValid(fifo_input_owner) ? tagged Valid fromMaybe(?,fifo_input_owner).sid : tagged Invalid;
-        method UInt#(32) occupied_and_reserved=zeroExtend(shared_reserved-shared_release[0]);
+        method UInt#(32) occupied_and_reserved=zeroExtend((fifo_reservations ? shared_reserved : shared_write)-shared_release[0]);
     endinterface
 
 

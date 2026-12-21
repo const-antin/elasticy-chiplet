@@ -24,6 +24,7 @@ interface QueuedIOPrefetch;
     method UInt#(16) request_quota();
     method PrefetchOrder request_order();
     method Bool issued(PrefetchOrder order);
+    method Maybe#(PrefetchOrder) read_issued_order();
 endinterface
 
 // RAM/DAM candidate adapter. It replaces, rather than supplements, io1's
@@ -37,6 +38,7 @@ module mkQueuedIOPrefetch#(Vector#(NUM_OUTPUTS,FIFOF#(ChannelMessageBits)) outpu
     Wire#(Bool) grant <- mkDWire(False);
     Wire#(Bit#(8)) grantPhase <- mkDWire('1);
     PulseWire spent <- mkPulseWire;
+    RWire#(PrefetchOrder) issued_read_order <- mkRWire;
     Reg#(UInt#(32)) credits <- mkReg(0);
 `ifdef DAM_SPLIT_LOWER
     // Full composed path: wanted -> group snapshot -> system snapshot ->
@@ -79,7 +81,9 @@ module mkQueuedIOPrefetch#(Vector#(NUM_OUTPUTS,FIFOF#(ChannelMessageBits)) outpu
 `endif
     Get#(AddressRequest) requests=interface Get;
         method ActionValue#(AddressRequest) get;
+            let current = engine.request_order;
             let req <- engine.request.get;
+            issued_read_order.wset(current);
 `ifndef DAM_SPLIT_LOWER
 `ifndef RAMULATOR_IO
             spent.send;
@@ -152,6 +156,7 @@ module mkQueuedIOPrefetch#(Vector#(NUM_OUTPUTS,FIFOF#(ChannelMessageBits)) outpu
     method PrefetchOrder request_order=engine.request_order;
     method UInt#(16) request_quota=engine.request_quota;
     method Bool issued(PrefetchOrder order)=engine.issued(order);
+    method Maybe#(PrefetchOrder) read_issued_order()=issued_read_order.wget;
 `ifdef QUEUED_IO_EXTERNAL
 `undef QUEUED_IO_EXTERNAL
 `endif

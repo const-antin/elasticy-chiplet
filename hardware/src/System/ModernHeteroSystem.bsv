@@ -188,6 +188,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     // Shared off-chip credits: sample IO+PMU wants each cycle; arbiter debits pools and drives grants.
     Vector#(OFFCHIP_HUB_MAX_CLIENTS, Reg#(Bool)) oc_rd_want <- replicateM(mkConfigReg(False));
     Vector#(OFFCHIP_HUB_MAX_CLIENTS, Reg#(Bool)) oc_wr_want <- replicateM(mkConfigReg(False));
+    Vector#(OFFCHIP_HUB_MAX_CLIENTS, Reg#(Bit#(2))) oc_rd_tier <- replicateM(mkConfigReg(0));
 
     function Bool fnOcReadWant(UInt#(8) j);
         Bool b = False;
@@ -195,6 +196,13 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
             if (j == fromInteger(x))
                 b = readReg(oc_rd_want[x]);
         return b;
+    endfunction
+    function Bit#(2) fnOcReadTier(UInt#(8) j);
+        Bit#(2) t = 0;
+        for (Integer x = 0; x < valueOf(OFFCHIP_HUB_MAX_CLIENTS); x = x + 1)
+            if (j == fromInteger(x))
+                t = readReg(oc_rd_tier[x]);
+        return t;
     endfunction
     function Bool fnOcWriteWant(UInt#(8) j);
         Bool wb = False;
@@ -220,7 +228,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     function Bool ocReadGranted(Integer j) = readReg(ext_rd_grant[j]);
     function Bool ocWriteGranted(Integer j) = readReg(ext_wr_grant[j]);
 `else
-    OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiArbiter(
+    OffChipCreditHubIfc oc_hub <- mkOffChipCreditTieredMultiArbiter(
         n_oci,
         fromInteger(valueOf(OFFCHIP_READ_REFILL_PER_CYCLE)),
         fromInteger(valueOf(OFFCHIP_WRITE_REFILL_PER_CYCLE)),
@@ -228,6 +236,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         fromInteger(valueOf(OFFCHIP_WRITE_BUCKET_MAX)),
         fnOcReadWant,
         fnOcReadCost,
+        fnOcReadTier,
         fnOcWriteWant,
         fnOcWriteCost
     );
@@ -1179,6 +1188,7 @@ endmodule
 `define DAM_GATEWAY_EDGE
 `endif
 `ifdef HYBRID_PSG_TILES
+`ifdef HYBRID_HIERARCHICAL
 `ifndef DAM_SPLIT_LOWER
 `ifndef DAM_PARTITION_LOCAL
 `define DAM_LOCAL_GATEWAY
@@ -1187,6 +1197,7 @@ endmodule
 `endif
 `elsif DAM_SPLIT_GATEWAY
 `define DAM_LOCAL_GATEWAY
+`endif
 `endif
 `endif
 `ifdef HYBRID_PSG_TILES
@@ -1453,6 +1464,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
 `endif
     Vector#(OFFCHIP_HUB_MAX_CLIENTS, Reg#(Bool)) oc_rd_want <- replicateM(mkConfigReg(False));
     Vector#(OFFCHIP_HUB_MAX_CLIENTS, Reg#(Bool)) oc_wr_want <- replicateM(mkConfigReg(False));
+    Vector#(OFFCHIP_HUB_MAX_CLIENTS, Reg#(Bit#(2))) oc_rd_tier <- replicateM(mkConfigReg(0));
 
     function Bool fnOcReadWant(UInt#(8) j);
         Bool b = False;
@@ -1460,6 +1472,13 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
             if (j == fromInteger(x))
                 b = readReg(oc_rd_want[x]);
         return b;
+    endfunction
+    function Bit#(2) fnOcReadTier(UInt#(8) j);
+        Bit#(2) t = 0;
+        for (Integer x = 0; x < valueOf(OFFCHIP_HUB_MAX_CLIENTS); x = x + 1)
+            if (j == fromInteger(x))
+                t = readReg(oc_rd_tier[x]);
+        return t;
     endfunction
     function Bool fnOcWriteWant(UInt#(8) j);
         Bool wb = False;
@@ -1485,7 +1504,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     function Bool ocReadGranted(Integer j) = readReg(ext_rd_grant[j]);
     function Bool ocWriteGranted(Integer j) = readReg(ext_wr_grant[j]);
 `else
-    OffChipCreditHubIfc oc_hub <- mkOffChipCreditMultiArbiter(
+    OffChipCreditHubIfc oc_hub <- mkOffChipCreditTieredMultiArbiter(
         n_oci,
         fromInteger(valueOf(OFFCHIP_READ_REFILL_PER_CYCLE)),
         fromInteger(valueOf(OFFCHIP_WRITE_REFILL_PER_CYCLE)),
@@ -1493,6 +1512,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
         fromInteger(valueOf(OFFCHIP_WRITE_BUCKET_MAX)),
         fnOcReadWant,
         fnOcReadCost,
+        fnOcReadTier,
         fnOcWriteWant,
         fnOcWriteCost
     );
@@ -1763,6 +1783,9 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     for (Integer j = 0; j < n_io; j = j + 1) begin
         rule oc_sample_io_offchip_want;
             oc_rd_want[j] <= io_units[j].offchip_read_credit_wanted();
+`ifdef CHIPLET_IO_PMU
+            oc_rd_tier[j] <= io_units[j].offchip_read_occ_tier();
+`endif
 `ifdef DAM_PHASED_READS
             oc_rd_phase[j] <= io_units[j].offchip_read_phase;
 `endif
@@ -1968,25 +1991,7 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     Vector#(HETERO_IC_HEIGHT,HybridMeshEdge) packed_right=newVector;
     Vector#(HETERO_IC_WIDTH,HybridMeshEdge) packed_top=newVector;
     Vector#(HETERO_IC_WIDTH,HybridMeshEdge) packed_bottom=newVector;
-`ifdef DAM_SPLIT_LOWER
-    for(Integer y=0;y<valueOf(HETERO_IC_HEIGHT);y=y+1) begin
-        packed_left[y]=physical[y][0].west;
-        packed_right[y]=physical[y][valueOf(HybridLocalWidth)-1].east;
-    end
-    for(Integer x=0;x<valueOf(HETERO_IC_WIDTH);x=x+1) begin
-        packed_top[x]=physical[0][x].north;
-        packed_bottom[x]=physical[valueOf(HETERO_IC_HEIGHT)-1][x].south;
-    end
-`elsif DAM_PARTITION_LOCAL
-    for(Integer y=0;y<valueOf(HETERO_IC_HEIGHT);y=y+1) begin
-        packed_left[y]=physical[y][0].west;
-        packed_right[y]=physical[y][valueOf(HybridLocalWidth)-1].east;
-    end
-    for(Integer x=0;x<valueOf(HETERO_IC_WIDTH);x=x+1) begin
-        packed_top[x]=physical[0][x].north;
-        packed_bottom[x]=physical[valueOf(HETERO_IC_HEIGHT)-1][x].south;
-    end
-`else
+`ifdef DAM_LOCAL_UPPER
     packed_left[0]=comm_unit.links.west;packed_right[0]=comm_unit.links.east;
     packed_top[0]=comm_unit.links.north;packed_bottom[0]=comm_unit.links.south;
     for(Integer y=1;y<valueOf(HETERO_IC_HEIGHT);y=y+1) begin
@@ -1994,6 +1999,15 @@ module mkModernHeteroSystem #(UInt#(32) x_off, UInt#(32) y_off) (ModernHeteroSys
     end
     for(Integer x=1;x<valueOf(HETERO_IC_WIDTH);x=x+1) begin
         packed_top[x]=physical[0][x-1].north;packed_bottom[x]=physical[valueOf(HETERO_IC_HEIGHT)-1][x-1].south;
+    end
+`else
+    for(Integer y=0;y<valueOf(HETERO_IC_HEIGHT);y=y+1) begin
+        packed_left[y]=physical[y][0].west;
+        packed_right[y]=physical[y][valueOf(HybridLocalWidth)-1].east;
+    end
+    for(Integer x=0;x<valueOf(HETERO_IC_WIDTH);x=x+1) begin
+        packed_top[x]=physical[0][x].north;
+        packed_bottom[x]=physical[valueOf(HETERO_IC_HEIGHT)-1][x].south;
     end
 `endif
     rule packed_progress;

@@ -24,7 +24,9 @@ import OrdinaryHybridVCTransportNode::*;
 import OrdinaryHybridVCNode::*;
 import OrdinaryHybridVCControl::*;
 import OrdinaryHybridVCRouter::*;
+`ifdef HYBRID_HIERARCHICAL
 import Reconfigurable_COMM::*;
+`endif
 
 interface TileEdges;
  interface HybridMeshEdge north;
@@ -32,11 +34,14 @@ interface TileEdges;
  interface HybridMeshEdge west;
  interface HybridMeshEdge east;
 endinterface
+`ifdef HYBRID_HIERARCHICAL
 interface GatewayTile;
  interface TileEdges links;
  interface HybridMeshEdge upper;
  method Action set_location(Location loc);
 endinterface
+`endif
+`ifdef HYBRID_HIERARCHICAL
 interface CollectiveTile;
  method Bool traffic_active;
  interface TileEdges links;
@@ -47,6 +52,7 @@ interface CollectiveTile;
  method Bool is_finished;
  method Bool reconfig_applied;
 endinterface
+`endif
 function TileEdges fourEdges(HybridMeshEdges#(1,1) mesh);
  return interface TileEdges;
   interface north=mesh.top[0]; interface south=mesh.bottom[0];
@@ -75,6 +81,7 @@ module mkPhysicalPair#(HybridMeshEdge a, HybridMeshEdge b)(Empty);
  end
 endmodule
 
+`ifdef HYBRID_HIERARCHICAL
 (* synthesize *)
 module mkGatewayTile#(Location here)(GatewayTile);
  let transport <- mkHybridSystemTransport(here);
@@ -86,7 +93,9 @@ module mkGatewayTile#(Location here)(GatewayTile);
  interface links=fourEdges(mesh);
  interface upper=mesh.gateway;
 endmodule
+`endif
 
+`ifdef HYBRID_HIERARCHICAL
 (* synthesize *)
 module mkCollectiveTile#(Location here)(CollectiveTile);
  let setup <- mkHybridSystemUpperSetup(here);
@@ -129,6 +138,7 @@ module mkCollectiveTile#(Location here)(CollectiveTile);
  method is_finished=unit.is_finished;
  method reconfig_applied=unit.reconfig_applied;
 endmodule
+`endif
 
 
 interface BlankTile;
