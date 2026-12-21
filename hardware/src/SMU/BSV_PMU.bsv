@@ -3925,18 +3925,19 @@ module mkBSV_PMU#(
             rg_token_et_pending[0] <= True;
         // Passthrough: a NEXT_NONE link now marks the real end of the stream rather
         // than a still-growing tail (was set by the end-token tile's store).
-        if (rg_passthrough) begin
+        if (rg_passthrough)
             rg_pt_end_stored <= True;
+        if ((rg_passthrough || (et_needs_release_close && !et_needs_force_drain))
+            &&& rg_last_stored_loc matches tagged Valid .tail
+            &&& !vpLocIsLocal(tail, px, py)) begin
             // Stores and close share the ordered data channel. A logical stop
-            // does not close a passthrough chain; its trailing End does. This
-            // also wakes a remote read already parked on the pending tail.
-            if (rg_last_stored_loc matches tagged Valid .tail
-                &&& !vpLocIsLocal(tail, px, py)) begin
-                PMUNocMsg close = msgStore(px, py, tail, unpack(0), tagged Invalid,
-                                           tail.x, tail.y, True, effectiveEvictRank());
-                close.operation = NocClose;
-                noc_out_fifo.enq(pack(close));
-            end
+            // does not close a passthrough or release-on-End chain; its trailing
+            // End does. This commits NEXT_NONE on the hosted tail and wakes any
+            // remote read already parked on NEXT_PENDING.
+            PMUNocMsg close = msgStore(px, py, tail, unpack(0), tagged Invalid,
+                                       tail.x, tail.y, True, effectiveEvictRank());
+            close.operation = NocClose;
+            noc_out_fifo.enq(pack(close));
         end
 
         `PMU_L1(("[%0t] PMU[%0d,%0d] DATA_IN END_TOKEN: release_close=%0d force_drain=%0d",
@@ -10554,18 +10555,19 @@ module mkBSV_PMU#(
             rg_token_et_pending[0] <= True;
         // Passthrough: a NEXT_NONE link now marks the real end of the stream rather
         // than a still-growing tail (was set by the end-token tile's store).
-        if (rg_passthrough) begin
+        if (rg_passthrough)
             rg_pt_end_stored <= True;
+        if ((rg_passthrough || (et_needs_release_close && !et_needs_force_drain))
+            &&& rg_last_stored_loc matches tagged Valid .tail
+            &&& !vpLocIsLocal(tail, px, py)) begin
             // Stores and close share the ordered data channel. A logical stop
-            // does not close a passthrough chain; its trailing End does. This
-            // also wakes a remote read already parked on the pending tail.
-            if (rg_last_stored_loc matches tagged Valid .tail
-                &&& !vpLocIsLocal(tail, px, py)) begin
-                PMUNocMsg close = msgStore(px, py, tail, unpack(0), tagged Invalid,
-                                           tail.x, tail.y, True, effectiveEvictRank());
-                close.operation = NocClose;
-                noc_out_fifo.enq(pack(close));
-            end
+            // does not close a passthrough or release-on-End chain; its trailing
+            // End does. This commits NEXT_NONE on the hosted tail and wakes any
+            // remote read already parked on NEXT_PENDING.
+            PMUNocMsg close = msgStore(px, py, tail, unpack(0), tagged Invalid,
+                                       tail.x, tail.y, True, effectiveEvictRank());
+            close.operation = NocClose;
+            noc_out_fifo.enq(pack(close));
         end
 
         `PMU_L1(("[%0t] PMU[%0d,%0d] DATA_IN END_TOKEN: release_close=%0d force_drain=%0d",
