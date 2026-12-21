@@ -158,7 +158,7 @@ module mkOrdinaryHybridSetupNodeWithPending#(Location initial_location,
             Maybe#(HybridVCReservation) reservation=tagged Invalid;
             Bool ctx_blocked = banks[d].blocked_by_earlier_ctx(c.context_id);
             Bool yield_to_waiter = pending.armed_directions[d]==1 && pending.armed_min_ctx[d] <= c.context_id && banks[d].available;
-            if (!ctx_blocked && !yield_to_waiter) reservation <- banks[d].reserve(c.key, c.setup_id);
+            if (!ctx_blocked && !yield_to_waiter) reservation <- banks[d].reserve(c.key, c.setup_id, c.context_id);
             if (reservation matches tagged Valid .r) begin
                 if (here == c.key.target && !hybridUpper(c.key.target)) begin
                     let reply = ordinary_setupReverse(c, here, HCommit);

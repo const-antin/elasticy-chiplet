@@ -7,14 +7,14 @@ import HybridVCProtocol::*;
 
 typedef struct { HybridVCID vc; }
     HybridVCReservation deriving (Bits, Eq, FShow);
-typedef struct { HybridBinding binding; Bool committed; }
+typedef struct { HybridBinding binding; Bool committed; HybridContextID context_id; }
     HybridAllocation deriving (Bits, Eq, FShow);
 
 typedef struct { HybridSourceID source; HybridAttempt ticket; }
     HybridWakeupOffer deriving (Bits, Eq, FShow);
 
 interface HybridAllocationBank#(numeric type private_vcs);
-    method ActionValue#(Maybe#(HybridVCReservation)) reserve(HybridConnectionKey owner, HybridAttempt attempt);
+    method ActionValue#(Maybe#(HybridVCReservation)) reserve(HybridConnectionKey owner, HybridAttempt attempt, HybridContextID context_id);
     method Action commit(HybridConnectionKey owner, HybridAttempt attempt, HybridVCID next_vc);
     method Action rollback(HybridConnectionKey owner, HybridAttempt attempt);
     method Maybe#(HybridBinding) binding(HybridVCID vc);
@@ -39,12 +39,52 @@ module mkHybridAllocationBank(HybridAllocationBank#(private_vcs))
     Vector#(private_vcs, Reg#(Maybe#(HybridAllocation))) slots <- replicateM(mkReg(tagged Invalid));
 
     Reg#(Maybe#(HybridWakeupOffer)) wakeup <- mkReg(tagged Invalid);
-    // Compact per-link context demand state: one RegFile for counts + a single
-    // 32-bit non-zero bitmask so admission/wakeup checks are O(1) bit ops in BSC.
+    // Compact per-link context demand state: one RegFile for full 6-bit counts
+    // plus four 32-bit threshold bitmasks (count >= 1, 2, 3, 4) so headroom
+    // gating (`free_vcs > earlier_unreserved`) is exact for HybridPrivateVCs=4
+    // using O(1) bit ops with zero extra RegFile read ports.
     RegFile#(HybridContextID, HybridContextRemaining) ctx_remaining <- mkRegFileFull;
     Reg#(Bit#(HybridContextCount)) ctx_nonzero <- mkConfigReg(0);
+    Reg#(Bit#(HybridContextCount)) ctx_ge2 <- mkConfigReg(0);
+    Reg#(Bit#(HybridContextCount)) ctx_ge3 <- mkConfigReg(0);
+    Reg#(Bit#(HybridContextCount)) ctx_ge4 <- mkConfigReg(0);
 
-    method ActionValue#(Maybe#(HybridVCReservation)) reserve(HybridConnectionKey owner, HybridAttempt attempt);
+    function UInt#(3) free_vc_count();
+        UInt#(3) n = 0;
+        for (Integer i = 0; i < valueOf(private_vcs); i = i + 1)
+            if (!isValid(slots[i])) n = n + 1;
+        return n;
+    endfunction
+
+    function Tuple2#(Bool, HybridContextID) blocking_ctx_info();
+        UInt#(3) free_vcs = free_vc_count();
+        UInt#(3) cum_demand = 0;
+        UInt#(3) cum_held = 0;
+        Bool blocked = False;
+        HybridContextID min_block = 0;
+        if (free_vcs > 0 && ctx_nonzero != 0) begin
+            for (Integer c = 0; c < valueOf(HybridContextCount); c = c + 1) begin
+                UInt#(3) d_c = (ctx_nonzero[c] == 1 ? 1 : 0)
+                             + (ctx_ge2[c]     == 1 ? 1 : 0)
+                             + (ctx_ge3[c]     == 1 ? 1 : 0)
+                             + (ctx_ge4[c]     == 1 ? 1 : 0);
+                UInt#(4) next_d = zeroExtend(cum_demand) + zeroExtend(d_c);
+                cum_demand = (next_d >= 4) ? 4 : truncate(next_d);
+                for (Integer i = 0; i < valueOf(private_vcs); i = i + 1)
+                    if (slots[i] matches tagged Valid .a &&& a.context_id == fromInteger(c))
+                        cum_held = cum_held + 1;
+                UInt#(4) lhs = zeroExtend(cum_demand);
+                UInt#(4) rhs = zeroExtend(free_vcs) + zeroExtend(cum_held);
+                if (!blocked && lhs >= rhs) begin
+                    blocked = True;
+                    min_block = fromInteger(c);
+                end
+            end
+        end
+        return tuple2(blocked, min_block);
+    endfunction
+
+    method ActionValue#(Maybe#(HybridVCReservation)) reserve(HybridConnectionKey owner, HybridAttempt attempt, HybridContextID context_id);
         Maybe#(HybridVCReservation) result = tagged Invalid;
         Bool found = False;
         let id = hybridTransaction(owner,attempt);
@@ -61,7 +101,7 @@ module mkHybridAllocationBank(HybridAllocationBank#(private_vcs))
             if (!found && !isValid(slots[i]) && (!isValid(wakeup) || offered)) begin
                 found = True;
                 slots[i] <= tagged Valid HybridAllocation {
-                    binding:HybridBinding {owner:id,next_vc:0},committed:False};
+                    binding:HybridBinding {owner:id,next_vc:0},committed:False,context_id:context_id};
                 result = tagged Valid HybridVCReservation {vc:fromInteger(i)};
                 if (offered) wakeup <= tagged Invalid;
             end
@@ -122,8 +162,10 @@ module mkHybridAllocationBank(HybridAllocationBank#(private_vcs))
     method Action set_ctx_demand(HybridContextID ctx, HybridContextRemaining count);
         ctx_remaining.upd(ctx, count);
         Bit#(HybridContextCount) bit_mask = 1 << ctx;
-        if (count != 0) ctx_nonzero <= ctx_nonzero | bit_mask;
-        else ctx_nonzero <= ctx_nonzero & (~bit_mask);
+        ctx_nonzero <= (count >= 1) ? (ctx_nonzero | bit_mask) : (ctx_nonzero & (~bit_mask));
+        ctx_ge2     <= (count >= 2) ? (ctx_ge2     | bit_mask) : (ctx_ge2     & (~bit_mask));
+        ctx_ge3     <= (count >= 3) ? (ctx_ge3     | bit_mask) : (ctx_ge3     & (~bit_mask));
+        ctx_ge4     <= (count >= 4) ? (ctx_ge4     | bit_mask) : (ctx_ge4     & (~bit_mask));
     endmethod
     method Action release_ctx(HybridContextID ctx);
         Bit#(HybridContextCount) bit_mask = 1 << ctx;
@@ -131,15 +173,18 @@ module mkHybridAllocationBank(HybridAllocationBank#(private_vcs))
             let cur = ctx_remaining.sub(ctx);
             let nxt = (cur > 0) ? (cur - 1) : 0;
             ctx_remaining.upd(ctx, nxt);
-            if (nxt == 0) ctx_nonzero <= ctx_nonzero & (~bit_mask);
+            ctx_nonzero <= (nxt >= 1) ? (ctx_nonzero | bit_mask) : (ctx_nonzero & (~bit_mask));
+            ctx_ge2     <= (nxt >= 2) ? (ctx_ge2     | bit_mask) : (ctx_ge2     & (~bit_mask));
+            ctx_ge3     <= (nxt >= 3) ? (ctx_ge3     | bit_mask) : (ctx_ge3     & (~bit_mask));
+            ctx_ge4     <= (nxt >= 4) ? (ctx_ge4     | bit_mask) : (ctx_ge4     & (~bit_mask));
         end
     endmethod
     method Bool blocked_by_earlier_ctx(HybridContextID ctx);
-        Bit#(HybridContextCount) lower_mask = (1 << ctx) - 1;
-        return (ctx_nonzero & lower_mask) != 0;
+        let {blocked, min_block} = blocking_ctx_info();
+        return blocked && (ctx > min_block);
     endmethod
-    method Bool has_active_ctx = (ctx_nonzero != 0);
-    method HybridContextID min_active_ctx = truncate(countZerosLSB(ctx_nonzero));
+    method Bool has_active_ctx = tpl_1(blocking_ctx_info());
+    method HybridContextID min_active_ctx = tpl_2(blocking_ctx_info());
 endmodule
 
 // Queue capacity is local even when the enclosing generic interface carries a
