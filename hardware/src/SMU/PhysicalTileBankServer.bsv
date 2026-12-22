@@ -1287,7 +1287,7 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
                                     && !(ftr.terminal_none && coff == ftr.commit_idx);
                     Bool cont_ch     = cont_same || can_loc_nxt;
                     if (fv[coff] == 1'b1 && ftr_ready) begin
-                        if (rm.kind == LOC_ONCHIP && !isValid(rg_oc_pb_stage) && !isValid(rg_oc_lat_hold[0])) begin
+                        if (rm.kind == LOC_ONCHIP && oc_pipe_free_s1) begin
                             if (cont_ch) begin
                                 rg_ch_active <= True;
                                 rg_ch_handle <= can_loc_nxt ? clampBankHandle(zeroExtend(pack(ftr.next_ref.vp))) : req_h;
