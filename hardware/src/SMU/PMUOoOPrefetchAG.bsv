@@ -657,6 +657,7 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                     UInt#(32) in_fl    = rg_read_issued - rg_read_released[1];
                     UInt#(32) free_rob = (in_fl < 32) ? (32 - in_fl) : 0;
                     if (vsc_chain_rd_req_q.notFull
+                        && !vsc_rd_req_q.notEmpty
                         && (free_rob >= 24 || (free_rob >= 16 && safe_rem < 24) || (free_rob >= 8 && safe_rem < 16))) begin
                         UInt#(32) pages_n = min(4, min(safe_rem >> 3, free_rob >> 3));
                         UInt#(2)  pm1     = truncate(pages_n - 1);

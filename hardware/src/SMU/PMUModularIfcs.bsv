@@ -957,7 +957,7 @@ instance Connectable#(VSCIOClientPortIfc, VSCIOServerPortIfc);
             srv.issue_io_read(slot, free_on_ret);
             cli.ack_io_rd_req();
         endrule
-        rule fwd_io_chain_rd_req (cli.has_io_chain_rd_req() && srv.can_issue_io_chain_read(tpl_2(cli.peek_io_chain_rd_req())));
+        rule fwd_io_chain_rd_req (!cli.has_io_rd_req() && cli.has_io_chain_rd_req() && srv.can_issue_io_chain_read(tpl_2(cli.peek_io_chain_rd_req())));
             let {start_pg, pages_m1, free_on_ret} = cli.peek_io_chain_rd_req();
             srv.issue_io_chain_read(start_pg, pages_m1, free_on_ret);
             cli.ack_io_chain_rd_req();
