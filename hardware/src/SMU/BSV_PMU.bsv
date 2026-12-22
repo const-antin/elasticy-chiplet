@@ -1168,20 +1168,25 @@ module mkBSV_PMU#(
             end
         end else begin
             // If local SRAM was exhausted by concurrent neighbor spill before SmallPool
-            // finished leasing, abort SmallPool and fall back to elastic mode so config_busy()
-            // can never deadlock waiting for ALLOC_PIN_LOCAL.
+            // finished leasing:
+            //  - If rg_small_ready is already True (stream already active with >=4 pages),
+            //    simply stop background leasing without touching wag/rag!
+            //  - If !rg_small_ready (still in config_busy()), abort SmallPool cleanly so
+            //    SynthBSV_PMU.finish_config_apply can never deadlock.
             VSCIOStatusSnap io_snap = unpack(vsc.portIO.io_status_snap());
             if (bank_init_done && io_snap.free_sram_sets == 0) begin
                 rg_small_alloc_rem <= 0;
-                PMUModeConfig mc = rg_mode_cfg;
-                mc.small_enabled = False;
-                rg_mode_cfg <= mc;
-                wag.reconfigure(pack(mc));
-                rag.reconfigure(pack(mc));
-                if (rg_small_leased_cnt != 0) begin
-                    rg_small_release_tgt <= 0;
-                    rg_small_settle_cnt  <= 0;
-                    rg_small_releasing   <= True;
+                if (!rg_small_ready) begin
+                    PMUModeConfig mc = rg_mode_cfg;
+                    mc.small_enabled = False;
+                    rg_mode_cfg <= mc;
+                    wag.reconfigure(pack(mc));
+                    rag.reconfigure(pack(mc));
+                    if (rg_small_leased_cnt != 0) begin
+                        rg_small_release_tgt <= 0;
+                        rg_small_settle_cnt  <= 0;
+                        rg_small_releasing   <= True;
+                    end
                 end
             end
         end
