@@ -883,7 +883,7 @@ interface VSCIOServerPortIfc;
     (* always_ready *) method Bool can_issue_io_chain_read(UInt#(2) pages_m1);
     method Action issue_io_chain_read(PageHandle start_pg, UInt#(2) pages_m1, Bool free_pages_on_retire);
     (* always_ready *) method Bool has_io_chain_done();
-    (* always_ready *) method Tuple2#(UInt#(6), Maybe#(PageHandle)) peek_io_chain_done();
+    (* always_ready *) method Tuple3#(UInt#(6), PageHandle, Maybe#(PageHandle)) peek_io_chain_done();
     method Action ack_io_chain_done();
     (* always_ready *) method Bool io_resp_valid();
     (* always_ready *) method PMUTaggedTileBits io_resp_peek();
@@ -915,7 +915,7 @@ interface VSCIOClientPortIfc;
     (* always_ready *) method Tuple3#(PageHandle, UInt#(2), Bool) peek_io_chain_rd_req();
     method Action ack_io_chain_rd_req();
     (* always_ready *) method Bool can_put_io_chain_done();
-    method Action put_io_chain_done(Tuple2#(UInt#(6), Maybe#(PageHandle)) done_info);
+    method Action put_io_chain_done(Tuple3#(UInt#(6), PageHandle, Maybe#(PageHandle)) done_info);
     (* always_ready *) method Bool can_put_ordered_io_resp();
     method Action put_ordered_io_resp(PMUTaggedTileBits tile_bits);
 endinterface

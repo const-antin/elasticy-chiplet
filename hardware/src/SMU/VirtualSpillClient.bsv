@@ -297,7 +297,7 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
     FIFOF#(Tuple2#(PageSlotId, RobTag)) mode_rd_q      <- mkUGSizedFIFOF(8);
     FIFOF#(Tuple2#(PageSlotId, RobTag)) io_rd_q        <- mkUGSizedFIFOF(4);
     FIFOF#(Tuple3#(PageHandle, UInt#(5), UInt#(2))) io_chain_rd_q <- mkUGSizedFIFOF(2);
-    FIFOF#(Tuple2#(UInt#(6), Maybe#(PageHandle)))   io_chain_done_q <- mkUGSizedFIFOF(2);
+    FIFOF#(Tuple3#(UInt#(6), PageHandle, Maybe#(PageHandle))) io_chain_done_q <- mkUGSizedFIFOF(2);
     FIFOF#(PageHandle)                  mode_ftr_req_q <- mkUGSizedFIFOF(8);
     FIFOF#(PageHandle)                  io_ftr_req_q   <- mkUGSizedFIFOF(4);
     FIFOF#(PageFooterRspBits)           mode_ftr_rsp_q <- mkUGSizedFIFOF(8);
@@ -1110,30 +1110,29 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
                     UInt#(5) cslot = decodeRemoteChainRspSlot(nm);
                     PageHandle bpg = decodeRemoteChainRspPage(nm);
                     FrameOffset boff = decodeRemoteChainRspOff(nm);
+                    Maybe#(PageHandle) m_nxt = tagged Invalid;
+                    if (boff == 7) begin
+                        if (nm.body.next matches tagged Valid .nl)
+                            m_nxt = tagged Valid (VPReference { x: nl.x, y: nl.y, vp: nl.vp });
+                    end
+                    // Never free the burst's last page on retire unless its successor is already known;
+                    // otherwise PMUOoOPrefetchAG retains last_pg in rg_read_need_next to resolve/free it safely.
+                    Bool free_this_pg = rg_io_ch_free_ret && (boff == 7) && (!is_last || isValid(m_nxt));
                     has_rob_wr  = True;
                     rob_wr_tag  = { 1'b1, pack(cslot) };
                     rob_wr_tile = pack(nm.body.data);
                     for (Integer i = 0; i < 32; i = i + 1) begin
                         if (cslot == fromInteger(i)) begin
                             io_rob_page[i]        <= bpg;
-                            io_rob_free_on_ret[i] <= (rg_io_ch_free_ret && (boff == 7));
+                            io_rob_free_on_ret[i] <= free_this_pg;
                         end
-                    end
-                    if (boff == 7 && isValid(nm.body.next) && !has_iftr_enq && io_ftr_rsp_q.notFull) begin
-                        has_iftr_enq = True;
-                        iftr_bits    = pack(decodeRemoteRspFooter(nm));
                     end
                     if (is_last) begin
                         UInt#(6) served = zeroExtend(cslot - rg_io_ch_base) + 1;
                         UInt#(6) unused = rg_io_ch_resv - served;
                         rg_io_rob_tail[0] <= rg_io_ch_base + truncate(served);
                         rg_io_rob_occ[1]  <= rg_io_rob_occ[1] - unused;
-                        Maybe#(PageHandle) m_nxt = tagged Invalid;
-                        if (boff == 7) begin
-                            if (nm.body.next matches tagged Valid .nl)
-                                m_nxt = tagged Valid (VPReference { x: nl.x, y: nl.y, vp: nl.vp });
-                        end
-                        io_chain_done_q.enq(tuple2(served, m_nxt));
+                        io_chain_done_q.enq(tuple3(served, bpg, m_nxt));
                         rg_io_ch_inflight[0] <= False;
                     end
                 end
@@ -1142,10 +1141,6 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
                 has_rob_wr  = True;
                 rob_wr_tag  = decodeRemoteRspRobTag(nm);
                 rob_wr_tile = pack(nm.body.data);
-                if (rob_wr_tag[5] == 1'b1 && isValid(nm.body.next) && !has_iftr_enq && io_ftr_rsp_q.notFull) begin
-                    has_iftr_enq = True;
-                    iftr_bits    = pack(decodeRemoteRspFooter(nm));
-                end
             end
         end
 
@@ -1549,7 +1544,7 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
             io_chain_rd_q.enq(tuple3(start_pg, base5, pages_m1));
         endmethod
         method Bool has_io_chain_done() = io_chain_done_q.notEmpty;
-        method Tuple2#(UInt#(6), Maybe#(PageHandle)) peek_io_chain_done() = io_chain_done_q.first;
+        method Tuple3#(UInt#(6), PageHandle, Maybe#(PageHandle)) peek_io_chain_done() = io_chain_done_q.first;
         method Action ack_io_chain_done() if (io_chain_done_q.notEmpty);
             io_chain_done_q.deq;
         endmethod

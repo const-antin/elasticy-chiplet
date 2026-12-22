@@ -266,7 +266,7 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
     FIFOF#(PageFooterRspBits)            vsc_ftr_rsp_q   <- mkUGSizedFIFOF(4);
     FIFOF#(Tuple2#(PageSlotId, Bool))                 vsc_rd_req_q       <- mkUGSizedFIFOF(4);
     FIFOF#(Tuple3#(PageHandle, UInt#(2), Bool))       vsc_chain_rd_req_q <- mkUGSizedFIFOF(2);
-    FIFOF#(Tuple2#(UInt#(6), Maybe#(PageHandle)))     vsc_chain_done_q   <- mkUGSizedFIFOF(2);
+    FIFOF#(Tuple3#(UInt#(6), PageHandle, Maybe#(PageHandle))) vsc_chain_done_q <- mkUGSizedFIFOF(2);
     FIFOF#(PMUTaggedTileBits)                         vsc_ord_rsp_q      <- mkUGSizedFIFOF(4);
 
     // ------------------------------------------------------------------------
@@ -600,23 +600,22 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                 PageHandle nxt_pg = tlb_fwd_next_rf.sub(fh);
 
                 if (vsc_chain_done_q.notEmpty) begin
-                    let {served, m_nxt_pg} = vsc_chain_done_q.first;
+                    let {served, last_pg, m_nxt_pg} = vsc_chain_done_q.first;
                     vsc_chain_done_q.deq;
                     UInt#(32) nxt_issued = rg_read_issued + zeroExtend(served);
                     rg_read_issued    <= nxt_issued;
                     rg_chain_inflight <= False;
-                    if (nxt_issued < rctx_tiles) begin
-                        if (m_nxt_pg matches tagged Valid .np) begin
-                            rg_read_page      <= np;
-                            rg_read_off       <= 0;
-                            rg_read_need_next <= False;
-                            rg_ftr_wait       <= False;
-                        end else begin
-                            rg_read_need_next <= True;
-                            rg_ftr_wait       <= False;
-                        end
-                    end else begin
+                    if (m_nxt_pg matches tagged Valid .np) begin
+                        rg_read_page      <= np;
+                        rg_read_off       <= 0;
                         rg_read_need_next <= False;
+                        rg_ftr_wait       <= False;
+                    end else begin
+                        // last_pg was NOT freed on retire by VSC; keep it in rg_read_page
+                        // so rg_read_need_next safely resolves its future link or frees it on ctx_closed.
+                        rg_read_page      <= last_pg;
+                        rg_read_off       <= 7;
+                        rg_read_need_next <= True;
                         rg_ftr_wait       <= False;
                     end
                 end else if (rg_chain_inflight) begin
@@ -647,15 +646,19 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                              && (rg_read_off == 0)
                              && !isLocalPageHandle(cur_pg, rg_ox, rg_oy)
                              && !tlb_hit
-                             && ((rctx_tiles - rg_read_issued) >= 8)) begin
+                             && (ctx_closed[rctx] ? ((rctx_tiles - rg_read_issued) >= 8)
+                                                  : (rctx_tiles >= rg_read_issued + 16))) begin
                     // Donor-side chained burst read on remote Link-TLB miss:
                     // issue 1 request for up to 32 tiles (4 pages) so the donor chases local links at 1.0 tile/cc.
-                    UInt#(32) rem_t    = rctx_tiles - rg_read_issued;
+                    // For still-open live streams, keep 1 page of headroom so every burst page is already linked.
+                    UInt#(32) safe_rem = ctx_closed[rctx]
+                                       ? (rctx_tiles - rg_read_issued)
+                                       : (rctx_tiles - rg_read_issued - 8);
                     UInt#(32) in_fl    = rg_read_issued - rg_read_released[1];
                     UInt#(32) free_rob = (in_fl < 32) ? (32 - in_fl) : 0;
                     if (vsc_chain_rd_req_q.notFull
-                        && (free_rob >= 24 || (free_rob >= 16 && rem_t < 24) || (free_rob >= 8 && rem_t < 16))) begin
-                        UInt#(32) pages_n = min(4, min(rem_t >> 3, free_rob >> 3));
+                        && (free_rob >= 24 || (free_rob >= 16 && safe_rem < 24) || (free_rob >= 8 && safe_rem < 16))) begin
+                        UInt#(32) pages_n = min(4, min(safe_rem >> 3, free_rob >> 3));
                         UInt#(2)  pm1     = truncate(pages_n - 1);
                         vsc_chain_rd_req_q.enq(tuple3(cur_pg, pm1, !rg_fifo_replay));
                         rg_read_page        <= cur_pg;
@@ -952,7 +955,7 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
         endmethod
 
         method Bool can_put_io_chain_done() = vsc_chain_done_q.notFull;
-        method Action put_io_chain_done(Tuple2#(UInt#(6), Maybe#(PageHandle)) done_info) if (vsc_chain_done_q.notFull);
+        method Action put_io_chain_done(Tuple3#(UInt#(6), PageHandle, Maybe#(PageHandle)) done_info) if (vsc_chain_done_q.notFull);
             vsc_chain_done_q.enq(done_info);
         endmethod
 
