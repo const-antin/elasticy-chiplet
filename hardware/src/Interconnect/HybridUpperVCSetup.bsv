@@ -15,6 +15,8 @@ import HybridVCSetupPending::*;
 interface HybridUpperSetupNode#(numeric type pending_capacity);
     // Optional once before any setup/control is accepted.
     method Action set_location(Location location);
+    // Program per-link route demand for context ctx before traffic starts.
+    method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
     interface Vector#(3, FIFOF#(HybridControl)) network_in;
     interface Vector#(3, FIFOF#(HybridControl)) network_out;
     interface Vector#(12, FIFOF#(HybridControl)) source_commands;
@@ -145,8 +147,9 @@ module mkHybridUpperSetupNodeWithPending#(Location initial_location,
                     hybridUpperRoute(here, inputs[0].first.key.source, !inputs[0].first.key.route_yx) == unpack(fromInteger(d)));
             let c = inputs[0].first;
             Maybe#(HybridVCReservation) reservation=tagged Invalid;
-            Bool yield_to_waiter=pending.armed_directions[d]==1 && banks[d].available;
-            if (!yield_to_waiter) reservation <- banks[d].reserve(c.key, c.setup_id);
+            Bool ctx_blocked = banks[d].blocked_by_earlier_ctx(c.context_id);
+            Bool yield_to_waiter = pending.armed_directions[d]==1 && pending.armed_min_ctx[d] <= c.context_id && banks[d].available;
+            if (!ctx_blocked && !yield_to_waiter) reservation <- banks[d].reserve(c.key, c.setup_id, c.context_id);
             if (reservation matches tagged Valid .r) begin
                 if (here == c.key.target) begin
                     let reply = upperSetupReverse(c, here, HCommit);
@@ -173,7 +176,7 @@ module mkHybridUpperSetupNodeWithPending#(Location initial_location,
                 let source = hybridConnectionID(c.key).source;
                 if (!yield_to_waiter && pending.can_enq(source)) begin
                     pending.enq(HybridPending {source:source,setup_id:c.setup_id,
-                        incoming:unpack(fromInteger(d)),armed:False});
+                        incoming:unpack(fromInteger(d)),context_id:c.context_id,armed:False});
                     outputs[1].enq(upperSetupReverse(c,here,HFallback));
                 end else outputs[1].enq(upperSetupReverse(c,here,HDeferred));
             end
@@ -211,6 +214,7 @@ module mkHybridUpperSetupNodeWithPending#(Location initial_location,
             let c = inputs[0].first;
             pending.cancel(hybridConnectionID(c.key).source, c.setup_id);
             banks[d].cancel_offer(hybridConnectionID(c.key).source,c.setup_id);
+            banks[d].release_ctx(c.context_id);
             let reservation = banks[d].lookup(c.key, c.setup_id);
             if (here == c.key.target) c = upperSetupReverse(c, here, HCancelAck);
             else begin
@@ -257,9 +261,14 @@ module mkHybridUpperSetupNodeWithPending#(Location initial_location,
         inputs[2].deq;
     endrule
     Bit#(HybridMeshPorts) available = 0;
-    for (Integer d = 0; d < valueOf(HybridMeshPorts); d = d + 1)
+    Vector#(HybridMeshPorts, Bool) has_active_ctx = newVector;
+    Vector#(HybridMeshPorts, HybridContextID) min_active_ctx = newVector;
+    for (Integer d = 0; d < valueOf(HybridMeshPorts); d = d + 1) begin
         available[d] = pack(banks[d].available);
-    let eligible = pending.eligible(available);
+        has_active_ctx[d] = banks[d].has_active_ctx;
+        min_active_ctx[d] = banks[d].min_active_ctx;
+    end
+    let eligible = pending.eligible_for_ctx(available, has_active_ctx, min_active_ctx);
     rule retry (isValid(eligible));
         if (eligible matches tagged Valid .p) begin
             HybridControl c = emptyHybridControl;
@@ -288,6 +297,11 @@ module mkHybridUpperSetupNodeWithPending#(Location initial_location,
 
     method Action set_location(Location location) if(!isValid(relocated));
         relocated<=tagged Valid location;
+    endmethod
+    method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
+        for (Integer d = 0; d < valueOf(HybridMeshPorts); d = d + 1)
+            if (incoming == unpack(fromInteger(d)))
+                banks[d].set_ctx_demand(ctx, count);
     endmethod
     interface network_in = inputs;
     interface network_out = outputs;

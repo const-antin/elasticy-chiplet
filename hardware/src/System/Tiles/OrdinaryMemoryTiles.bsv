@@ -33,6 +33,7 @@ interface OrdinaryIOTile;
  interface Get#(AddressRequest) memory_requests;
  interface Put#(Tile) memory_responses;
  method Action set_location(Location loc);
+ method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
  method Action write_config(ReconfigurableIO_3META_PMU_Config cfg, Bool ready);
  method Action start;
  method Bool is_finished;
@@ -46,9 +47,8 @@ interface OrdinaryIOTile;
  method Action offchip_read_credit_grant(Bool grant);
  method Action offchip_write_credit_grant(Bool grant);
 endinterface
-(* synthesize *)
-module mkOrdinaryIOTile#(Location here, Location memory_location, Bit#(4) flags)(OrdinaryIOTile);
- let transport <- mkOrdinaryTransport(here);
+module mkOrdinaryIOTileWithPhase#(Integer phase, Location here, Location memory_location, Bit#(4) flags)(OrdinaryIOTile);
+ let transport <- (phase%2==0) ? mkOrdinaryTransport(here) : mkOrdinaryTransportBypass(here);
  let unit <- mkReconfigurableIO_3META_PMU(here,memory_location,flags);
  Vector#(4,HybridHandshakeBridge) bridges=newVector;
  for(Integer p=0;p<4;p=p+1)
@@ -83,6 +83,9 @@ module mkOrdinaryIOTile#(Location here, Location memory_location, Bit#(4) flags)
   transport.set_location(loc);unit.set_location(loc);
   for(Integer p=0;p<4;p=p+1) bridges[p].set_location(loc);
  endmethod
+ method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
+  transport.fabric.set_ctx_demand(incoming, ctx, count);
+ endmethod
  interface north=ordinaryEdge(transport.fabric,0,permissions[0]);
  interface south=ordinaryEdge(transport.fabric,1,permissions[1]);
  interface west=ordinaryEdge(transport.fabric,2,permissions[2]);
@@ -103,6 +106,16 @@ module mkOrdinaryIOTile#(Location here, Location memory_location, Bit#(4) flags)
  method offchip_read_credit_grant=unit.offchip_read_credit_grant;
  method offchip_write_credit_grant=unit.offchip_write_credit_grant;
 endmodule
+(* synthesize *)
+module mkOrdinaryIOTile#(Location here, Location memory_location, Bit#(4) flags)(OrdinaryIOTile);
+ let tile <- mkOrdinaryIOTileWithPhase(0,here,memory_location,flags);
+ return tile;
+endmodule
+(* synthesize *)
+module mkOrdinaryIOTileBypass#(Location here, Location memory_location, Bit#(4) flags)(OrdinaryIOTile);
+ let tile <- mkOrdinaryIOTileWithPhase(1,here,memory_location,flags);
+ return tile;
+endmodule
 
 interface OrdinaryPMUTile;
  method Bool traffic_active;
@@ -112,6 +125,7 @@ interface OrdinaryPMUTile;
  interface HybridMeshEdge east;
  interface PMUSpillEndpoint spill_port;
  method Action set_location(Location loc);
+ method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
  method Action write_config(ReconfigurablePMU_3META_COMPUTE_Config cfg, Bool ready);
  method Action start;
  method Bool is_finished;
@@ -121,9 +135,8 @@ interface OrdinaryPMUTile;
  method Action offchip_read_credit_grant(Bool grant);
  method Action offchip_write_credit_grant(Bool grant);
 endinterface
-(* synthesize *)
-module mkOrdinaryPMUTile#(Location here, Location memory_location, Bit#(4) flags)(OrdinaryPMUTile);
- let transport <- mkOrdinaryTransport(here);
+module mkOrdinaryPMUTileWithPhase#(Integer phase, Location here, Location memory_location, Bit#(4) flags)(OrdinaryPMUTile);
+ let transport <- (phase%2==0) ? mkOrdinaryTransport(here) : mkOrdinaryTransportBypass(here);
  let unit <- mkReconfigurablePMU_3META_COMPUTE(here,memory_location,flags);
  Vector#(4,HybridHandshakeBridge) bridges=newVector;
  for(Integer p=0;p<4;p=p+1)
@@ -154,6 +167,9 @@ module mkOrdinaryPMUTile#(Location here, Location memory_location, Bit#(4) flags
   transport.set_location(loc);unit.set_location(loc);
   for(Integer p=0;p<4;p=p+1) bridges[p].set_location(loc);
  endmethod
+ method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
+  transport.fabric.set_ctx_demand(incoming, ctx, count);
+ endmethod
  interface north=ordinaryEdge(transport.fabric,0,permissions[0]);
  interface south=ordinaryEdge(transport.fabric,1,permissions[1]);
  interface west=ordinaryEdge(transport.fabric,2,permissions[2]);
@@ -168,6 +184,16 @@ module mkOrdinaryPMUTile#(Location here, Location memory_location, Bit#(4) flags
  method offchip_read_credit_grant=unit.offchip_read_credit_grant;
  method offchip_write_credit_grant=unit.offchip_write_credit_grant;
 endmodule
+(* synthesize *)
+module mkOrdinaryPMUTile#(Location here, Location memory_location, Bit#(4) flags)(OrdinaryPMUTile);
+ let tile <- mkOrdinaryPMUTileWithPhase(0,here,memory_location,flags);
+ return tile;
+endmodule
+(* synthesize *)
+module mkOrdinaryPMUTileBypass#(Location here, Location memory_location, Bit#(4) flags)(OrdinaryPMUTile);
+ let tile <- mkOrdinaryPMUTileWithPhase(1,here,memory_location,flags);
+ return tile;
+endmodule
 
 interface OrdinaryMatmulTile;
  method Bool traffic_active;
@@ -179,14 +205,14 @@ interface OrdinaryMatmulTile;
  interface PMUSpillEndpoint memory1;
  interface PMUSpillEndpoint memory2;
  method Action set_location(Location loc);
+ method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
  method Action write_config(ReconfigurableMATMUL_2BUF_1BUF_Config cfg, Bool ready);
  method Action start;
  method Bool is_finished;
  method Bool reconfig_applied;
 endinterface
-(* synthesize *)
-module mkOrdinaryMatmulTile#(Location here, Vector#(3,Location) memory_locations, Vector#(3,Bit#(4)) flags)(OrdinaryMatmulTile);
- let transport <- mkOrdinaryTransport(here);
+module mkOrdinaryMatmulTileWithPhase#(Integer phase, Location here, Vector#(3,Location) memory_locations, Vector#(3,Bit#(4)) flags)(OrdinaryMatmulTile);
+ let transport <- (phase%2==0) ? mkOrdinaryTransport(here) : mkOrdinaryTransportBypass(here);
  let unit <- mkReconfigurableMATMUL_2BUF_1BUF_WithNeighbors(here,memory_locations,flags);
  Vector#(4,HybridHandshakeBridge) bridges=newVector;
  for(Integer p=0;p<4;p=p+1)
@@ -217,6 +243,9 @@ module mkOrdinaryMatmulTile#(Location here, Vector#(3,Location) memory_locations
   transport.set_location(loc);unit.set_location(loc);
   for(Integer p=0;p<4;p=p+1) bridges[p].set_location(loc);
  endmethod
+ method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
+  transport.fabric.set_ctx_demand(incoming, ctx, count);
+ endmethod
  interface north=ordinaryEdge(transport.fabric,0,permissions[0]);
  interface south=ordinaryEdge(transport.fabric,1,permissions[1]);
  interface west=ordinaryEdge(transport.fabric,2,permissions[2]);
@@ -228,5 +257,15 @@ module mkOrdinaryMatmulTile#(Location here, Vector#(3,Location) memory_locations
  method start=unit.start;
  method is_finished=unit.is_finished;
  method reconfig_applied=unit.reconfig_applied;
+endmodule
+(* synthesize *)
+module mkOrdinaryMatmulTile#(Location here, Vector#(3,Location) memory_locations, Vector#(3,Bit#(4)) flags)(OrdinaryMatmulTile);
+ let tile <- mkOrdinaryMatmulTileWithPhase(0,here,memory_locations,flags);
+ return tile;
+endmodule
+(* synthesize *)
+module mkOrdinaryMatmulTileBypass#(Location here, Vector#(3,Location) memory_locations, Vector#(3,Bit#(4)) flags)(OrdinaryMatmulTile);
+ let tile <- mkOrdinaryMatmulTileWithPhase(1,here,memory_locations,flags);
+ return tile;
 endmodule
 endpackage

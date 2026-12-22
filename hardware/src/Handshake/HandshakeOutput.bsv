@@ -72,6 +72,7 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
     // Physical location of the target, supplied at compile time via the config target.
     Reg#(Location) target_loc <- mkReg(Location { x: 0, y: 0 });
     Reg#(Bool) target_route_yx <- mkReg(False);
+    Reg#(UInt#(5)) target_context_id <- mkReg(0);
     Reg#(Bool) saw_end_token <- mkReg(False);
     Reg#(Bool) completed <- mkReg(False);
 
@@ -88,7 +89,8 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
                 if (!completed &&& current_config matches tagged Valid .target) begin
                     state[0] <= tagged WaitingForResponse;
                     request_to_scheduler.enq(tagged Tag_Request RequestType {
-                        request_id: target, location: active_location, ctr: 0,
+                        request_id: target, location: active_location,
+                        ctr: zeroExtend(target_context_id),
                         requester_port: 0, target_location: target_loc,
                         route_yx: target_route_yx });
                 end
@@ -99,7 +101,7 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
                     current_config <= tagged Valid as_channel_message(in).id;
                     // requester_port is stamped by the group-level control injector (which knows this handshake's port index).
                     // target_location comes from the config target so the scheduler can route without a stored sid->location table.
-                    request_to_scheduler.enq(tagged Tag_Request RequestType { request_id: as_channel_message(in).id, location: active_location, ctr: 0, requester_port: 0, target_location: target_loc, route_yx: target_route_yx });
+                    request_to_scheduler.enq(tagged Tag_Request RequestType { request_id: as_channel_message(in).id, location: active_location, ctr: zeroExtend(target_context_id), requester_port: 0, target_location: target_loc, route_yx: target_route_yx });
                     `DEBUG_HANDSHAKEOUTPUT_DISPLAY(("Enqueued request for target %d", as_channel_message(in).id));
                 end
 `endif
@@ -160,10 +162,12 @@ module mkOutputHandshake#(Location location) (OutputHandshake_IFC);
                 current_config <= tagged Valid t.gpid;
                 target_loc <= t.location;
                 target_route_yx <= t.route_yx;
+                target_context_id <= t.context_id;
             end
             tagged Invalid: begin
                 current_config <= tagged Invalid;
                 target_route_yx <= False;
+                target_context_id <= 0;
             end
         endcase
         saw_end_token <= False;

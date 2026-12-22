@@ -16,6 +16,7 @@ import HybridUpperVCSetup::*;
 interface HybridUpperVCNode#(numeric type pending_capacity);
     // Call once before traffic, together with attached endpoint relocation.
     method Action set_location(Location location);
+    method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
     // Parent may enqueue local_in and consume local_out, and wire the mesh.
     // set_binding is owned exclusively by this node's setup controller.
     interface HybridUpperVCRouterCore data;
@@ -65,6 +66,9 @@ module mkHybridUpperVCNodeWithSetup#(Location here, HybridUpperSetupNode#(pendin
         management.set_location(location);
         setup.set_location(location);
     endmethod
+    method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
+        setup.set_ctx_demand(incoming, ctx, count);
+    endmethod
     interface data=router;
     interface control=management;
     interface endpoint_permissions=permission_ports;
@@ -97,6 +101,7 @@ import HybridUpperVCSetup::*;
 interface HybridUpperVCNode#(numeric type pending_capacity);
     // Call once before traffic, together with attached endpoint relocation.
     method Action set_location(Location location);
+    method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
     // Parent may enqueue local_in and consume local_out, and wire the mesh.
     // set_binding is owned exclusively by this node's setup controller.
     interface HybridUpperVCRouterCore data;
@@ -145,6 +150,9 @@ module mkHybridUpperVCNodeWithSetupAndPhase#(Integer phase, Location here, Hybri
         router.set_location(location);
         management.set_location(location);
         setup.set_location(location);
+    endmethod
+    method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
+        setup.set_ctx_demand(incoming, ctx, count);
     endmethod
     interface data=router;
     interface control=management;

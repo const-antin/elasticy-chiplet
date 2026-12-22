@@ -690,6 +690,19 @@ impl ConvertPackedToDynamicBluespecPass {
             })
             .collect();
 
+        // Compress distinct global contexts into dense 5-bit IDs (0..31)
+        // preserving phase order across all chiplets/tiles for HybridVC
+        // per-link context-priority gating.
+        let dense_ctx_vec: Vec<u8> = {
+            let mut uniq: Vec<usize> = group_ctxs.clone();
+            uniq.sort_unstable();
+            uniq.dedup();
+            group_ctxs
+                .iter()
+                .map(|c| uniq.binary_search(c).unwrap().min(31) as u8)
+                .collect()
+        };
+
         let order_index_vec: Vec<usize> = {
             let mut loc_groups: HashMap<(usize, usize), Vec<(usize, usize)>> = HashMap::new();
             for (sid, _) in groups.iter().enumerate() {
@@ -1049,9 +1062,10 @@ impl ConvertPackedToDynamicBluespecPass {
                     let &(drow, dcol) = placement.get(&dg)
                         .unwrap_or_else(|| panic!("target group {} (from group {}) has no placement", dg, sid));
                     let is_yx = route_yx.get(&(sid, dg)).copied().unwrap_or(false);
+                    let ctx_id = dense_ctx_vec[sid];
                     *slot = format!(
-                        "tagged Valid TargetLoc{{ gpid: GlobalPortID{{ sid: StreamID{{ id:{}, compute_type:{} }}, pid: {} }}, location: Location{{ x: fromInteger({}), y: fromInteger({}) }}, route_yx: {} }}",
-                        typed_sid, group_ctoks[dg], dst_pid, dcol, drow, bsv_bool(is_yx)
+                        "tagged Valid TargetLoc{{ gpid: GlobalPortID{{ sid: StreamID{{ id:{}, compute_type:{} }}, pid: {} }}, location: Location{{ x: fromInteger({}), y: fromInteger({}) }}, route_yx: {}, context_id: {} }}",
+                        typed_sid, group_ctoks[dg], dst_pid, dcol, drow, bsv_bool(is_yx), ctx_id
                     );
 
                     // Record the destination GlobalPortID -> correlation tag so

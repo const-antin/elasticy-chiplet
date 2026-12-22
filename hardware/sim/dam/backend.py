@@ -834,6 +834,11 @@ def _run_config_body(config: dict, config_path: Path, root: Path, n: int, nx: in
     run_dir.mkdir(parents=True, exist_ok=True)
     output = log_path.resolve() if log_path else run_dir / 'simulation.log'
     output.parent.mkdir(parents=True, exist_ok=True)
+    ctx_demand_hex = Path(config['data_dir']) / 'hybrid_ctx_demand.hex'
+    if ctx_demand_hex.is_file():
+        demand_entries = sum(1 for line in ctx_demand_hex.read_text().splitlines() if line.strip())
+        if demand_entries > 0:
+            config['min_start_cycle'] = max(int(config.get('min_start_cycle', 0)), demand_entries + 32)
     resolved_config = run_dir / 'runtime-config.json'
     resolved_config.write_text(json.dumps(config, indent=2) + '\n')
     shape = f'design {design.name} ({design.mode})' if design else f'GRID_N={n}'

@@ -5,13 +5,25 @@ import Types::*;
 import HybridVCProtocol::*;
 
 `ifndef HYBRID_DATA_VCS
+`ifdef HYBRID_HIERARCHICAL
+`define HYBRID_DATA_VCS 6
+`else
 `define HYBRID_DATA_VCS 5
 `endif
+`endif
 `ifndef HYBRID_E2E_VCS
+`ifdef HYBRID_HIERARCHICAL
+`define HYBRID_E2E_VCS 2
+`else
 `define HYBRID_E2E_VCS 1
 `endif
+`endif
 `ifndef HYBRID_DIRECTION_SLOTS
+`ifdef HYBRID_HIERARCHICAL
+`define HYBRID_DIRECTION_SLOTS 12
+`else
 `define HYBRID_DIRECTION_SLOTS 10
+`endif
 `endif
 `ifndef HYBRID_DESTINATION_SLOTS
 `define HYBRID_DESTINATION_SLOTS 24
@@ -49,6 +61,9 @@ typedef TDiv#(HybridDirectionSlots, HybridDataVCs) HybridVCDepth;
 typedef `HYBRID_DESTINATION_SLOTS HybridDestinationSlots;
 typedef `HYBRID_CONTROL_DEPTH HybridControlDepth;
 typedef `HYBRID_DESTINATION_CONNECTIONS HybridDestinationConnections;
+typedef 32 HybridContextCount;
+typedef UInt#(5) HybridContextID;
+typedef UInt#(6) HybridContextRemaining;
 typedef Bit#(TMax#(1, TLog#(HybridDataVCs))) HybridVCID;
 
 // Router directions are local resource indices, never endpoint port numbers.
@@ -271,13 +286,25 @@ import Types::*;
 import HybridVCProtocol::*;
 
 `ifndef HYBRID_DATA_VCS
+`ifdef HYBRID_HIERARCHICAL
+`define HYBRID_DATA_VCS 6
+`else
 `define HYBRID_DATA_VCS 5
 `endif
+`endif
 `ifndef HYBRID_E2E_VCS
+`ifdef HYBRID_HIERARCHICAL
+`define HYBRID_E2E_VCS 2
+`else
 `define HYBRID_E2E_VCS 1
 `endif
+`endif
 `ifndef HYBRID_DIRECTION_SLOTS
+`ifdef HYBRID_HIERARCHICAL
+`define HYBRID_DIRECTION_SLOTS 6
+`else
 `define HYBRID_DIRECTION_SLOTS 5
+`endif
 `endif
 `ifndef HYBRID_DESTINATION_SLOTS
 `define HYBRID_DESTINATION_SLOTS 2
@@ -316,6 +343,9 @@ typedef `HYBRID_DESTINATION_SLOTS HybridDestinationSlots;
 typedef `HYBRID_CONTROL_DEPTH HybridControlDepth;
 typedef `HYBRID_DESTINATION_CONNECTIONS HybridDestinationConnections;
 typedef `HYBRID_PENDING_CONNECTIONS HybridPendingConnections;
+typedef 32 HybridContextCount;
+typedef UInt#(5) HybridContextID;
+typedef UInt#(6) HybridContextRemaining;
 typedef Bit#(TMax#(1, TLog#(HybridDataVCs))) HybridVCID;
 
 // Router directions are local resource indices, never endpoint port numbers.
@@ -386,10 +416,12 @@ typedef struct {
 } HybridBindingUpdate deriving (Bits, Eq, FShow);
 
 // Compact waiter requests have no replay packet or age. Source retains details.
+// context_id orders private-VC promotion across contexts (flat within a context).
 typedef struct {
     HybridSourceID source;
     HybridAttempt setup_id;
     HybridDirection incoming;
+    HybridContextID context_id;
     Bool armed;
 } HybridPending deriving (Bits, Eq, FShow);
 
@@ -413,6 +445,7 @@ typedef struct {
     Location target;
     Location waiter;
     UInt#(8) request_ctr;
+    HybridContextID context_id;
     Bool private_possible;
     Bool upgrade;
     Bool reverse_path;
@@ -421,11 +454,11 @@ typedef struct {
 } HybridControl deriving (Eq, FShow);
 function HybridControl emptyHybridControl;
     return HybridControl {tag:HSetup,key:unpack(0),setup_id:0,mode_epoch:0,
-        count:0,vc:0,target:unpack(0),waiter:unpack(0),request_ctr:0,
+        count:0,vc:0,target:unpack(0),waiter:unpack(0),request_ctr:0,context_id:0,
         private_possible:False,upgrade:False,reverse_path:False,
         target_upper:False,waiter_upper:False};
 endfunction
-typedef struct { HybridTransaction id; Location destination; PortID port; Bool upgrade; }
+typedef struct { HybridTransaction id; Location destination; PortID port; HybridContextID context_id; Bool upgrade; }
     HybridSetupFields deriving (Bits, Eq, FShow);
 typedef struct { HybridTransaction id; HybridVCID vc; Bool upgrade; }
     HybridCommitFields deriving (Bits, Eq, FShow);
@@ -433,7 +466,7 @@ typedef struct { HybridTransaction id; Location waiter; Bool waiter_upper; Bool 
     HybridFallbackFields deriving (Bits, Eq, FShow);
 typedef struct { HybridSourceID source; HybridAttempt attempt; }
     HybridRetryFields deriving (Bits, Eq, FShow);
-typedef struct { HybridTransaction id; Location destination; PortID port; }
+typedef struct { HybridTransaction id; Location destination; PortID port; HybridContextID context_id; }
     HybridCancelFields deriving (Bits, Eq, FShow);
 typedef struct { HybridTransaction id; }
     HybridCancelAckFields deriving (Bits, Eq, FShow);
@@ -491,11 +524,11 @@ instance Bits#(HybridControl,128);
     function Bit#(128) pack(HybridControl c);
         HybridControlBody body = ?;
         case (c.tag)
-            HSetup: body = tagged Setup HybridSetupFields {id:hybridTransaction(c.key,c.setup_id), destination:c.key.target, port:c.key.target_port.pid, upgrade:c.upgrade};
+            HSetup: body = tagged Setup HybridSetupFields {id:hybridTransaction(c.key,c.setup_id), destination:c.key.target, port:c.key.target_port.pid, context_id:c.context_id, upgrade:c.upgrade};
             HCommit: body = tagged Commit HybridCommitFields {id:hybridTransaction(c.key,c.setup_id), vc:c.vc, upgrade:c.upgrade};
             HFallback: body = tagged Fallback HybridFallbackFields {id:hybridTransaction(c.key,c.setup_id), waiter:c.waiter, waiter_upper:c.waiter_upper, upgrade:c.upgrade};
             HRetry: body = tagged Retry HybridRetryFields {source:hybridConnectionID(c.key).source, attempt:c.setup_id};
-            HCancel: body = tagged Cancel HybridCancelFields {id:hybridTransaction(c.key,c.setup_id), destination:c.key.target, port:c.key.target_port.pid};
+            HCancel: body = tagged Cancel HybridCancelFields {id:hybridTransaction(c.key,c.setup_id), destination:c.key.target, port:c.key.target_port.pid, context_id:c.context_id};
             HCancelAck: body = tagged CancelAck HybridCancelAckFields {id:hybridTransaction(c.key,c.setup_id)};
             HGrant: body = tagged Grant HybridGrantFields {id:hybridConnectionID(c.key), mode:c.mode_epoch, count:c.count};
             HFenceResponse: body = tagged FenceResponse HybridFenceResponseFields {id:hybridConnectionID(c.key), mode:c.mode_epoch};
@@ -516,11 +549,11 @@ instance Bits#(HybridControl,128);
         HybridControl c = emptyHybridControl;
         c.target=w.target; c.target_upper=w.target_upper; c.reverse_path=w.reverse_path; c.key.route_yx=w.route_yx;
         case (w.body) matches
-            tagged Setup .b: begin c.tag=HSetup; c.key = hybridKeyFromID(b.id.connection); c.setup_id=b.id.attempt; c.key.target=b.destination; c.key.target_port.pid=b.port; c.upgrade=b.upgrade; end
+            tagged Setup .b: begin c.tag=HSetup; c.key = hybridKeyFromID(b.id.connection); c.setup_id=b.id.attempt; c.key.target=b.destination; c.key.target_port.pid=b.port; c.context_id=b.context_id; c.upgrade=b.upgrade; end
             tagged Commit .b: begin c.tag=HCommit; c.key=hybridKeyFromID(b.id.connection); c.setup_id=b.id.attempt; c.vc=b.vc; c.upgrade=b.upgrade; end
             tagged Fallback .b: begin c.tag=HFallback; c.key=hybridKeyFromID(b.id.connection); c.setup_id=b.id.attempt; c.waiter=b.waiter; c.waiter_upper=b.waiter_upper; c.upgrade=b.upgrade; end
             tagged Retry .b: begin c.tag=HRetry; c.key.source=b.source.location; c.key.source_port=b.source.port; c.key.route_yx=w.route_yx; c.setup_id=b.attempt; end
-            tagged Cancel .b: begin c.tag=HCancel; c.key=hybridKeyFromID(b.id.connection); c.setup_id=b.id.attempt; c.key.target=b.destination; c.key.target_port.pid=b.port; end
+            tagged Cancel .b: begin c.tag=HCancel; c.key=hybridKeyFromID(b.id.connection); c.setup_id=b.id.attempt; c.key.target=b.destination; c.key.target_port.pid=b.port; c.context_id=b.context_id; end
             tagged CancelAck .b: begin c.tag=HCancelAck; c.key=hybridKeyFromID(b.id.connection); c.setup_id=b.id.attempt; end
             tagged Grant .b: begin c.tag=HGrant; c.key=hybridKeyFromID(b.id); c.mode_epoch=b.mode; c.count=b.count; end
             tagged FenceResponse .b: begin c.tag=HFenceResponse; c.key=hybridKeyFromID(b.id); c.mode_epoch=b.mode; end

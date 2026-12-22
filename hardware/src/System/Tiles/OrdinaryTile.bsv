@@ -31,14 +31,15 @@ interface OrdinaryTile;
  interface HybridMeshEdge west;
  interface HybridMeshEdge east;
  method Action set_location(Location loc);
+ method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
  method Action write_config(ReconfigurableCOMPUTE_DIRECT_Config cfg, Bool ready);
  method Action start;
  method Bool is_finished;
  method Bool reconfig_applied;
 endinterface
 function HybridMeshEdge ordinaryEdge(OrdinaryHybridVCNode#(slots) node,Integer d,Wire#(Bit#(3)) permissions);
- Vector#(3,FIFOF#(HybridControl)) incoming=newVector;
- Vector#(3,SendCommit#(HybridControl)) outgoing=newVector;
+ Vector#(3,FIFOF#(HybridControlWord)) incoming=newVector;
+ Vector#(3,SendCommit#(HybridControlWord)) outgoing=newVector;
  for(Integer c=0;c<3;c=c+1) begin
   incoming[c]=node.control.planes[c].mesh_in[d];
   outgoing[c]=node.control.planes[c].mesh_out[d];
@@ -65,10 +66,9 @@ module mkOrdinarySetup#(Location here)(OrdinaryHybridSetupNode#(HybridSystemSour
  let setup <- mkOrdinaryHybridSetupNodeWithPending(here,pending);
  return setup;
 endmodule
-(* synthesize *)
-module mkOrdinaryTransport#(Location here)(OrdinaryHybridTransportNode#(HybridSystemSourceSlots));
+module mkOrdinaryTransportWithPhase#(Integer phase, Location here)(OrdinaryHybridTransportNode#(HybridSystemSourceSlots));
  let setup <- mkOrdinarySetup(here);
- let router <- mkOrdinaryHybridVCNodeWithSetup(here,setup);
+ let router <- mkOrdinaryHybridVCNodeWithSetupAndPhase(phase,here,setup);
  Vector#(4,HybridSourceEndpoint) sources=newVector;
  Vector#(4,HybridDestinationEndpoint#(HybridSystemSourceSlots)) destinations=newVector;
  for(Integer p=0;p<4;p=p+1) begin
@@ -79,8 +79,17 @@ module mkOrdinaryTransport#(Location here)(OrdinaryHybridTransportNode#(HybridSy
  return transport;
 endmodule
 (* synthesize *)
-module mkOrdinaryTile#(Location here)(OrdinaryTile);
- let transport <- mkOrdinaryTransport(here);
+module mkOrdinaryTransport#(Location here)(OrdinaryHybridTransportNode#(HybridSystemSourceSlots));
+ let transport <- mkOrdinaryTransportWithPhase(0,here);
+ return transport;
+endmodule
+(* synthesize *)
+module mkOrdinaryTransportBypass#(Location here)(OrdinaryHybridTransportNode#(HybridSystemSourceSlots));
+ let transport <- mkOrdinaryTransportWithPhase(1,here);
+ return transport;
+endmodule
+module mkOrdinaryTileWithPhase#(Integer phase, Location here)(OrdinaryTile);
+ let transport <- (phase%2==0) ? mkOrdinaryTransport(here) : mkOrdinaryTransportBypass(here);
  let unit <- mkReconfigurableCOMPUTE_DIRECT(here);
  Vector#(4,HybridHandshakeBridge) bridges=newVector;
  for(Integer p=0;p<4;p=p+1)
@@ -111,6 +120,9 @@ module mkOrdinaryTile#(Location here)(OrdinaryTile);
   transport.set_location(loc);unit.set_location(loc);
   for(Integer p=0;p<4;p=p+1) bridges[p].set_location(loc);
  endmethod
+ method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
+  transport.fabric.set_ctx_demand(incoming, ctx, count);
+ endmethod
  interface north=ordinaryEdge(transport.fabric,0,permissions[0]);
  interface south=ordinaryEdge(transport.fabric,1,permissions[1]);
  interface west=ordinaryEdge(transport.fabric,2,permissions[2]);
@@ -119,5 +131,15 @@ module mkOrdinaryTile#(Location here)(OrdinaryTile);
  method start=unit.start;
  method is_finished=unit.is_finished;
  method reconfig_applied=unit.reconfig_applied;
+endmodule
+(* synthesize *)
+module mkOrdinaryTile#(Location here)(OrdinaryTile);
+ let tile <- mkOrdinaryTileWithPhase(0,here);
+ return tile;
+endmodule
+(* synthesize *)
+module mkOrdinaryTileBypass#(Location here)(OrdinaryTile);
+ let tile <- mkOrdinaryTileWithPhase(1,here);
+ return tile;
 endmodule
 endpackage

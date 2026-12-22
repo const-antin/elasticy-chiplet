@@ -41,7 +41,7 @@ for file in files:
  if file=='HybridVCNode':s=s.replace('local_in[4]','local_in[12]').replace('local_out[4]','local_out[12]')
  s=s.replace('hybridRoute(','hybridUpperRoute(').replace('hybridControlRoute(','hybridUpperControlRoute(').replace('hybridNextHop(','hybridUpperNextHop(')
  s=s.replace('c.target_upper = (route == HGateway);','c.target_upper = (route != HGateway);')
- s=s.replace('c.target_upper = (hybridUpperRoute(here, c.key.target, False) == HGateway);','c.target_upper = (hybridUpperRoute(here, c.key.target, False) != HGateway);')
+ s=re.sub(r'c\.target_upper = \(hybridUpperRoute\(([^)]+)\) == HGateway\);',r'c.target_upper = (hybridUpperRoute(\1) != HGateway);',s)
  s=s.replace('c.waiter_upper = False;','c.waiter_upper = True;')
  s=re.sub(r'\b('+'|'.join(map(re.escape,names))+r')\b',lambda m:rename(m[0]),s)
  if file=='HybridVCRouter':s=s.replace('import HybridUpperVCRouter::*;', 'import HybridVCRouter::*;')

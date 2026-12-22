@@ -69,7 +69,7 @@ module mkHybridHandshakeFabricBridge#(Location initial_location,Integer port,
         pending_control.enq(control);
     endrule
     rule dispatch_request(pending_control.first matches tagged Tag_Request .r);
-        source.open(r.target_location,r.request_id,r.ctr,0,r.route_yx);
+        source.open(r.target_location,r.request_id,r.ctr,zeroExtend(r.ctr),r.route_yx);
         pending_control.deq;
     endrule
     rule dispatch_termination(pending_control.first matches tagged Tag_Terminate .r);

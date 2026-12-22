@@ -36,12 +36,14 @@ interface GatewayTile;
  interface TileEdges links;
  interface HybridMeshEdge upper;
  method Action set_location(Location loc);
+ method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
 endinterface
 interface CollectiveTile;
  method Bool traffic_active;
  interface TileEdges links;
  interface HybridMeshEdge local_mesh;
  method Action set_location(Location loc);
+ method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
  method Action write_config(ReconfigurableCOMM_Config cfg, Bool ready);
  method Action start;
  method Bool is_finished;
@@ -83,6 +85,9 @@ module mkGatewayTile#(Location here)(GatewayTile);
  method Action set_location(Location loc);
  transport.set_location(loc);
  endmethod
+ method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
+ transport.fabric.set_ctx_demand(incoming, ctx, count);
+ endmethod
  interface links=fourEdges(mesh);
  interface upper=mesh.gateway;
 endmodule
@@ -122,6 +127,9 @@ module mkCollectiveTile#(Location here)(CollectiveTile);
  unit.set_location(loc);
  for(Integer p=0;p<12;p=p+1) bridges[p].set_location(loc);
  endmethod
+ method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
+ router.set_ctx_demand(incoming, ctx, count);
+ endmethod
  interface links=fourEdges(mesh);
  interface local_mesh=mesh.gateway;
  method write_config=unit.write_config;
@@ -134,10 +142,10 @@ endmodule
 interface BlankTile;
  interface TileEdges links;
  method Action set_location(Location loc);
+ method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
 endinterface
-(* synthesize *)
-module mkBlankTile#(Location here)(BlankTile);
- let transport <- mkOrdinaryTransport(here);
+module mkBlankTileWithPhase#(Integer phase, Location here)(BlankTile);
+ let transport <- (phase%2==0) ? mkOrdinaryTransport(here) : mkOrdinaryTransportBypass(here);
  Vector#(4,Wire#(Bit#(3))) permissions <- replicateM(mkDWire(0));
  for(Integer c=0;c<3;c=c+1) begin
   rule control_permissions;
@@ -153,5 +161,18 @@ module mkBlankTile#(Location here)(BlankTile);
   interface east=ordinaryEdge(transport.fabric,3,permissions[3]);
  endinterface
  method set_location=transport.set_location;
+ method Action set_ctx_demand(HybridDirection incoming, HybridContextID ctx, HybridContextRemaining count);
+  transport.fabric.set_ctx_demand(incoming, ctx, count);
+ endmethod
+endmodule
+(* synthesize *)
+module mkBlankTile#(Location here)(BlankTile);
+ let tile <- mkBlankTileWithPhase(0,here);
+ return tile;
+endmodule
+(* synthesize *)
+module mkBlankTileBypass#(Location here)(BlankTile);
+ let tile <- mkBlankTileWithPhase(1,here);
+ return tile;
 endmodule
 endpackage

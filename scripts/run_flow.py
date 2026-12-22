@@ -658,6 +658,42 @@ def stage_hex(out_dir: Path) -> bool:
     return rc == 0
 
 
+def emit_hybrid_ctx_demand_sidecar(out_dir: Path, run_dir: Path, chiplets=None) -> Path | None:
+    """Emit hybrid_ctx_demand.hex into run_dir from PackedConfigs.bsv if present."""
+    dest = run_dir / 'hybrid_ctx_demand.hex'
+    packed = compiler_dir(out_dir) / 'graph' / 'PackedConfigs.bsv'
+    if not packed.is_file():
+        if dest.exists():
+            dest.unlink()
+        return None
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        'elasticy_hybrid_ctx_demand',
+        REPO_ROOT / 'hardware' / 'res' / 'hybrid_ctx_demand.py',
+    )
+    ctx_mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = ctx_mod
+    spec.loader.exec_module(ctx_mod)
+    hierarchical = os.environ.get('HWSIM_HIERARCHICAL') == '1'
+    local_w, local_h = 9, 10
+    if chiplets is not None:
+        design, _ = chiplets.resolved_design()
+        hierarchical = bool(design.is_hierarchical() or hierarchical)
+        if design.chiplets():
+            chip0 = design.chiplets()[0]
+            local_w, local_h = chip0.width, chip0.height
+        else:
+            local_w, local_h = 2 * chiplets.grid_n + 1, 2 * chiplets.grid_n + 2
+    ctx_mod.emit_ctx_demand_hex_from_packed_configs(
+        packed,
+        dest,
+        hierarchical=hierarchical,
+        local_width=local_w,
+        local_height=local_h,
+    )
+    return dest
+
+
 def prepare_bluesim_data(out_dir: Path) -> Path:
     # Keep current instructions and program sidecars beside the simulation,
     # with Bluesim outputs separate from dfsim's files.
@@ -907,6 +943,7 @@ def stage_elasticy(out_dir: Path, fpga: bool = False,
             return False, None
         run_dir = prepare_bluesim_data(out_dir)
         (run_dir / 'chiplet_bandwidth.hex').write_text(chiplets.bandwidth_hex())
+        emit_hybrid_ctx_demand_sidecar(out_dir, run_dir, chiplets)
         rc = run([str(binary_dir / 'mkChipletSystemTest_b_sim')], cwd=run_dir,
                  capture_file=bluesim_log)
         from sweep_chiplet_bandwidth import completed_cycles
@@ -960,6 +997,7 @@ def stage_elasticy(out_dir: Path, fpga: bool = False,
                    "TOPMODULE=mkModernHeteroSystemTest",
                    *cache_defs]
     run_dir = prepare_bluesim_data(out_dir)
+    emit_hybrid_ctx_demand_sidecar(out_dir, run_dir, chiplets)
     phase_b.append(f"SIM_WORK_DIR={run_dir}")
     rc = run(
         phase_b,
