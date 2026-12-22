@@ -5,13 +5,25 @@ import Types::*;
 import HybridVCProtocol::*;
 
 `ifndef HYBRID_DATA_VCS
+`ifdef HYBRID_HIERARCHICAL
+`define HYBRID_DATA_VCS 6
+`else
 `define HYBRID_DATA_VCS 5
 `endif
+`endif
 `ifndef HYBRID_E2E_VCS
+`ifdef HYBRID_HIERARCHICAL
+`define HYBRID_E2E_VCS 2
+`else
 `define HYBRID_E2E_VCS 1
 `endif
+`endif
 `ifndef HYBRID_DIRECTION_SLOTS
+`ifdef HYBRID_HIERARCHICAL
+`define HYBRID_DIRECTION_SLOTS 12
+`else
 `define HYBRID_DIRECTION_SLOTS 10
+`endif
 `endif
 `ifndef HYBRID_DESTINATION_SLOTS
 `define HYBRID_DESTINATION_SLOTS 24
@@ -274,13 +286,25 @@ import Types::*;
 import HybridVCProtocol::*;
 
 `ifndef HYBRID_DATA_VCS
+`ifdef HYBRID_HIERARCHICAL
+`define HYBRID_DATA_VCS 6
+`else
 `define HYBRID_DATA_VCS 5
 `endif
+`endif
 `ifndef HYBRID_E2E_VCS
+`ifdef HYBRID_HIERARCHICAL
+`define HYBRID_E2E_VCS 2
+`else
 `define HYBRID_E2E_VCS 1
 `endif
+`endif
 `ifndef HYBRID_DIRECTION_SLOTS
+`ifdef HYBRID_HIERARCHICAL
+`define HYBRID_DIRECTION_SLOTS 6
+`else
 `define HYBRID_DIRECTION_SLOTS 5
+`endif
 `endif
 `ifndef HYBRID_DESTINATION_SLOTS
 `define HYBRID_DESTINATION_SLOTS 2

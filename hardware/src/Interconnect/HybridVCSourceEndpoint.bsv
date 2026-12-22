@@ -168,6 +168,7 @@ module mkHybridSourceEndpoint#(Location initial_location, PortID source_port)(Hy
     Reg#(Bool) waiter_cancel_sent <- mkReg(False);
     Reg#(HybridVCID) first_vc <- mkReg(0);
     Reg#(Bool) endpoint_seen <- mkReg(False);
+    Reg#(Bool) grant_seen <- mkConfigReg(False);
     Reg#(Bool) fence_sent <- mkReg(False);
     Reg#(Bool) close_sent <- mkReg(False);
     Reg#(Bool) close_done <- mkReg(False);
@@ -267,8 +268,10 @@ module mkHybridSourceEndpoint#(Location initial_location, PortID source_port)(Hy
     rule process_grant (incoming.first.tag==HGrant);
         let c=incoming.first;
         incoming.deq;
-        if (!life.idle && hybridConnectionID(c.key)==hybridConnectionID(key))
+        if (!life.idle && hybridConnectionID(c.key)==hybridConnectionID(key)) begin
             life.grant(key.generation,c.mode_epoch,c.count);
+            grant_seen <= True;
+        end
     endrule
     rule process_network (incoming.first.tag!=HGrant);
         let c=incoming.first;
@@ -289,7 +292,7 @@ module mkHybridSourceEndpoint#(Location initial_location, PortID source_port)(Hy
     // Markers append to the same FIFO after admission has stopped; pipeline
     // replacement puts them after a payload dequeued in this cycle as well.
     // They use the old route/VC and consume no end-to-end payload credit.
-    rule send_fence (life.fencing && !fence_sent && !isValid(mode_pending));
+    rule send_fence (life.fencing && grant_seen && !fence_sent && !isValid(mode_pending));
         stage.enq(marker(HFenceMarker));
         fence_sent <= True;
     endrule
@@ -332,7 +335,7 @@ module mkHybridSourceEndpoint#(Location initial_location, PortID source_port)(Hy
         life.open(generation);
         key<=k; ctr<=request_ctr; context_id<=ctx; attempt<=attempt+1;
         active_attempt<=True; retry_pending<=False; deferred<=0;
-        endpoint_seen<=False; fence_sent<=False; close_sent<=False;
+        endpoint_seen<=False; grant_seen<=False; fence_sent<=False; close_sent<=False;
         close_done<=False; cancel_sent<=False; waiter_cancel_sent<=False;
     endmethod
     method Bool idle=life.idle;

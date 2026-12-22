@@ -599,8 +599,13 @@ module mkHybridVCRouterCoreImpl#(Bool bypassInputs, Location initial_location)(H
                         head_routes[index].wset(hybridUpperRoute(location, f.key.target, f.key.route_yx));
                     end
                 end else begin
+                    let r = hybridUpperRoute(location, f.key.target, False);
+`ifdef HYBRID_HIERARCHICAL
+                    if (valueOf(HybridE2EVCs) >= 2 && r == HGateway)
+                        f.vc = fromInteger(valueOf(HybridPrivateVCs) + 1);
+`endif
                     heads[index].wset(f);
-                    head_routes[index].wset(hybridUpperRoute(location, f.key.target, False));
+                    head_routes[index].wset(r);
                 end
             endrule
             rule dequeue_bank;
@@ -623,8 +628,13 @@ module mkHybridVCRouterCoreImpl#(Bool bypassInputs, Location initial_location)(H
                 $display("HYBRID_ROUTER_INVALID injection_class_or_vc port=%0d", d);
                 $finish(1);
             end else begin
+                let r = hybridUpperRoute(location, f.key.target, f.private_mode && f.key.route_yx);
+`ifdef HYBRID_HIERARCHICAL
+                if (!f.private_mode && valueOf(HybridE2EVCs) >= 2 && r == HGateway)
+                    f.vc = fromInteger(valueOf(HybridPrivateVCs) + 1);
+`endif
                 heads[local_index].wset(f);
-                head_routes[local_index].wset(hybridUpperRoute(location, f.key.target, f.private_mode && f.key.route_yx));
+                head_routes[local_index].wset(r);
             end
         endrule
         rule dequeue_injection;
