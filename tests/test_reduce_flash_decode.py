@@ -67,7 +67,8 @@ def test_scoped_body(mode, tmp_path, monkeypatch):
         assert "chunk_factor" not in op.scan.DESCRIPTOR.fields_by_name
 
 
-def test_native_maps_match_dense_attention():
+@pytest.mark.parametrize("contexts", [1, 2, 4])
+def test_native_maps_match_dense_attention(contexts):
     # Evaluate the actual frontend body, including a neutral padding tile.
     g = build("static")
     it = next(n.iteration for n in g if isinstance(n, Reduce))
@@ -81,15 +82,24 @@ def test_native_maps_match_dense_attention():
         maximum = s.amax(1, keepdim=True)
         weights = (s - maximum).exp()
         parts.append((maximum, weights.sum(1, keepdim=True), weights @ v))
-    state = empty
     functions = {map_fn.Max: torch.maximum, map_fn.Mul: torch.mul, map_fn.Exp: torch.exp,
                  map_fn.Add: torch.add, map_fn.Sub: torch.sub}
-    for part in parts:
+
+    def merge(state, part):
         env = dict(zip(it.states + it.elements, state + part))
         for node in topological_sort(it.graph):
             if node not in env:
                 env[node] = functions[type(node.fn)](*(env[x] for x in node.input_list))
-        state = tuple(env[x] for x in it.outputs)
+        return tuple(env[x] for x in it.outputs)
+
+    # Reuse the traced maps in both the strided loop and its serial epilogue.
+    partials = [empty] * contexts
+    for i, part in enumerate(parts):
+        slot = i % contexts
+        partials[slot] = merge(partials[slot], part)
+    state = partials[0]
+    for part in partials[1:]:
+        state = merge(state, part)
     torch.testing.assert_close(state[2] / state[1], scores.softmax(1) @ values)
 
 
