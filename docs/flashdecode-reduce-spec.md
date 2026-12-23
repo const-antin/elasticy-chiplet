@@ -54,6 +54,16 @@ Regenerate old protobufs using the pinned schema and frontend. Scan field
 17 remains reserved. The new optional `chunk_factor` uses Scan field 20 and
 Reduce field 8.
 
+The two lowering paths share `rewrites/iteration.rs`. It connects arguments,
+maps, broadcasts and result ports using graph edges and tile shapes. Scan
+exposes aligned pre- and post-fold taps. Reduce feeds each result back and
+requests the final state. The online softmax formula and its field order
+live in the STeP kernel. Neither the downtiler nor Select interprets them.
+
+With `HWSIM_SCAN_TRAFFIC`, packing and placement infer the relevant context
+IDs from Select nodes. Set `HWSIM_SCAN_CONTEXTS` to a comma-separated list
+to select specific contexts for a partial trace.
+
 ## Automatic scheduling and explicit factors
 
 ```python
@@ -152,6 +162,10 @@ python scripts/benchmark_reductions.py --compile-only
 export BSC="$(command -v fastbsc)"
 export DAM_BUILD_JOBS=8
 python scripts/benchmark_reductions.py --output /tmp/reduce-auto
+python scripts/benchmark_reductions.py --case sum+max+max+sum --chunk-factor 4 \
+    --ii-window 2 7 --output /tmp/reduce-four
+python scripts/benchmark_reductions.py --case sum+max+max+sum --steps 256 \
+    --ii-window 2 7 --output /tmp/reduce-four-auto
 for c in 2 4 8 16; do
     python scripts/benchmark_reductions.py --chunk-factor "$c" --output "/tmp/reduce-$c" \
         --case sum --case max --case prod --case sum+max --case flash --case scan
@@ -166,7 +180,9 @@ recording execution cycles.
 
 The static cases use eight invocations of 32 steps with 16×16 tiles on
 `monolithic-n2-1x1`. The `-ordered` controls pin C = 1. The sum+max case
-combines two independent fields and consumes both. Flash starts with scores
+combines two independent fields and consumes both. The optional
+`sum+max+max+sum` case reduces four streams and adds all four final tiles,
+so every field has a consumer. Flash starts with scores
 and V and ends at normalization. The masked fixture on `monolithic-n4-1x1`
 uses Q/K/V and cache streams, two heads, width 16 and lengths 1, 17 and 33.
 
@@ -181,6 +197,23 @@ pass by default when the checkout path contains spaces.
 These are control and transport measurements. Numerical checks use the
 traced STeP maps against dense attention and separate Rust dataflow tests.
 The standalone step_perf simulator requires its own parser migration.
+
+### Four-field reduction without attention
+
+The optional `sum+max+max+sum` fixture consumes four independent input streams
+and adds the four final tiles. Both runs placed four PMU recurrences and
+used eight Select final ports across the local and merge stages. The table
+uses eight invocations, measures input spacing over the middle half of each
+of invocations 2–7 and measures output spacing between results 2 and 7.
+
+| Steps | Schedule | Input cycles per step | Cycles per output | Total execution cycles | Quiet cycles |
+| ---: | --- | ---: | ---: | ---: | ---: |
+| 32 | Explicit C=4 | 5.365 | 176.0 | 2,765 | 32 |
+| 256 | Auto C=16 | 1.637 | 860.8 | 8,413 | 272 |
+
+These runs check placement, tile counts, timing and completion with mock
+tensor I/O. They do not compare numerical outputs. The two rows have
+different lengths and cannot isolate the effect of C.
 
 ### Steady-state II on long FlashDecode inputs
 

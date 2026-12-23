@@ -4115,27 +4115,19 @@ pub struct Scan {
     pub input: EdgeID,
     pub output: EdgeID,
     pub body: IterationBody,
-    pub init: Option<Tile>, // Scan with init_fn is exclusive, without it is inclusive
+    pub init: Option<Tile>,
     pub rank: usize,
     pub id: usize,
     pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
-    /// Second per-step operand (proto `Scan.input_id2`), e.g. a rescale factor
-    /// fed alongside `input` on every step. `None` for a plain single-operand
-    /// scan (matches every pre-existing `Scan::new` caller).
+    /// Optional second streamed argument of the iteration body.
     pub input2: Option<EdgeID>,
-    /// Loop-index stream (proto `Scan.ctr_id`) driving the loop length; `None`
-    /// for legacy single-input scans that don't carry a separate counter edge.
+    /// Stream of iteration counts, one per invocation.
     pub ctr: Option<EdgeID>,
-    /// Emit the running value after folding in this step's input (`true`) or
-    /// before (`false`, i.e. exclusive). Only meaningful when `ctr`/`input2`
-    /// are set; legacy callers default this to `false`.
+    /// Describes which prefix is canonical. Consumers choose port 0
+    /// (post-fold) or 1 (pre-fold). Both taps have the full length.
     pub inclusive: bool,
-    /// Second output: the `next` (post-fold) tuple element, filtered the
-    /// same way as `output` (the `prior`, pre-fold element) — both ports
-    /// exist regardless of `inclusive`; it's the caller's choice which one
-    /// (or both) to wire up downstream. `None` for legacy single-output
-    /// scans.
+    /// Optional pre-fold tap. The primary output carries the post-fold value.
     pub output_prior: Option<EdgeID>,
     /// `Select`'s step-0 seed for the loop-based lowering — a parameter,
     /// not an edge (see `SelectInit`). Distinct from the legacy `init`
@@ -4217,11 +4209,7 @@ impl Scan {
         }
     }
 
-    /// Full-featured constructor for the `step_perf_ir::Scan` proto lowering
-    /// path (loop counter, optional second operand/fold function, two
-    /// filtered output ports — `output` is `next`/post-fold, `output_prior`
-    /// is `prior`/pre-fold; `inclusive` feeds both `Filter`s' shared
-    /// predicate, it doesn't choose between the ports).
+    /// Adapt one or two fold functions to the same body used by the IR importer.
     #[allow(clippy::too_many_arguments)]
     pub fn new_with_loop_fields(
         input: EdgeID,

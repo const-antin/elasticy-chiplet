@@ -9,21 +9,31 @@ pub fn load() -> Option<ScanTraffic> {
     let path=std::env::var_os("HWSIM_SCAN_TRAFFIC")?;
     Some(serde_json::from_slice(&std::fs::read(path).expect("scan traffic file")).expect("scan traffic JSON"))
 }
-/// The historical full-layer fixture used context 2. New phase kernels must
-/// select their actual Scan phase explicitly; the graph hash still binds traffic.
-pub fn parse_contexts(raw: Option<&str>) -> Result<HashSet<usize>, String> {
-    let raw = raw.unwrap_or("2");
-    let values: Result<HashSet<_>, _> = raw.split(',').map(|v| {
-        v.trim().parse::<usize>().map_err(|_| format!("invalid HWSIM_SCAN_CONTEXTS entry {v:?}"))
-    }).collect();
-    values
+/// Use contexts containing a lowered Scan or Reduce feedback loop. An explicit
+/// selection can restrict propagation to the contexts covered by a partial trace.
+pub fn resolve_contexts(
+    nodes: &[Box<dyn Node>],
+    raw: Option<&str>,
+) -> Result<HashSet<usize>, String> {
+    let Some(raw) = raw else {
+        return Ok(nodes.iter()
+            .filter(|n| n.as_any().is::<N::Select>())
+            .filter_map(|n| n.get_meta().context)
+            .collect());
+    };
+    raw.split(',')
+        .map(|v| v.trim().parse::<usize>()
+            .map_err(|_| format!("invalid HWSIM_SCAN_CONTEXTS entry {v:?}")))
+        .collect()
 }
-pub fn contexts() -> HashSet<usize> {
-    parse_contexts(std::env::var("HWSIM_SCAN_CONTEXTS").ok().as_deref())
+
+pub fn contexts(nodes: &[Box<dyn Node>]) -> HashSet<usize> {
+    resolve_contexts(nodes, std::env::var("HWSIM_SCAN_CONTEXTS").ok().as_deref())
         .expect("HWSIM_SCAN_CONTEXTS must be comma-separated context IDs")
 }
+
 pub fn volumes(nodes:&[Box<dyn Node>], flits:bool) -> Option<HashMap<ChannelID,u64>> {
-    let trace=load()?;let mut values=HashMap::new();let selected_contexts=contexts();
+    let trace=load()?;let mut values=HashMap::new();let selected_contexts=contexts(nodes);
     for node in nodes { for ch in node.get_outputs() {
         if let Some(s)=trace.channels.get(&format!("{ch:?}")) {
             if node.get_id()==s.producer_id { values.insert(ch,if flits{s.flits.saturating_sub(1)}else{s.tiles}); }
@@ -419,11 +429,6 @@ pub fn congestion_score(p:&PlacementProblem,s:&PlacementState,recurrences:&[Scan
 #[cfg(test)]mod traffic_tests {
  use super::*;
  #[test]fn opposite_directions_are_independent(){let a=route((0,0),(0,1));let b=route((0,1),(0,0));assert_ne!(a,b);assert_eq!(a.len(),1);}
- #[test]fn scan_context_selection_preserves_legacy_and_accepts_new_phase() {
-    assert_eq!(parse_contexts(None).unwrap(), HashSet::from([2]));
-    assert_eq!(parse_contexts(Some("4, 5,4")).unwrap(), HashSet::from([4,5]));
-    for invalid in ["", "4,", "-1", "attention"] { assert!(parse_contexts(Some(invalid)).is_err()); }
- }
  #[test]fn route_matches_hardware_x_then_y(){assert_eq!(route((0,0),(1,1)),vec![((0,0),(0,1)),((0,1),(1,1))]);}
  #[test]fn measured_duplicate_streams_double_service_but_opposite_directions_do_not(){
     let groups:Vec<_>=(0..2).map(|id|GroupInfo{id,tile_type:TileType::CU,chiplet_placement:None}).collect();

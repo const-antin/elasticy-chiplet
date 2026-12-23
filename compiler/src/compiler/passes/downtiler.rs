@@ -9,22 +9,7 @@ use crate::compiler::{
     }, df::operators::Passthrough, scalar::Scalar,
 };
 
-/// Does `edge` descend from a `TakeLast` anywhere upstream?
-///
-/// `TakeLast` selects on `t_st` and forwards `st` completely untouched (see
-/// `nodes::TakeLast`'s doc: `rank` "is compared against `t_st`, never `st`"),
-/// so every tile downstream of one carries the `Scan`'s per-step PHYSICAL
-/// rollover count in `st` rather than a logical level structure. The op it
-/// replaces in FlashAttention -- `BinaryMapAccum(rank=1)` -- consumed the
-/// scanned axis and emitted an `st` consistent with the reduced stream, so
-/// nothing downstream had to care. `TakeLast` deliberately does not, to avoid
-/// duplicating `Scan`'s fold.
-///
-/// A `Map` combining such an operand with one that carries genuine logical
-/// levels (a weight reader, say) is therefore comparing two different kinds
-/// of quantity, and the strict `st1 == st2` check fires on a difference that
-/// means nothing -- this is what killed the FlashAttention decode layer at
-/// its `o_proj` matmul.
+/// Does this edge descend from a TakeLast with physical rollover stop levels?
 pub(crate) fn descends_from_take_last(nodes: &[Box<dyn Node>], edge: ChannelID) -> bool {
     let mut producer_of: HashMap<ChannelID, usize> = HashMap::new();
     for (idx, n) in nodes.iter().enumerate() {
@@ -517,57 +502,9 @@ pub(crate) fn traces_to_scan_tap(nodes: &[Box<dyn Node>], edge: ChannelID) -> Op
     traces_to_scan_tap_with_map(nodes, &producer_of, edge)
 }
 
-/// A `Scan`'s `output_prior` tap carries the loop-carried value *before*
-/// this step's fold -- structurally `next[j-1]`'s stop-token, one position
-/// behind `output`/a real per-step operand's *current* step. A `Map`
-/// (`BinaryMap`) combining a `output_prior`-derived operand with a
-/// non-`output_prior` operand (either the same `Scan`'s `output`/`next`
-/// tap, or an independent real per-step source like an `AddressReader`)
-/// therefore legitimately mixes two different positions of the real
-/// stop-token sequence -- `Map`'s default strict `st1==st2` requirement
-/// (see `Map::st_from_input`'s own doc) will spuriously `$fatal` in real
-/// BSV once the underlying source's stop-token actually varies step to
-/// step, even though the dataflow itself is perfectly well-formed (this
-/// was found by actually running a compiled 3-Scan FlashAttention cascade
-/// on real Bluesim -- see `parses_real_python_flash_attention_cascade_to_bsv`).
-///
-/// The same reasoning applies to a `Scan`'s `output`/`next` tap when its
-/// other operand is a real per-step source rather than another tap of the
-/// same `Scan`. `next`'s stop tokens are the ones `Select` emits per loop
-/// step; they do not reproduce the *level* structure of the stream that
-/// originally fed the fold. So a `Map` combining `next` with a real source
-/// agrees only as long as that source's stop token never varies -- true in
-/// every standalone cascade fixture (their score operand is a flat reader,
-/// which is why `fa_runs/sweep.sh` drains 9/9) and false in the decode
-/// layer, where the score operand is a `Matmul` output that closes a level
-/// at every KV-tile boundary. There the strict check fires and the run dies
-/// with `BinaryMap received inputs with different stop tokens`. The real
-/// source is the operand that knows the true level structure, so it is the
-/// one to trust -- exactly the choice `flash_attention_numeric_test.rs`
-/// makes by hand for `expterm_sub = Sub(score, m_next)`.
-///
-/// This pass runs once, before downtiling, over every `Map` with exactly
-/// two inputs and no explicit `st_from_input` choice already made (hand-built
-/// IR tests that already call `Map::new_with_st_from_input` are left alone):
-/// - if exactly one input traces back to a `Scan`'s `output_prior`, the
-///   OTHER input is trusted;
-/// - otherwise, if one input traces to a `Scan`'s `output`/`next` tap and
-///   the other does not come from a `Scan` at all, the non-`Scan` input is
-///   trusted;
-/// - otherwise, if neither input is a `Scan` tap but exactly one *descends*
-///   from a `TakeLast`, the other is trusted. `TakeLast` forwards `st`
-///   untouched while selecting on `t_st`, so everything downstream of one
-///   carries a physical rollover count where its peer may carry real
-///   logical levels (see `descends_from_take_last`). This is what the
-///   FlashAttention decode layer's `o_proj` matmul needs, and it is why
-///   `MMUCfg::BinaryMap` has to carry the choice too rather than hardcoding
-///   the flags off.
-/// If both inputs arrive via the same kind of tap, or neither is implicated
-/// at all, nothing is changed -- the existing strict-match behavior applies.
-///
-/// Graphs with no `Scan` and no `TakeLast` -- the single-shot decode layer,
-/// every pre-FlashAttention fixture -- are therefore untouched by
-/// construction.
+/// Select the input carrying current logical stop levels unless the frontend
+/// already chose one. A prior tap lags the current step. Prefer an independent
+/// per-step input over a next tap, and preserve strict checks on symmetric pairs.
 pub fn resolve_binarymap_st_provenance(nodes: &mut [Box<dyn Node>]) {
     let mut producer_of: HashMap<ChannelID, usize> = HashMap::with_capacity(nodes.len());
     for (idx, n) in nodes.iter().enumerate() {
@@ -596,24 +533,9 @@ pub fn resolve_binarymap_st_provenance(nodes: &mut [Box<dyn Node>]) {
             // genuine level structure.
             (Some(ScanTap::Next), None) => Some(1),
             (None, Some(ScanTap::Next)) => Some(0),
-            // Neither operand is a `Scan` tap directly. If exactly one of
-            // them descends from a `TakeLast`, its `st` is a physical
-            // rollover count with no logical meaning -- trust the other.
-            //
-            // MATMULS ONLY, and deliberately so. A matmul's operands come
-            // from unrelated sources (Scan-derived data on one side, a
-            // weight reader on the other), so their `st` are different kinds
-            // of quantity and comparing them is meaningless. An elementwise
-            // node downstream of the matmul is a different story: the
-            // matmul's `Accum` re-derives tokens, so its output already
-            // carries a proper logical structure -- measured identical to
-            // the single-shot layer's -- and everything after it should use
-            // the ordinary strict check exactly as that layer does.
-            //
-            // Applying this to non-matmuls silently disabled the strict
-            // check on the post-attention residual `ADD`, which corrupted
-            // the downstream Bufferize/Accum reduction boundaries and
-            // starved the MLP path (1-2 tiles where 16 were due).
+            // On matmul only, prefer the independent input over a TakeLast
+            // descendant whose stop level reflects physical rollover. Keep
+            // strict equality on elementwise operations to preserve boundaries.
             (None, None) if crate::compiler::passes::config_gen::config::map_is_matmul(m) => {
                 match (
                     take_last_reachable.contains(&m.inputs[0]),
@@ -851,10 +773,8 @@ fn compute_token_channels_with_consumers(
 ///   physical tile of the running state is its own independent loop
 ///   carry -- a `[32,1]` running-max column split into two `[16,1]` hardware
 ///   tiles covers two disjoint row ranges -- so each needs its own
-///   invocation. Skipping this factor is what made a `Scan`'s output stream
-///   come out `fold` times too short for the strict 1:1 zip that consumes it
-///   downstream (the flash-attention decode cascade's
-///   `qkt - m_next` `BinaryMap`).
+///   invocation. Omitting this factor shortens the stream and starves
+///   downstream operators that zip it with a full-length operand.
 ///
 /// A `Scan` with no `out_shape` at all (hand-built IR graphs, e.g.
 /// `test/prepack_df_sim_graph_examples.rs`, which the parser's shape
@@ -1901,18 +1821,8 @@ impl<'a> Downtiler<'a> {
         return nodes;
     }
 
-    /// Broadcast-adapt one streamed operand of a `Scan`'s fold `Map`
-    /// against the carried state's tile shape (design doc §6, "also needed
-    /// for the cascade"): `visit_scan` builds its fold `Map`s directly, so
-    /// they never pass through `visit_map`'s
-    /// `handle_implicit_broadcast_map_elementwise` adapter -- yet exactly
-    /// the same mismatch arises. The state tile folds into
-    /// `fold(d0) * fold(d1)` physical tiles per step (arriving
-    /// d0-fold-major, d1-fold innermost -- `scale_shape` appends
-    /// `[fold(d0), fold(d1)]` in that order), while a broadcast operand
-    /// like a per-row `[R, 1]` rescale folds into fewer; zipping them raw
-    /// pairs physical tiles by arrival order and computes garbage (this is the
-    /// "o-scan fold zipped 8 against 32" failure at `[32,64]`).
+    /// Scan emits body Maps directly, bypassing visit_map. Expand each
+    /// operand to the physical tile count and order of the carried state.
     ///
     /// Same `RepeatStatic(n) + Flatten` recipe as the `visit_map` adapter:
     /// - `[R, 1]` against `[R, C]`: repeat each operand physical tile
@@ -2564,10 +2474,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
                 }
                 return Box::new(result);
             }
-            // Mirrors `Operation::RowWiseSum` exactly (same multi-physical-tile
-            // splitting: reduce across row-tiles via `Accum`, then reduce within
-            // the last tile via a `Map`) with `Add` replaced by `Max` -- this is
-            // the rowwise-max online-softmax needs (`m_ij = rowmax(S_ij)`).
+            // Fold physical columns before emitting one maximum per logical row.
             Operation::RowWiseMax(_) => {
                 for par_idx in 0..ctx.pf {
                     let mut par_node = node.clone();
@@ -2991,7 +2898,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
 
             // PMU accumulation is add-only. A scalar/tile-sized maximum must
             // retain its opcode on the CU accumulator instead of becoming a
-            // PMU sum (the FlashDecode chunk merge depends on this).
+            // PMU sum.
             if matches!(node.fold.operations.first(), Some((Operation::Max(..), _))) {
                 assert!(node.tile_size.as_ref().unwrap().iter().all(|dim|
                     matches!(dim, SymTileDim::Static(n) if *n <= self.physical_tile_size)),
@@ -3085,26 +2992,6 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         Box::new(result)
     }
 
-    /// Expands one `Scan` node into `Select`/`Map`/`Broadcast`/`Filter`,
-    /// producing **two** output ports (`output` = `next`, `output_prior` =
-    /// `prior`). Every step produces a tuple — `prior` (`Select`'s own
-    /// output, the running value *before* this step's fold) and `next`
-    /// (`Map`'s output, *after* folding) — each broadcast to its own
-    /// `Filter`. `ctr` (the real loop-index stream) is broadcast to both
-    /// `Filter`s too — `Select` still doesn't need it (`ctr_max` is static
-    /// config, `node.rank`), but `Filter` does: both `Filter`s share the
-    /// exact same `(inclusive, rank)` predicate (`scan_tuple_predicate`),
-    /// evaluated against `ctr`'s real per-element value: keep `ctr > 0`
-    /// when exclusive, `ctr < rank - 1` when inclusive — so both ports end
-    /// up length `rank - 1` regardless of `inclusive`. `inclusive` does
-    /// *not* choose which port is "the" output — both are always produced;
-    /// the caller decides which port(s) to consume downstream. `Map`'s
-    /// inputs are `Select`'s own output plus the streamed operand(s), so
-    /// `Map` can never race ahead of `Select` — the only extra/unwanted
-    /// value in the whole loop is the final in-flight feedback value, which
-    /// `Select` discards internally. Parallelization isn't supported yet —
-    /// a real loop doesn't trivially split across lanes the way elementwise
-    /// ops do, so this only handles `parallel_factor == 1`.
     /// `Counter` is a pure (typically input-less) source — resolve its
     /// output channel through the normal `channel_map` mechanism, same as
     /// every other visitor, and pass it straight through otherwise.
@@ -3151,6 +3038,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         Box::new(result)
     }
 
+    /// Lower Scan into a Select loop with aligned pre- and post-fold taps.
     fn visit_scan(&mut self, node: &nodes::Scan) -> Box<dyn std::any::Any> {
         assert!(
             self.get_node_par_factor(node) == 1,
@@ -3320,18 +3208,9 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         select.index_output = node
             .output_index
             .map(|_| ctx.output_channels[2][0]);
-        // GH#3: forward the Scan's optional index port straight through. The
-        // edge is created by whoever built the Scan, so a graph that wants no
-        // mask produces a Select with no index port and pays nothing.
         result.push(Box::new(select));
 
-        // `select_out` ("prior" — the running value *before* this step's
-        // fold) feeds both the fold itself and `output_prior` directly.
-        // `select_out` is already exactly `rank` real tiles long (`Select`'s
-        // own `ctr_max`), correctly terminated by its own trigger-driven
-        // end-token design -- no `Filter`-based length adjustment needed
-        // (see the long comment below `loop_value`'s own broadcast for why
-        // one used to be applied here, and why that was wrong).
+        // The pre-fold value feeds both the body and the prior tap.
         let map_input = ChannelID::new();
         result.push(Box::new(nodes::Broadcast::new_with_tile_size(
             select_out,
@@ -3339,14 +3218,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             tile_size.clone(),
         )));
 
-        // fold(state, input1) via func1, then optionally fold(that, input2) via func2.
-        // `st_from_input: 1` — the loop-carried state (`map_input`, index 0)
-        // doesn't have meaningful stop tokens of its own; only the real
-        // streamed operand (`adapted_input1`, index 1) should drive them.
-        // Each streamed operand is broadcast-adapted against the state's
-        // physical tile fold first (see `adapt_scan_fold_operand`); the state
-        // side (`map_input` / `map1_out`) IS the reference multiplicity
-        // and never needs adapting.
+        // Align each streamed operand with the state before emitting the body.
         let fold_input1 =
             self.adapt_scan_fold_operand(adapted_input1, &tile_size, &mut result);
         let mut elems = vec![fold_input1];
@@ -3354,46 +3226,15 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             elems.push(self.adapt_scan_fold_operand(x, &tile_size, &mut result));
         }
         let loop_value = ChannelID::new();
-        crate::compiler::passes::rewrites::reduce_lower::emit_body(
+        crate::compiler::passes::rewrites::iteration::emit_body(
             &node.body, &[map_input], &elems, &[loop_value], &[tile_size.clone()],
-            &node.meta, true, &mut result,
+            &node.meta, &mut result,
         );
 
-        // `loop_value` ("next" — the value *after* folding) feeds both the
-        // feedback loop and `output_next` directly.
-        //
-        // A `Filter` used to sit here (and on `output_prior` above),
-        // dropping one boundary element (`ctr=0` for exclusive, `ctr=tc-1`
-        // for inclusive) based on `node.inclusive`/`node.rank` -- correct
-        // for `Scan`'s ORIGINAL single-canonical-output design (consuming
-        // only ONE of `prior`/`next`, where either is already a valid
-        // `rank`-length prefix-scan result on its own and doesn't actually
-        // need trimming either, in hindsight -- the trim was a leftover
-        // from the PRE-trigger-driven-redesign version of `Select`, back
-        // when a phantom index could appear at the boundary; that's fixed
-        // at the source now). It becomes actively WRONG once a consumer
-        // reads prior AND next TOGETHER (e.g. a cascade computing
-        // `rescale_j = exp(prior_j - next_j)`): `Filter` pairs each tap
-        // with `ctr` values by ARRIVAL ORDER, not by shared meaning, so
-        // dropping the same boundary position from each independently
-        // shifts them out of sync with each other by one step. Confirmed
-        // empirically wrong, not just by this reasoning -- see
-        // `hwsim-df/flash_attention_numeric_test.rs`'s
-        // `flash_attention_line9_cascade_with_scans_own_filter_gives_wrong_answer`,
-        // which reproduces exactly this `Filter` step and gets a
-        // numerically incorrect result (1.3679 vs the correct 1.5032).
-        // `select_out`/`loop_value` are already both exactly `rank` tiles
-        // long and correctly position-aligned (`prior[j] = m^(j-1)`,
-        // `next[j] = m^(j)`, matching the real input's own `s[j]`) --
-        // removing the `Filter` step fixes the misalignment for dual-tap
-        // consumers and is a no-op for single-tap consumers (who now just
-        // see one more, still-meaningful, boundary element than before).
-        // Select emits one round of initial states before it consumes
-        // feedback, so the loop must hold a full round; network credits
-        // alone deadlock once the round exceeds their finite capacity
-        // (Mamba's 96 contexts stalled after 43). The carry PMU costs every
-        // iteration a round trip through it, so a frontend that knows its
-        // round drains without storage opts out (`feedback_buffer`).
+        // The post-fold tap and feedback share the same result. Both taps
+        // carry a full sequence. Filtering either would misalign paired reads.
+        // Select emits one full round of seeds before consuming feedback,
+        // so buffer that round unless the caller guarantees enough credits.
         let carry_buffer = num_contexts > 1 && node.feedback_buffer != Some(false);
         let feedback_write = if carry_buffer { ChannelID::new() } else { feedback };
         result.push(Box::new(nodes::Broadcast::new_with_tile_size(
@@ -4418,11 +4259,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         Box::new(result)
     }
 
-    // GH#3 [T5]: pass through unchanged, same as FilterLastTile. Emits [1,1]
-    // index scalars, so there is nothing to retile; it only reaches the
-    // downtiler at all when the pre-scan ragged mask consumes the step index
-    // inside the downtiled attention context (the K/V address generators sit
-    // in the cache contexts and never get here).
+    // Cache read addresses are scalar indices and need no retiling.
     fn visit_cache_read_addr_gen(&mut self, node: &nodes::CacheReadAddrGen) -> Box<dyn std::any::Any> {
         let ts = node.get_tile_size().unwrap();
         let (ctx, mut result) = self.begin_visit(node, ts);

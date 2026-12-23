@@ -480,7 +480,7 @@ impl<'a> Problem<'a> {
             .expect("scan target cycles");
         let n_nodes = nodes.len();
         let mut problem = Self {
-            scan_contexts: crate::compiler::passes::placer::scan_traffic::contexts(),
+            scan_contexts: crate::compiler::passes::placer::scan_traffic::contexts(nodes),
             scan_hot_channels: crate::compiler::passes::placer::scan_traffic::volumes(nodes,true).unwrap_or_default().into_iter()
                 .filter(|(_,v)| *v >= scan_target_cycles)
                 .map(|(c,_)|c).collect(),

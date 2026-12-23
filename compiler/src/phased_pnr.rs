@@ -74,27 +74,6 @@ pub struct PhaseSpec {
     pub group_ids: Vec<u32>,
 }
 
-fn scan_refinement_enabled_for_phase(phase: &PhaseSpec, contexts: Option<&str>) -> bool {
-    let selected = placer::scan_traffic::parse_contexts(contexts)
-        .expect("invalid HWSIM_SCAN_CONTEXTS");
-    phase.name.contains("local_attention") ||
-        (contexts.is_some() && phase.group_ids.iter().any(|c| selected.contains(&(*c as usize))))
-}
-
-#[test]
-fn scan_refinement_selects_new_attention_context_without_legacy_name() {
-    for name in ["attention_scan", "color_4", "merged_colors"] {
-        let phase = PhaseSpec { name: name.into(), group_ids: vec![3,4] };
-        assert!(scan_refinement_enabled_for_phase(&phase, Some("4")));
-        assert!(!scan_refinement_enabled_for_phase(&phase, None));
-        assert!(!scan_refinement_enabled_for_phase(&phase, Some("2")));
-    }
-    let legacy = PhaseSpec { name: "local_attention".into(), group_ids: vec![2] };
-    assert!(scan_refinement_enabled_for_phase(&legacy, None));
-    let rope = PhaseSpec { name: "rope".into(), group_ids: vec![2] };
-    assert!(!scan_refinement_enabled_for_phase(&rope, Some("4")));
-}
-
 /// Decode `pb_file` and return its phases in declaration order. Returns
 /// an empty `Vec` when the protobuf has no `phases` field set (derive phases).
 pub fn read_phases_from_pb(pb_file: &str) -> Vec<PhaseSpec> {
@@ -2521,83 +2500,9 @@ fn phase_concat_with_policy(
         }
     }
 
-    // [T1] A spliced boundary PMU is a release-on-end-token barrier: it emits
-    // nothing until its whole input stream ends. That is a correct phase
-    // boundary for a single-input consumer, but it INVERTS into a deadlock when
-    // the consumer is a 2-operand Map and only ONE operand crosses the
-    // boundary: the Map cannot consume the live operand until the barrier
-    // releases, the live operand's producer parks holding buffers, and what it
-    // holds prevents the barrier's own input from ever completing. Measured
-    // fingerprint: zero end tokens anywhere, `served` frozen at 24/25, readers
-    // stalled mid-walk with every internal gate open. Gate the siblings too, so
-    // both operands are buffered and released together.
-    let mut sibling_spliced = 0usize;
-
-    // [T1] FAN-OUT SIBLING RULE. The deadlock is not about phase crossings at
-    // all -- it is about a fan-out with mixed absorbency, inside ONE phase:
-    //
-    //     reader --Broadcast--> rank-15 barrier   (absorbs the WHOLE stream)
-    //                       \-> MUL_BF16 BinaryMap (blocks; its other operand
-    //                                                descends from the barrier)
-    //
-    // A Broadcast cannot retire a tile until EVERY branch takes it. The
-    // barriered branch will take everything; the multiply takes nothing until
-    // the barrier releases; the barrier releases only when the reader's stream
-    // ENDS -- which the Broadcast prevents. Measured: reader frozen mid-walk
-    // (25 of 64 tiles) with every internal gate open, the barrier holding
-    // exactly those 25, `served` frozen at 24/25, zero end tokens anywhere.
-    //
-    // Rule: if any branch of a fan-out is a release-on-end-token barrier, the
-    // sibling branches must be too, so the producer can always complete.
-    // [T1] RECONVERGENT FAN-OUT BUFFERING. The measured root cause of the
-    // wide-decode deadlock. Structure (StreamIDs from the failing config):
-    //
-    //   IO sid0 --Bcast--> CU sid0 -> CU sid1(Accum) -> CU sid2 -> CU sid3(RepeatStatic N) --> MUL op A
-    //                  |-> MUL op B   (direct, 1:1)
-    //                  \-> rank-15 barrier
-    //
-    // Both operands of the multiply descend from ONE reader. The long path
-    // reduces N tiles to one (Accum) and re-expands (RepeatStatic N), so it
-    // must swallow N tiles before emitting anything -- while those same N tiles
-    // queue on the direct branch. The multiply's group has NO PMU, so the
-    // direct branch has only FIFO depth. N == num_heads: 16 drains (hidden 256,
-    // CC 151,786), 32 deadlocks (hidden 512, CC 5,994) -- and the readers freeze
-    // mid-walk with every internal gate open, which is what a blocked Broadcast
-    // branch looks like from inside the reader.
-    //
-    // Fix: give the fast branch somewhere to go. One Bufferize on the direct
-    // edge, not the seven that "gate every fan-out sibling" produced (that
-    // needed 34 PMU tiles against 32).
-    let mut reconv_spliced = 0usize;
-    // TARGETED: buffer EXACTLY the two Scan-fold streamed operands (the
-    // `rescale_bc` taps feeding scan_l and scan_o), rather than letting the
-    // reconvergent heuristic pick 8 candidates and spend the scarce free PMU
-    // slots on the wrong ones.
-    //
-    // A Scan fold is identifiable at this level: `Map` with
-    // `st_from_input == Some(1)` -- inputs[0] is the loop-carried state from
-    // the Select, inputs[1] is the streamed operand. Buffering the streamed
-    // operand is what lets scan_m lead scan_l by the mask chain's latency.
-    //
-    // PLACEMENT: a fresh single-node group per buffer, consumer's ctx
-    // (`splice_passthrough_pmu_on_edge`). Everything else was tried and
-    // failed: free slot in the consumer's/producer's group (none exist --
-    // their templates are [EW, EW, Meta]), any group with a spare slot (lands
-    // in a foreign PHASE; the tile is not configured when the consumer runs,
-    // the edge is severed, 0 discards), pre-downtile insertion (the packer
-    // groups the 4-channel node with neighbours and port assignment panics
-    // with "out-degree 5 exceeds usable_ports=4").
-
-
-    let mut fanout_spliced = 0usize;
-
     println!(
-        "[phase-merge] Packed {} bundle(s) into {} final phase(s); spliced {} new boundary PMU(s){}",
+        "[phase-merge] Packed {} bundle(s) into {} final phase(s); spliced {} new boundary PMU(s)",
         bundles.len(), final_phases.len(), splice_order.len(),
-        if sibling_spliced + fanout_spliced + reconv_spliced > 0 {
-            format!(" + {} sibling + {} fan-out + {} reconvergent barrier(s) [T1]",
-                    sibling_spliced, fanout_spliced, reconv_spliced)
-        } else { String::new() },
     );
 
     if std::env::var("HWSIM_REUSE_BOUNDARY_PMU_SLOTS").as_deref() == Ok("1") {
@@ -2805,7 +2710,6 @@ pub fn place_packed_phases(
     }
 
     let (groups, connections) = placer::extract_problem(&all_nodes, &safe_packed);
-    let scan_recurrences: Vec<placer::ScanRecurrence> = Vec::new();
 
     let mut ctx_to_phase: HashMap<usize, usize> = HashMap::new();
     for (phase_idx, ph) in phases.iter().enumerate() {
@@ -3020,7 +2924,7 @@ pub fn place_packed_phases(
             max_seconds: placer::anneal_seconds(30.0),
             ..Default::default()
         };
-        let mut result = placer::anneal_with_config(&problem, &config);
+        let result = placer::anneal_with_config(&problem, &config);
 
         let mut new_to_old: Vec<usize> = vec![usize::MAX; old_to_new.len()];
         for (&old_id, &new_id) in &old_to_new {
@@ -3033,20 +2937,6 @@ pub fn place_packed_phases(
             let global = new_to_old[local];
             serde_json::json!({"id":local,"global_id":global,"row":row,"col":col})
         }).collect::<Vec<_>>());
-
-        // Scan selection follows explicit context IDs too, including auto-derived
-        // color phases. A presentation name must not silently disable refinement.
-        if false && scan_refinement_enabled_for_phase(ph, None) {
-            let mut scan_config=config;
-            for &g in hold.keys() { if let Some(&local)=old_to_new.get(&g) {
-                scan_config.fixed_positions.insert(local,result.state.pos[&local]);
-            } }
-            // Held groups are fixed anchors, not missing recurrence vertices.
-            // Include them in the objective; fixed_positions prevents moves.
-            let scans: Vec<_> = scan_recurrences.iter().filter_map(|r|r.remap(&old_to_new)).collect();
-            eprintln!("Scan recurrence coverage: {} mapped of {} extracted", scans.len(), scan_recurrences.len());
-            placer::apply_scan_refinement(&problem,&scans,&mut result,&scan_config);
-        }
 
         result.write_dot_files(&format!("{output_name_phase}_placement"), &problem);
         // Per-phase annealing IDs are dense local IDs; codegen uses global IDs.

@@ -80,3 +80,13 @@ def test_data_link_bound_counts_shared_xy_hops_once_per_injection():
     stats = measure_intervals(cfg, log, "sum", 2, 2, 1, 2)
     assert stats["busiest_xy_link"] == dict(source=[1, 0], destination=[2, 0],
                                            data_flits=12, flits_per_step=3)
+
+
+def test_tuple_reads_require_every_field():
+    cfg = "".join(io(x) for x in range(1, 5)) + io(5, True)
+    log = [tile(t + x, x) for t in (0, 7) for x in range(1, 5)]
+    log.extend([tile(6, 5, True), tile(13, 5, True)])
+    result = measure_intervals(cfg, log, "sum+max+max+sum", 2, 1, 1, 2)
+    assert result["input_cycles"]["timestamps"] == [4, 11]
+    with pytest.raises(ValueError, match="Unexpected tensor ports"):
+        measure_intervals(cfg, log, "sum+max", 2, 1, 1, 2)

@@ -718,7 +718,7 @@ pub fn extract_problem(
     }
 
     let scan_volumes = scan_traffic::volumes(nodes,true);
-    let scan_contexts = scan_traffic::contexts();
+    let scan_contexts = scan_traffic::contexts(nodes);
     let trace_volumes = read_trace_volumes();
     // Count inter-group edges in a single HashMap
     let mut edges: HashMap<(usize, usize), (u32, u64)> = HashMap::with_capacity(packed_groups.len() * 2);

@@ -63,8 +63,8 @@ def build(case, steps, batch, factor):
             graph, tuple(load() for _ in fields), body, tuple(v for _, v in fields),
             commutative=True, chunk_factor=factor)
         out = (result, 0)
-        if len(fields) == 2:
-            out = BinaryMap(graph, out, (result, 1), map_fn.Add(), False, 256)
+        for field in range(1, len(fields)):
+            out = BinaryMap(graph, out, (result, field), map_fn.Add(), False, 256)
     OffChipStore(graph, out, 1, store_file_name="out")
     return infer_broadcast(graph)
 
@@ -127,7 +127,7 @@ def measure(case, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", action="append", choices=CASES)
+    parser.add_argument("--case", action="append", choices=CASES + ("sum+max+max+sum",))
     parser.add_argument("--chunk-factor", type=int,
                         help="Override automatic static cases. Ordered controls always use 1.")
     parser.add_argument("--steps", type=int, default=32)

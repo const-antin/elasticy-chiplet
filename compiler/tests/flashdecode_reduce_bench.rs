@@ -1715,3 +1715,43 @@ fn verify_diverse_reductions_numerics_and_pmu_scan() {
     );
     println!("  DAM Numerics (Affine non-comm N=16, C=1): {cyc_aff} cyc — EXACT (t_st=0)");
 }
+
+#[test]
+fn four_field_reduce_reuses_each_field_in_the_serial_merge() {
+    let channels = || (0..4).map(|_| ChannelID::new()).collect::<Vec<_>>();
+    let mut body = IterationBody {
+        states: channels(),
+        elements: channels(),
+        maps: vec![],
+        outputs: vec![],
+        associative: true,
+        commutative: true,
+    };
+    for (i, op) in [Operation::Add, Operation::Max, Operation::Max, Operation::Add]
+        .into_iter().enumerate()
+    {
+        let inputs = vec![body.states[i], body.elements[i]];
+        let out = append_map(&mut body, op(var(0), var(1)), inputs);
+        body.outputs.push(out);
+    }
+    let ctr = ChannelID::new();
+    let count = nodes::Literal::new_with_count(
+        IrTile::from_scalar(Scalar::U32(32)), ctr, [SymTileDim::Static(1), SymTileDim::Static(1)], 1,
+    );
+    let mut r = nodes::Reduce::new_temporal(
+        channels(), channels(), Some(ctr), body,
+        [0.0, f32::MIN, f32::MIN, 0.0].map(Scalar::FP32).to_vec(),
+        vec![Some([SymTileDim::Static(16), SymTileDim::Static(16)]); 4], 1,
+    );
+    r.seq_tiles_hint = Some(32);
+    r.chunking = ReduceChunking::Static(4);
+    let (graph, _) = lower_reduces(vec![Box::new(count), Box::new(r)], 16);
+    let mut widths = graph.iter().filter_map(|n| n.as_any().downcast_ref::<nodes::Select>())
+        .map(|s| {
+            assert!(s.emit_final);
+            s.num_contexts
+        }).collect::<Vec<_>>();
+    widths.sort_unstable();
+    assert_eq!(widths, [1, 1, 1, 1, 4, 4, 4, 4]);
+    assert!(!graph.iter().any(|n| n.as_any().is::<nodes::TakeLast>()));
+}

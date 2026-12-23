@@ -1449,13 +1449,7 @@ fn parse_scope(
                     func,
                     to_symbolic(&binary.dtype_out),
                 );
-                // An explicit frontend choice of which input's stop tokens
-                // drive the output. `resolve_binarymap_st_provenance` leaves
-                // Maps with `st_from_input` already set alone, so this wins
-                // over the heuristic pass (the flash-decoding merge epilogue
-                // needs it: its zips mix TakeLast-derived finals with
-                // Accum-then-Repeat globals, which the heuristic can't
-                // disambiguate).
+                // Explicit stop-token provenance takes precedence over inference.
                 if let Some(idx) = binary.st_from_input {
                     map_node.st_from_input = Some(idx as usize);
                 }

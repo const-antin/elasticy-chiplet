@@ -9,6 +9,7 @@ pub mod exp_silu_pass;
 pub mod exp_taylor_pass;
 pub mod fold_static_token_loops;
 pub mod io_prefetch;
+pub(crate) mod iteration;
 pub mod partition_to_tree;
 pub mod push_transpose;
 pub mod reassemble_to_tree;

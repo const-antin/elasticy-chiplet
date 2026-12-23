@@ -105,7 +105,8 @@ def measure_intervals(config, trace, case, batch, steps, first, last, *, chunks=
 
     reads = [times for key, times in ports.items() if key[0] == "Read"]
     writes = [times for key, times in ports.items() if key[0] == "Write"]
-    expected_inputs = 2 if case.removesuffix("-ordered") in ("flash", "sum+max") else 1
+    name = case.removesuffix("-ordered")
+    expected_inputs = 2 if name == "flash" else len(name.split("+"))
     if len(reads) != expected_inputs or len(writes) != 1:
         raise ValueError(f"Unexpected tensor ports for {case}: {list(ports)}")
     output_tiles = steps if case == "scan" else 1
