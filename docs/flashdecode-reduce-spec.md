@@ -15,7 +15,7 @@ for m so that the exponential weights are zero even for empty shards.
 from step_py.ops import Reduce
 from step_py.kernels.online_softmax import SOFTMAX_INIT, softmax_merge
 
-m, mass, numerator = Reduce(
+m, mass, numerator = Reduce.from_body(
     graph, (block_max, block_mass, block_numerator),
     softmax_merge, SOFTMAX_INIT, ctr=block_count, commutative=True,
 )
@@ -48,9 +48,42 @@ in a separate scope. Current bodies support unary and binary maps.
 | Count | Explicit counter | Static extent or explicit counter |
 | Reordering | Preserves order | Requires declared associativity and commutativity for interleaving |
 
-`Scan.from_body` accepts a graph callback. The short Scan constructor builds
-the same body from its map functions. Regenerate old Scan protobufs with
-the pinned schema and frontend. The old chunk setting has no wire equivalent.
+Both operators use `from_body(graph, inputs, body, init, ...)`. The original
+Scan constructor still translates its fold functions into an iteration.
+Regenerate old protobufs using the pinned schema and frontend. Scan field
+17 remains reserved. The new optional `chunk_factor` uses Scan field 20 and
+Reduce field 8.
+
+## Automatic scheduling and explicit factors
+
+```python
+def add(g, states, elements):
+    return BinaryMap(g, states[0], elements[0], map_fn.Add(), False, 256)
+
+prefix = Scan.from_body(g, (x,), add, init=0, ctr=ctr)
+striped = Scan.from_body(g, (x,), add, init=0, ctr=ctr, chunk_factor=2)
+
+total, = Reduce.from_body(g, (x,), add, init=0, commutative=True)
+forced, = Reduce.from_body(g, (x,), add, init=0, commutative=True, chunk_factor=2)
+```
+
+Omit `chunk_factor` or pass `None` to leave the field unset. A value of 1
+selects a single logical context. Physical state tiles still fold separately.
+For a positive static length N and explicit C > 1, each context receives N/C
+steps. Use the original length at the call site. C must divide N and the
+largest field must fit in 255 physical contexts after folding.
+
+| Input [1, 2, 3, 4] | Inclusive Scan | Reduce with addition |
+| --- | --- | --- |
+| Automatic | [1, 3, 6, 10] | 10 |
+| C = 1 | [1, 3, 6, 10] | 10 |
+| C = 2 | [1, 2, 4, 6] | 10 |
+
+An explicit Scan factor requests independent strided prefixes. Element i
+advances prefix i mod C. Automatic Scan preserves a single ordered prefix.
+Reduce recombines its partials, so it only accepts C > 1 for a commutative
+body with a static extent and no external counter. Runtime lengths have no
+padding or equal-trip-count guarantee.
 
 ## Where scheduling happens
 
@@ -60,7 +93,7 @@ then a serial epilogue merges the C partials using the same body. Explicit
 runtime counters and order-sensitive reductions use C = 1. KV padding
 alignment in the attention builder does not select C.
 
-Single-field add or max can lower to Accum. The coupled FlashDecode body
+At C = 1, a static single-field add or single-tile max can lower to Accum. The coupled FlashDecode body
 uses Select feedback rings, maps, broadcasts and optional carry buffers.
 A consumed final port uses emit_final. An unused maximum still participates
 in the recurrence. Local final results need no TakeLast filter.
@@ -76,16 +109,50 @@ layer wrapper exposes tree and linear. The attention kernel also exposes gather.
 
 ## Verification
 
-Run the following from the project root with the pinned Python bindings
-generated and the project environment active.
+Run from the root of a checkout with initialized submodules, the pinned
+Python bindings generated and the project environment active.
 
 ```sh
-(cd compiler && cargo test --test flashdecode_reduce_bench --test scan_feedback)
-PNR="$PWD/compiler/target/debug/pnr" python -m pytest -q tests/test_reduce_flash_decode.py
+export PYTHONPATH="$PWD/step_tl/src:$PWD/step_tl/src/proto:$PWD/step_tl:$PWD/example:$PWD/scripts:$PWD/tests"
+(cd compiler && cargo build --release --bin pnr && cargo test --release --test flashdecode_reduce_bench --test scan_feedback)
+export PNR="$PWD/compiler/target/release/pnr"
+python -m pytest -q --import-mode=importlib step_tl/tests/test_iteration_body.py tests/test_reduce_flash_decode.py
 python -m pytest -q tests/test_gpt_oss_flashdecode.py -k only_local_blocks
+python scripts/benchmark_reductions.py --compile-only
 ```
 
-The Python checks cover serialized graph structure, the local map body
-against dense attention, and generation of PackedConfigs.bsv. Rust tests
-exercise lowering and synthetic dataflow fixtures. These checks do not
-measure full-kernel throughput or establish end-to-end RTL accuracy.
+### Placed Bluesim
+
+```sh
+export BSC="$(command -v fastbsc)"
+export DAM_BUILD_JOBS=8
+python scripts/benchmark_reductions.py --output /tmp/reduce-auto
+for c in 2 4 8; do
+    python scripts/benchmark_reductions.py --chunk-factor "$c" --output "/tmp/reduce-$c" \
+        --case sum --case max --case prod --case sum+max --case flash --case scan
+done
+```
+
+Each case exports a fresh STeP protobuf, runs PnR with 500 annealing iterations,
+encodes `PackedConfigs.bsv` and runs the DAM Bluesim backend. The output has
+a `summary.json` plus per-case PnR logs and hardware reports. A timeout is a
+failure. The runner requires hardware completion and a quiet suffix before
+recording execution cycles.
+
+The static cases use eight invocations of 32 steps with 16×16 tiles on
+`monolithic-n2-1x1`. The `-ordered` controls pin C = 1. The sum+max case
+combines two independent fields and consumes both. Flash starts with scores
+and V and ends at normalization. The masked fixture on `monolithic-n4-1x1`
+uses Q/K/V and cache streams, two heads, width 16 and lengths 1, 17 and 33.
+
+Timing uses ordinary links, legacy transport, 4-bit simulation scalars,
+mock tensor reads/writes and real generator metadata. Native Bluesim model
+code uses global `-O0` with no per-source overrides. The DAM compiler wrapper
+splits the generated C++ schedule, so the script sets
+`BSC_SPLIT_MODEL_PARTS=1` for fastbsc. A checkout without spaces works with
+the parallel BSV Makefile. The runner selects the serial BSV dependency
+pass by default when the checkout path contains spaces.
+
+These are control and transport measurements. Numerical checks use the
+traced STeP maps against dense attention and separate Rust dataflow tests.
+The standalone step_perf simulator requires its own parser migration.
