@@ -3619,7 +3619,7 @@ mod tests {
             rewrites::eager_merge_to_tree::EagerMergeToTreePass,
             rewrites::eliminate_singleton_broadcast::EliminateSingletonBroadcastPass,
             rewrites::exp_silu_pass::SiluToExpPass,
-            rewrites::exp_taylor_pass::ExpToTaylorPass,
+            rewrites::softplus_taylor_pass::SoftplusTaylorPass,
             packing::run_packing,
             rewrites::partition_to_tree::PartitionToTreePass,
             rewrites::reassemble_to_tree::ReassembleToTreePass,
@@ -3650,7 +3650,7 @@ mod tests {
 
         nodes = Downtiler::downtile(nodes, 16);
         nodes = SiluToExpPass::run(nodes);
-        nodes = ExpToTaylorPass::run(nodes);
+        nodes = SoftplusTaylorPass::run(nodes);
         nodes = PartitionToTreePass::run(nodes, 3);
         nodes = ReassembleToTreePass::run(nodes, 3);
         nodes = EagerMergeToTreePass::run(nodes, 2);

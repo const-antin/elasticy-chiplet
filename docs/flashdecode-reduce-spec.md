@@ -215,6 +215,121 @@ These runs check placement, tile counts, timing and completion with mock
 tensor I/O. They do not compare numerical outputs. The two rows have
 different lengths and cannot isolate the effect of C.
 
+### Native exponential in UnaryMap
+
+The existing STeP `Exp` function and `EXP_BF16` opcode now survive from the
+parser through placement and instruction encoding. SiLU decomposition uses
+the same path. Only Softplus still expands to a polynomial. No wire fields
+or opcode numbers changed.
+
+The [BF16 datapath](https://github.com/const-antin/elasticy-chiplet/blob/feat/flashdecode-reduce/hardware/src/SCU/BF16Exp.bsv)
+splits x × log₂(e) into an integer exponent and a fraction. It interpolates
+between 256 power-of-two segments and rounds the result to BF16, including
+subnormals. The [ALU](https://github.com/const-antin/elasticy-chiplet/blob/feat/flashdecode-reduce/hardware/src/SCU/ALU.bsv)
+applies this operation to all 256 lanes of a full tile. The Rust fabric model
+interprets the low 16 bits of each lane as BF16.
+
+The [UnaryMap test](https://github.com/const-antin/elasticy-chiplet/blob/feat/flashdecode-reduce/tests/test_unary_exp.py)
+checked all 65,536 bit patterns against a double-precision reference in
+Bluesim. It observed one 16×16 tile per cycle across 256 consecutive tiles
+and checked both stop levels and the stream ID. The shared ALU also compiled
+to Verilog with `RTL_FREEZE`. This combinational implementation has no
+measured area or post-synthesis clock frequency.
+
+### FlashDecode with native EXP_BF16
+
+The local fixture consumes precomputed scores and V, reduces KV blocks,
+merges partials and normalizes one output tile. Each interleaved configuration
+contains five `EXP_BF16` maps. The compiler emits three at C=1.
+With Auto at N=1,024 the graph drops from 43 maps to 28. The busiest directed
+XY link carries 8,320 data flits for 4,096 blocks, down from 12,288.
+This load alone rules out one block per cycle on the measured placement.
+
+**At N=1,024 the output interval falls from 3,070 to 2,576.5 cycles per
+invocation, a 19.2% throughput increase.** At N=256 the interval falls from
+767.25 to 704 cycles, an increase of 9.0% in throughput. The Auto factors
+are unchanged. Both comparisons use the same windows and simulation settings.
+
+| Blocks | C | Local II | Cycles per output | Output II per block | Batch cycles |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 | **4 (Auto)** | 5.000 | 176 | 5.500 | 2,981 |
+| 256 | 4 | 5.000 | 1,280 | 5.000 | 11,772 |
+| 256 | 8 | 3.000 | 768 | 3.000 | 7,837 |
+| 256 | **16 (Auto)** | 2.522–2.525 | 704 | 2.750 | 7,717 |
+| 256 | 32 | 2.323–4.620 | 1,408 | 5.500 | 13,349 |
+| 1,024 | 8 | 3.000 | 3,072 | 3.000 | 13,981 |
+| 1,024 | 16 | 2.514–2.515 | 2,576 | 2.516 | 12,358 |
+| 1,024 | **32 (Auto)** | 2.517 | 2,576.5 | 2.516 | 13,069 |
+| 1,024 | 64 | 2.520–2.521 | 3,756 | 3.668 | 18,097 |
+
+At N=1,024, C=16 matches Auto C=32 within half a cycle per output
+and finishes this batch 711 cycles sooner. C=8 needs 3 cycles per block.
+The model still predicts 1 cycle per block for C=32 before placement.
+Its score omits contention on the routed links. At N=256 the fastest
+measured setting is Auto C=16.
+
+Local II is the range of the three feedback ports' mean cycles per update
+over the central half of the blocks in interior invocations. Output II is
+the mean gap between normalized results divided by N. The windows span
+invocations 3–7 of eight at N=32 and 256, and 2–4 of four at N=1,024.
+The short 32-block run samples a buffered transient and cannot establish
+the sustained output rate over many invocations.
+
+Timing uses the cached four-bit Bluesim transport model with mock tensor
+I/O and real generator metadata. Its generated ALU Verilog matches the
+current four-bit build apart from the generation date. The separate 16-bit
+test above checks arithmetic. These results do not measure a full decoder
+or physical clock speed.
+
+### Reproducing the interval measurements
+
+Run the static fixtures with real generator metadata and the same Bluesim
+settings as above. The default 30,000-cycle limit covers most cases.
+The commands below increase it for the longer runs.
+
+```sh
+python scripts/benchmark_reductions.py --case flash --steps 32 --batch 8 --ii-window 3 7 --output /tmp/reduce-32-auto
+python scripts/benchmark_reductions.py --case flash --steps 256 --batch 8 \
+    --ii-window 3 7 --output /tmp/reduce-256-auto
+python scripts/benchmark_reductions.py --case flash --steps 1024 --batch 4 \
+    --ii-window 2 4 --output /tmp/reduce-1024-auto
+for c in 4 8 16 32; do
+    python scripts/benchmark_reductions.py --case flash --steps 256 --batch 8 \
+        --chunk-factor "$c" --ii-window 3 7 --output "/tmp/reduce-256-$c"
+done
+for c in 8 16 32 64; do
+    python scripts/benchmark_reductions.py --case flash --steps 1024 --batch 4 \
+        --chunk-factor "$c" --ii-window 2 4 --output "/tmp/reduce-1024-$c"
+done
+for c in 1 2 4 8 16; do
+    python scripts/benchmark_reductions.py --batch 40 --ii-window 17 37 \
+        --chunk-factor "$c" --output "/tmp/reduce-ii-$c" \
+        --case sum --case max --case prod --case sum+max --case flash --case scan
+done
+python scripts/benchmark_reductions.py --case flash --batch 128 \
+    --ii-window 97 117 --output /tmp/reduce-ii-auto
+python scripts/benchmark_reductions.py --case flash --batch 256 \
+    --ii-window 225 245 --max-cycles 55000 --output /tmp/reduce-ii-long
+python scripts/benchmark_reductions.py --case flash --batch 40 --chunk-factor 32 \
+    --ii-window 17 37 --max-cycles 68000 --output /tmp/reduce-ii-32
+python -m pytest -q tests/test_reduction_ii.py tests/test_unary_exp.py
+```
+
+The `ii` object in `summary.json` includes all invocation timestamps and the
+mean, minimum and maximum gaps in the selected window. Endpoints are one-based
+and inclusive. For example, 17 through 37 gives 20 differences. Window choice
+is explicit so the trace can be checked for warm-up, buffering and drain.
+
+The parser finds tensor I/O coordinates and port numbers in `PackedConfigs.bsv`.
+It counts only data tiles at the corresponding injection and acknowledgement
+sites in `VCInterconnect.bsv`. It checks tile counts on every tensor port.
+The trace requires `DEBUG_INTERCONNECT` enabled. The variable-length masked
+fixture has no fixed work per invocation and is excluded from this metric.
+
+### Earlier measurements with the Taylor expansion
+
+The following FlashDecode and masked results are retained from [revision 17fc4ec4b](https://github.com/const-antin/elasticy-chiplet/commit/17fc4ec4b14aec29afe4ec2b443ff0a9ed2c4815). Use the native exponential table above for the current branch.
+
 ### Steady-state II on long FlashDecode inputs
 
 **Lower II means higher throughput.** A step here consumes a score tile and a
@@ -288,50 +403,6 @@ At N=32 and C=32 each local context processes just one block. A single
 context then merges all 32 partials, with a measured output interval of
 **1,408 cycles**. This case illustrates why a one-cycle isolated PMU update
 does not guarantee one completed KV block per cycle in the placed graph.
-
-### Reproducing the interval measurements
-
-Run the static fixtures with real generator metadata and the same Bluesim
-settings as above. The default 30,000-cycle limit covers most cases.
-The commands below increase it for the longer runs.
-
-```sh
-python scripts/benchmark_reductions.py --case flash --steps 256 --batch 8 \
-    --ii-window 3 7 --output /tmp/reduce-256-auto
-python scripts/benchmark_reductions.py --case flash --steps 1024 --batch 4 \
-    --ii-window 2 4 --output /tmp/reduce-1024-auto
-for c in 4 8 16 32; do
-    python scripts/benchmark_reductions.py --case flash --steps 256 --batch 8 \
-        --chunk-factor "$c" --ii-window 3 7 --output "/tmp/reduce-256-$c"
-done
-for c in 8 16 32 64; do
-    python scripts/benchmark_reductions.py --case flash --steps 1024 --batch 4 \
-        --chunk-factor "$c" --ii-window 2 4 --output "/tmp/reduce-1024-$c"
-done
-for c in 1 2 4 8 16; do
-    python scripts/benchmark_reductions.py --batch 40 --ii-window 17 37 \
-        --chunk-factor "$c" --output "/tmp/reduce-ii-$c" \
-        --case sum --case max --case prod --case sum+max --case flash --case scan
-done
-python scripts/benchmark_reductions.py --case flash --batch 128 \
-    --ii-window 97 117 --output /tmp/reduce-ii-auto
-python scripts/benchmark_reductions.py --case flash --batch 256 \
-    --ii-window 225 245 --max-cycles 55000 --output /tmp/reduce-ii-long
-python scripts/benchmark_reductions.py --case flash --batch 40 --chunk-factor 32 \
-    --ii-window 17 37 --max-cycles 68000 --output /tmp/reduce-ii-32
-python -m pytest -q tests/test_reduction_ii.py
-```
-
-The `ii` object in `summary.json` includes all invocation timestamps and the
-mean, minimum and maximum gaps in the selected window. Endpoints are one-based
-and inclusive. For example, 17 through 37 gives 20 differences. Window choice
-is explicit so the trace can be checked for warm-up, buffering and drain.
-
-The parser finds tensor I/O coordinates and port numbers in `PackedConfigs.bsv`.
-It counts only data tiles at the corresponding injection and acknowledgement
-sites in `VCInterconnect.bsv`. It checks tile counts on every tensor port.
-The trace requires `DEBUG_INTERCONNECT` enabled. The variable-length masked
-fixture has no fixed work per invocation and is excluded from this metric.
 
 ### Total execution cycles per batch in placed Bluesim
 

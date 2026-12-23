@@ -4,6 +4,16 @@ import Types::*;
 import Vector::*;
 import Parameters::*;
 import Configs::*;
+import BF16Exp::*;
+
+// Compact timing payloads have no BF16 lanes. A full tile has 16 rows.
+function Tile expTile(Tile x);
+    Tile result = x;
+    if (valueOf(SizeOf#(Scalar)) == 16)
+        for (Integer i = 0; i < valueOf(SizeOf#(Tile))/256; i = i+1)
+            result[i*256+255:i*256] = bf16VectorExp(x[i*256+255:i*256]);
+    return result;
+endfunction
 
 // These integer metadata operations use the scalar payload in the low 64 bits.
 // Keep the numerical tensor ALU stubs independent of routing arithmetic.
@@ -40,6 +50,7 @@ function Tile computeTile(Tile x, Tile y, Opcode op);
    for (Integer i=0;i<16;i=i+1)
     result[i*256+255:i*256] = bf16VectorBinary(x[i*256+255:i*256],y[i*256+255:i*256],kind);
   end
+  EXP_BF16: result = expTile(x);
   ID: result = x;
   ADD_U64: begin
    Bit#(64) a = truncate(x); Bit#(64) b = truncate(y);
@@ -163,7 +174,8 @@ module mkALU(ALU);
     method Tile compute_unary(Tile x, Opcode opc);
         // Routing metadata must be computed even when tensor arithmetic is mocked.
         Tile result = x;
-        if (opc == MULTIHOT_TO_U64) begin
+        if (valueOf(SizeOf#(Scalar)) == 16 && opc == EXP_BF16) result = expTile(x);
+        else if (opc == MULTIHOT_TO_U64) begin
             Bit#(256) mask=truncate(x);
             UInt#(8) pos=0;
             Bit#(128) w128=mask[127:0]!=0 ? mask[127:0] : mask[255:128];

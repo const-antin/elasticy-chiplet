@@ -102,6 +102,13 @@ def measure(case, args):
     report = dict(case=case, design=design, requested=factor, chunks=int(decisions[0]),
                   final_ports=config.count("emit_final: True"),
                   pmu_rings=int(reservations[1]))
+    if case.removesuffix("-ordered") == "flash":
+        # One block weight, two local merge weights and two epilogue weights
+        # when interleaved. Check the emitted opcode, not just the input IR.
+        report["exp_maps"] = config.count("opc: EXP_BF16")
+        expected = 5 if report["chunks"] > 1 else 3
+        if report["exp_maps"] != expected:
+            raise ValueError(f"Expected {expected} EXP_BF16 maps, saw {report['exp_maps']}")
     if case == "masked" and report["chunks"] != 1:
         raise ValueError(f"Unexpected interleaving with runtime counts, see {log}")
     if factor is not None and report["chunks"] != factor:

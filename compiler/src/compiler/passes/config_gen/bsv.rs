@@ -310,9 +310,10 @@ pub fn emit_compute_union(c: &ComputeCfg) -> String {
                 assert!(constant.is_finite() && *constant >= 0.0 && *constant <= 65535.0 && constant.fract() == 0.0,
                     "Scalar routing immediate must fit an unsigned 16-bit integer");
                 format!("tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ opc: {}, input_idx: {}, output_idx: {}, constant: 32'h{:08x} }})", opc_tok, bsv_i32(*input_idx), bsv_i32(*output_idx), *constant as u16)
+            } else if opc_tok == "EXP_BF16" {
+                format!("tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ opc: EXP_BF16, input_idx: {}, output_idx: {}, constant: 0 }})", bsv_i32(*input_idx), bsv_i32(*output_idx))
             } else {
-                // Numerical ALUs intentionally remain stubs. Only routing
-                // metadata needs executable opcodes and integer immediates.
+                // Leave unsupported numerical operations on the timing stub.
                 format!("tagged Valid (tagged Tag_UnaryMap UnaryMapConfig {{ input_idx: {}, output_idx: {} }})", bsv_i32(*input_idx), bsv_i32(*output_idx))
             }
         },

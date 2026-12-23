@@ -58,7 +58,7 @@ fn parsed_softplus_downtiles_and_completes_structural_dfsim() {
     let reader = graph.iter().find_map(|n| n.as_any().downcast_ref::<AddressReader>()).unwrap();
     assert_eq!(compiler::compiler::df::operators::linear_address_reader_tile_count(
         &reader.out_shape_tiled, 1), 6);
-    let graph = compiler::compiler::passes::rewrites::exp_taylor_pass::ExpToTaylorPass::run(graph);
+    let graph = compiler::compiler::passes::rewrites::softplus_taylor_pass::SoftplusTaylorPass::run(graph);
     let mut builder = dam::simulation::ProgramBuilder::default();
     attach_prepack_df_simulation(&mut builder, &graph, PrepackDfSimConfig::default()).unwrap();
     assert!(run_prepack_df_simulation(builder).unwrap().is_some());
@@ -75,12 +75,12 @@ fn softplus_lowers_to_softplus_bf16_opcode() {
 #[test]
 fn taylor_pass_lowers_softplus_preserving_shape_and_context() {
     use compiler::{step_perf_parser::parse_to_nodes_graph,
-        compiler::{graph::nodes::Map, passes::{rewrites::exp_taylor_pass::ExpToTaylorPass,
+        compiler::{graph::nodes::Map, passes::{rewrites::softplus_taylor_pass::SoftplusTaylorPass,
             config_gen::config::opcode_tok}}};
     let graph = parse_to_nodes_graph(&softplus_program());
     let source = graph.iter().find_map(|n| n.as_any().downcast_ref::<Map>()).unwrap();
     let shape = source.tile_size.clone();
-    let graph = ExpToTaylorPass::run(graph);
+    let graph = SoftplusTaylorPass::run(graph);
     let maps: Vec<_> = graph.iter().filter_map(|n| n.as_any().downcast_ref::<Map>()).collect();
     assert!(maps.len() > 1, "Softplus must expand into elementary arithmetic");
     for map in maps {
@@ -95,14 +95,14 @@ fn softplus_taylor_polynomial_and_metadata() {
     use std::collections::HashMap;
     use compiler::{step_perf_parser::parse_to_nodes_graph,
         compiler::{graph::{nodes::{Map, Broadcast, Node}, function::{BaseOp, Operation, Value}},
-        passes::rewrites::exp_taylor_pass::ExpToTaylorPass}};
+        passes::rewrites::softplus_taylor_pass::SoftplusTaylorPass}};
     let graph = parse_to_nodes_graph(&softplus_program());
     let mut original = graph.iter().find_map(|n| n.as_any().downcast_ref::<Map>()).unwrap().clone();
     original.meta.context = Some(7);
     let input = original.inputs[0];
     let output = original.output;
     let shape = original.tile_size.clone();
-    let lowered = ExpToTaylorPass::run(vec![Box::new(original) as Box<dyn Node>]);
+    let lowered = SoftplusTaylorPass::run(vec![Box::new(original) as Box<dyn Node>]);
     for node in &lowered {
         assert_eq!(node.get_meta().context, Some(7));
         assert_eq!(node.get_tile_size(), shape);

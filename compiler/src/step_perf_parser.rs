@@ -11,7 +11,7 @@ use crate::compiler::graph::tile::{to_symbolic, SymTileDim};
 use crate::compiler::scalar::Scalar;
 
 use crate::compiler::passes::{
-    rewrites::broadcast_to_tree::BroadcastToTreePass, downtiler::Downtiler, rewrites::exp_silu_pass::SiluToExpPass, rewrites::exp_taylor_pass::ExpToTaylorPass, rewrites::partition_to_tree::PartitionToTreePass, rewrites::reassemble_to_tree::ReassembleToTreePass
+    rewrites::broadcast_to_tree::BroadcastToTreePass, downtiler::Downtiler, rewrites::exp_silu_pass::SiluToExpPass, rewrites::softplus_taylor_pass::SoftplusTaylorPass, rewrites::partition_to_tree::PartitionToTreePass, rewrites::reassemble_to_tree::ReassembleToTreePass
 };
 
 use dam::channel::ChannelID;
@@ -287,7 +287,7 @@ mod chiplet_metadata_tests {
         let nodes = SiluToExpPass::run(vec![Box::new(node) as Box<dyn Node>]);
         assert!(nodes.len() > 1);
         for n in &nodes { assert_eq!(n.get_meta().chiplet_placement, Some(ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 })); }
-        let nodes = ExpToTaylorPass::run(nodes);
+        let nodes = SoftplusTaylorPass::run(nodes);
         for n in nodes { assert_eq!(n.get_meta().chiplet_placement, Some(ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 })); }
     }
 
@@ -3472,9 +3472,9 @@ pub fn prepare_graph_for_packing(file_name: &str) -> NodeVec {
     nodes = crate::compiler::passes::rewrites::reduce_lower::lower_program(nodes, physical_tile_size).0;
     nodes = Downtiler::downtile(nodes, physical_tile_size);
 
-    // Cleanup passes: replace silu/exp with Taylor expansions
+    // Decompose SiLU using native Exp. Only Softplus uses a polynomial.
     nodes = SiluToExpPass::run(nodes);
-    nodes = ExpToTaylorPass::run(nodes);
+    nodes = SoftplusTaylorPass::run(nodes);
 
     // Reduce high fan-out/fan-in to tree structures
     let max_fan = 3;
@@ -4518,7 +4518,7 @@ op_type: Some(op_type),
         let mut nodes = Downtiler::downtile(nodes, physical_tile_size);
 
         nodes = SiluToExpPass::run(nodes);
-        nodes = ExpToTaylorPass::run(nodes);
+        nodes = SoftplusTaylorPass::run(nodes);
         let max_fan = 3;
         nodes = PartitionToTreePass::run(nodes, max_fan);
         nodes = ReassembleToTreePass::run(nodes, max_fan);
@@ -4631,7 +4631,7 @@ op_type: Some(op_type),
         let mut nodes = Downtiler::downtile(nodes, physical_tile_size);
 
         nodes = SiluToExpPass::run(nodes);
-        nodes = ExpToTaylorPass::run(nodes);
+        nodes = SoftplusTaylorPass::run(nodes);
         let max_fan = 3;
         nodes = PartitionToTreePass::run(nodes, max_fan);
         nodes = ReassembleToTreePass::run(nodes, max_fan);
@@ -4894,7 +4894,7 @@ op_type: Some(op_type),
         let mut nodes = Downtiler::downtile(nodes, physical_tile_size);
 
         nodes = SiluToExpPass::run(nodes);
-        nodes = ExpToTaylorPass::run(nodes);
+        nodes = SoftplusTaylorPass::run(nodes);
         let max_fan = 3;
         nodes = PartitionToTreePass::run(nodes, max_fan);
         nodes = ReassembleToTreePass::run(nodes, max_fan);
@@ -5332,7 +5332,7 @@ op_type: Some(op_type),
 
         // Cleanup passes
         nodes = SiluToExpPass::run(nodes);
-        nodes = ExpToTaylorPass::run(nodes);
+        nodes = SoftplusTaylorPass::run(nodes);
         let max_fan = 3;
         nodes = PartitionToTreePass::run(nodes, max_fan);
         nodes = ReassembleToTreePass::run(nodes, max_fan);

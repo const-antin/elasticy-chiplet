@@ -25,7 +25,7 @@ use compiler::compiler::passes::{
     rewrites::eager_merge_to_tree::EagerMergeToTreePass,
     rewrites::eliminate_singleton_broadcast::EliminateSingletonBroadcastPass,
     rewrites::exp_silu_pass::SiluToExpPass,
-    rewrites::exp_taylor_pass::ExpToTaylorPass,
+    rewrites::softplus_taylor_pass::SoftplusTaylorPass,
     packing::{run_packing_for_phases, write_packing_dot, write_packing_summary},
     rewrites::partition_to_tree::PartitionToTreePass,
     placer::{self},
@@ -134,7 +134,7 @@ fn run_pipeline(
         nodes = compiler::compiler::passes::rewrites::fold_static_token_loops::fold_static_token_loops(nodes);
 
         nodes = SiluToExpPass::run(nodes);
-        nodes = ExpToTaylorPass::run(nodes);
+        nodes = SoftplusTaylorPass::run(nodes);
         let max_fan = 3;
         nodes = PartitionToTreePass::run(nodes, max_fan);
         nodes = ReassembleToTreePass::run(nodes, max_fan);
