@@ -90,10 +90,6 @@ fn tile_fold_count(tile: &[SymTileDim; 2], phys: usize) -> usize {
     (dim_fold(&tile[0]) * dim_fold(&tile[1])).max(1)
 }
 
-fn next_pow2(n: usize) -> usize {
-    n.max(1).next_power_of_two()
-}
-
 /// Analytically choose the static chunk factor `C*` and `feedback_buffer` for a
 /// temporal [`nodes::Reduce`].
 pub fn choose_chunk_factor(
@@ -129,25 +125,20 @@ pub fn choose_chunk_factor(
         for c in (1..=c_cap).filter(|c| n_tiles % c == 0) {
             let l = loop_lat(c) as f64;
             let t_step = (t_ff as f64).max(l / c as f64);
-            let padded_steps = ((n_tiles + c - 1) / c) * c;
             let merge = if c > 1 {
                 (cfg.merge_fixed_latency + cfg.merge_cycles_per_tile * c * s_max) as f64
             } else {
                 0.0
             };
-            let cost = padded_steps as f64 * t_step + merge;
+            let cost = n_tiles as f64 * t_step + merge;
             if cost + 1e-9 < best.1 {
                 best = (c, cost);
             }
         }
         (best.0, Some(best.1))
     } else {
-        // Dynamic/unknown sequence length: pick smallest power-of-two hiding loop latency.
-        let l = cfg.loop_latency_no_buf;
-        let c_lat = (l + t_ff - 1) / t_ff;
-        let c = next_pow2(c_lat).min(c_cap);
-        let c = if c > c_cap { c_cap } else { c.max(1) };
-        (c, None)
+        // An unknown count cannot guarantee equal trip counts across contexts.
+        (1, None)
     };
 
     let fb = needs_buf(best_c);
@@ -216,15 +207,13 @@ pub fn choose_reduce_chunking(
         if r.body.arity() > 1 && r.feedback_buffer.is_none() {
             r.feedback_buffer = Some(true);
         }
+        if matches!(r.chunking, ReduceChunking::Auto)
+            && (!r.body.associative || !r.body.commutative)
+        {
+            r.chunking = ReduceChunking::Static(1);
+        }
         match r.chunking {
             ReduceChunking::Auto => {
-                if !r.body.associative || !r.body.commutative {
-                    r.chunking = ReduceChunking::Static(1);
-                    if r.feedback_buffer.is_none() {
-                        r.feedback_buffer = Some(false);
-                    }
-                    continue;
-                }
                 let (c, fb, mut dec) = choose_chunk_factor(
                     &folds,
                     r.seq_tiles_hint,
@@ -817,14 +806,14 @@ mod tests {
         assert_eq!(c_short, 1);
 
         // Long sequence (N=128), GPT-OSS shape (R=8, d=64 -> S_O=4, T_ff=4):
-        // L=17, T_ff=4 -> C_lat = ceil(17/4) = 5 -> C=8 gives full utilization.
+        // Compare overlap against the cost of the serial epilogue.
         let (c_long, fb_long, _) = choose_chunk_factor(&[1, 1, 4], Some(128), Some(4), None, &cfg);
         assert!(c_long >= 4 && c_long <= 16, "unexpected C*={c_long}");
         assert_eq!(fb_long, 4 * c_long > cfg.net_credit_depth);
 
-        // Unknown/dynamic sequence length: picks power-of-two hiding loop latency.
+        // No padding contract for a runtime count.
         let (c_dyn, _, _) = choose_chunk_factor(&[1, 1, 4], None, Some(4), None, &cfg);
-        assert_eq!(c_dyn, 8);
+        assert_eq!(c_dyn, 1);
     }
 
     #[test]

@@ -1,6 +1,5 @@
-//! End-to-end verification and performance benchmark for canonical `Reduce`
-//! lowering, `t_st`-free `Select.emit_final`, `PMU_SCAN` packing, and DAM
-//! cycle-level e2e execution (Baseline `Scan`+`TakeLast` vs Canonical `Reduce`).
+//! Synthetic lowering and DAM dataflow fixtures. These tests construct Rust
+//! nodes directly. Use the STeP benchmark for placed Bluesim cycle counts.
 
 use std::collections::HashMap;
 use std::time::Instant;
@@ -143,7 +142,7 @@ fn bench_lowering_and_verify_pmu_scan_packing() {
             None,
         ),
         (
-            "Dynamic Auto(N=?)",
+            "No length hint",
             [16, 64],
             None,
             ReduceChunking::Auto,
@@ -152,7 +151,7 @@ fn bench_lowering_and_verify_pmu_scan_packing() {
     ];
 
     for (label, o_shape, seq_hint, chunking, fb_hint) in cases {
-        // Warmup + 20-iter timing for stable microsecond measurement.
+        // 20-iteration timing for stable microsecond measurement.
         let iters = 20usize;
         let mut last_graph = Vec::new();
         let mut last_report = Default::default();
@@ -228,7 +227,10 @@ fn bench_lowering_and_verify_pmu_scan_packing() {
             fitted_pmu_scan += 1;
 
             // Also verify BSV PackedConfigs codegen succeeds for every PMU_SCAN group!
-            let dir = format!("/tmp/reduce_pmu_scan_check_{scc_idx}");
+            let dir = std::env::temp_dir()
+                .join(format!("reduce_pmu_scan_{}_{scc_idx}", std::process::id()))
+                .to_string_lossy()
+                .into_owned();
             std::fs::create_dir_all(&dir).unwrap();
             let group = (
                 "PMU_SCAN".to_string(),
@@ -248,6 +250,10 @@ fn bench_lowering_and_verify_pmu_scan_packing() {
         }
 
         let dec = &last_report.decisions[0];
+        if seq_hint.is_none() {
+            assert_eq!(dec.chosen_chunks, 1);
+            assert!(dec.estimated_cycles.is_none());
+        }
         if dec.feedback_buffer {
             assert_eq!(
                 fitted_pmu_scan, 3,
@@ -1144,14 +1150,18 @@ fn verify_numerics_and_bench_e2e_cycles() {
         }
         println!("Multi-invocation (1, 17, 33-neg) C={chunks}: PASS in {cyc} cycles (t_st=0)");
     }
+}
 
-    // Auto-chunking sanity check
+#[test]
+fn choose_only_equal_length_contexts() {
     let cfg = ChunkingModelConfig::default();
-    let (c_star, fb, dec) = choose_chunk_factor(&[1, 1, 4], Some(128), Some(4), None, &cfg);
-    println!(
-        "Auto-chunking GPT-OSS (N=128, S_O=4, T_ff=4): C*={c_star}, feedback_buffer={fb}, est_cycles={:.1}",
-        dec.estimated_cycles.unwrap()
-    );
+    // Coupled states use buffered feedback in the production pass.
+    let choose = |n| choose_chunk_factor(&[1, 1, 4], n, Some(4), Some(true), &cfg);
+    assert_eq!(choose(Some(128)).0, 8);
+    assert_eq!(choose(Some(127)).0, 1);
+    let (c, _, decision) = choose(None);
+    assert_eq!(c, 1);
+    assert!(decision.estimated_cycles.is_none());
 }
 
 // ============================================================================

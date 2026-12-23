@@ -1415,7 +1415,7 @@ mod tests {
     /// the meta unit routes no second output.
     #[test]
     fn emit_select_meta_without_index_port_is_invalid() {
-        let (cfg, _) = emit_meta_union(&MetaCfg::SelectMeta { static_scan: None,
+        let (cfg, _) = emit_meta_union(&MetaCfg::SelectMeta { static_scan: None, emit_final: false,
             trigger_input_idx: 2, ctr_max_input_idx: 1, feedback_input_idx: 0,
             output_idx: 0, init_value: 0, init_st: 1, init_t_st: 0,
             num_contexts: 2, index_output_idx: None,
@@ -1428,7 +1428,7 @@ mod tests {
 
     #[test]
     fn emit_select_meta_full_256_contexts() {
-        let (cfg,_) = emit_meta_union(&MetaCfg::SelectMeta { static_scan: None,
+        let (cfg,_) = emit_meta_union(&MetaCfg::SelectMeta { static_scan: None, emit_final: false,
             trigger_input_idx:2, ctr_max_input_idx:1, feedback_input_idx:0,
             output_idx:0, init_value:0, init_st:1, init_t_st:0,
             num_contexts:256, index_output_idx:None,
@@ -1438,7 +1438,7 @@ mod tests {
 
     #[test]
     fn emit_select_meta_with_index_port_emits_valid_lane() {
-        let (cfg, _) = emit_meta_union(&MetaCfg::SelectMeta { static_scan: None,
+        let (cfg, _) = emit_meta_union(&MetaCfg::SelectMeta { static_scan: None, emit_final: false,
             trigger_input_idx: 2, ctr_max_input_idx: 1, feedback_input_idx: 0,
             output_idx: 0, init_value: 0, init_st: 1, init_t_st: 0,
             num_contexts: 2, index_output_idx: Some(3),

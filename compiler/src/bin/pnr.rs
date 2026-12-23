@@ -109,30 +109,6 @@ fn run_pipeline(
         } else { declared_phases.clone() };
         push_straddling_broadcast_to_consumer(&mut nodes, &placeholder_phases);
 
-        // [T1] Buffer reduce-and-re-expand reconvergences BEFORE downtiling.
-        // It has to be here, not later: the BSV codegen wants a 4-channel
-        // Bufferize (data in / token out / token req / data out), and that form
-        // is what the downtiler BUILDS from a 2-channel Bufferize + Streamify
-        // pair. Inserting post-downtile leaves the choice between a
-        // codegen-incompatible 2-channel node (`index out of bounds: len is 1
-        // but the index is 1` in codegen_config) and the inlined-streamify form,
-        // whose self-contained token loop overflows the per-group port budget
-        // ("needs at least 5 simultaneously-live lanes" vs usable_ports=4).
-        // Pre-downtile the pair expands exactly as the equivalent STeP-level fix
-        // does, and rank is the logical 1 (one logical tile) rather than 3.
-        // Opt out with HWSIM_NO_RECONV_BUFFER to reproduce the deadlock.
-        // OPT-IN: at 7+ sites this overflows the per-group port budget
-        // ("needs at least 5 simultaneously-live lanes" vs usable_ports=4).
-        // The equivalent STeP-level fix in qkv_gen.py::rms_norm covers the 4
-        // dominant sites and places cleanly, so that is the default path.
-
-        // GH#3 [T5] ragged-mask scan-fold slack, pre-downtile variant.
-        // MEASURED NOT TO PLACE on the decode layer: the packer groups the
-        // 4-channel fused node with neighbours and port assignment panics
-        // ("out-degree 5 exceeds usable_ports=4", groups 16/91/92/13). The
-        // working path is the packed-level fresh-group splice behind
-        // HWSIM_BUFFER_SCAN_FOLD (see phased_pnr.rs). Kept for comparison.
-
         let (lowered_nodes, reduce_report) =
             compiler::compiler::passes::rewrites::reduce_lower::lower_program(nodes, physical_tile_size);
         if reduce_report.reduces_lowered > 0 {
@@ -143,6 +119,13 @@ fn run_pipeline(
                 reduce_report.nodes_before,
                 reduce_report.nodes_after,
                 reduce_report.elapsed.as_secs_f64() * 1e3,
+            );
+        }
+        for decision in &reduce_report.decisions {
+            println!(
+                "Reduce {}: C={} max_field_tiles={} feedback_buffer={} estimated_cycles={:?}",
+                decision.node_id, decision.chosen_chunks, decision.max_state_tiles,
+                decision.feedback_buffer, decision.estimated_cycles,
             );
         }
         nodes = lowered_nodes;

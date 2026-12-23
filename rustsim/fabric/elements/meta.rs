@@ -2046,6 +2046,7 @@ mod tests {
             let mut sim = Simulation::new();
             let (unit, inputs, outputs) = build_wide(&mut sim, 16);
             unit.reconfigure(Some(Cfg::Select(SelectConfig {
+                emit_final: false,
                 trigger_input_idx: 0,
                 ctr_max_input_idx: 1,
                 feedback_input_idx: 2,
@@ -2084,6 +2085,7 @@ mod tests {
             let mut sim = Simulation::new();
             let (unit, inputs, outputs) = build_wide(&mut sim, 16);
             unit.reconfigure(Some(Cfg::Select(SelectConfig {
+                emit_final: false,
                 trigger_input_idx: 0,
                 ctr_max_input_idx: 1,
                 feedback_input_idx: 2,
@@ -2117,6 +2119,7 @@ mod tests {
             let mut sim = Simulation::new();
             let (unit, inputs, outputs) = build_wide(&mut sim, 16);
             unit.reconfigure(Some(Cfg::Select(SelectConfig {
+                emit_final: false,
                 trigger_input_idx: 0,
                 ctr_max_input_idx: 1,
                 feedback_input_idx: 2,
@@ -2161,6 +2164,7 @@ mod tests {
             let mut sim = Simulation::new();
             let (unit, inputs, outputs) = build_wide(&mut sim, 16);
             unit.reconfigure(Some(Cfg::Select(SelectConfig {
+                emit_final: false,
                 trigger_input_idx: 0,
                 ctr_max_input_idx: 1,
                 feedback_input_idx: 2,
@@ -2210,6 +2214,7 @@ mod tests {
             let mut sim = Simulation::new();
             let (unit, inputs, outputs) = build_wide(&mut sim, 32);
             unit.reconfigure(Some(Cfg::Select(SelectConfig {
+                emit_final: false,
                 trigger_input_idx: 0,
                 ctr_max_input_idx: 1,
                 feedback_input_idx: 2,
@@ -2249,6 +2254,7 @@ mod tests {
             let mut sim = Simulation::new();
             let (unit, inputs, outputs) = build_wide(&mut sim, 32);
             unit.reconfigure(Some(Cfg::Select(SelectConfig {
+                emit_final: false,
                 trigger_input_idx: 0,
                 ctr_max_input_idx: 1,
                 feedback_input_idx: 2,
@@ -2345,6 +2351,7 @@ mod tests {
                 gid(),
             ));
             unit.reconfigure(Some(Cfg::Select(SelectConfig {
+                emit_final: false,
                 trigger_input_idx: 0,
                 ctr_max_input_idx: 1,
                 feedback_input_idx: 2,

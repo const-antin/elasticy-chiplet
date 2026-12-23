@@ -703,277 +703,6 @@ fn scan_with_multi_physical_tile_state_lowers_with_contexts_and_runs_in_df_sim()
     );
 }
 
-/// Flash-decoding chunking (`Scan.chunk_factor = C`) through the real
-/// `visit_scan` lowering: a single-tile state (`[4,4]` at hw=4, tile fold
-/// 1) with `chunk_factor = 4` and a per-chunk trip count of 3 over a
-/// 12-long scanned axis. Asserts the three invariants the chunked design
-/// rests on (mirroring the multi-physical tile test above, whose context
-/// machinery chunking reuses):
-///
-/// 1. the lowered `Select` carries `num_contexts = 4` (one per chunk,
-///    multiplying the state's tile fold of 1);
-/// 2. trigger `Counter` max and `ctr` `Literal` count both equal
-///    `compute_scan_invocations`' `outer x tile_fold x chunk_factor`
-///    = `1 x 1 x 4 = 4`, while the ctr `Literal`'s VALUE stays the
-///    per-chunk trip count (3) — the `chunk_factor` contract;
-/// 3. the scanned stream is untouched (12 tiles, natural order): strided
-///    dealing means `Select`'s round-robin `arrival mod 4` context
-///    assignment IS the chunk assignment, with no restructuring nodes.
-///
-/// Numeric correctness of chunked recurrences + the merge epilogue is
-/// asserted with real arithmetic in
-/// `hwsim-df/flash_decoding_numeric_test.rs`; this dispatcher stubs
-/// computation, so here the run proves the lowered counts drain.
-#[test]
-fn scan_with_chunk_factor_lowers_with_chunk_contexts_and_runs_in_df_sim() {
-    use crate::compiler::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
-    use crate::compiler::graph::nodes::{AddressReader, Counter, Literal, Node, Printer, Scan, Select};
-    use crate::compiler::graph::tile::SymTileDim;
-    use crate::compiler::passes::downtiler::Downtiler;
-    use crate::compiler::scalar::Scalar;
-    use dam::channel::ChannelID;
-
-    // [4,4] logical state at hw=4: tile fold 1 — contexts come from
-    // chunking alone here.
-    let tile = [SymTileDim::Static(4), SymTileDim::Static(4)];
-    let chunk_factor = 4usize;
-    let per_chunk = 3usize;
-    // The scanned axis carries the FULL sequence: C x per-chunk tiles.
-    let stream_shape = vec![SymTileDim::Static(chunk_factor * per_chunk)];
-
-    let input1_out = ChannelID::new();
-    let ctr_out = ChannelID::new();
-    let scan_out = ChannelID::new();
-    let scan_out_prior = ChannelID::new();
-
-    let input1 = AddressReader::new_with_tile_size(
-        input1_out, 0, tile.clone(),
-        stream_shape.clone(), stream_shape.clone(), stream_shape.clone(),
-        false, Scalar::FP32(0.0),
-    );
-    // ctr VALUE = per-chunk trip count (whoever sets chunk_factor divides;
-    // see the field's doc).
-    let ctr_reader = Literal::new_with_tile_size(
-        crate::compiler::graph::tile::Tile::from_scalar(Scalar::U32(per_chunk as u32)),
-        ctr_out,
-        tile.clone(),
-    );
-
-    let mut scan = Scan::new_with_loop_fields(
-        input1_out,
-        ctr_out,
-        scan_out,
-        scan_out_prior,
-        TypelessFunction {
-            operations: vec![(
-                Operation::Max(
-                    BaseOp::Variable(0, ValueType::Float),
-                    BaseOp::Variable(1, ValueType::Float),
-                ),
-                vec![0],
-            )],
-            n_inputs: 2,
-            n_outputs: 1,
-        },
-        Some(crate::compiler::graph::nodes::SelectInit {
-            value: crate::compiler::scalar::Scalar::FP32(0.0),
-            st: 1,
-            t_st: 0,
-        }),
-        per_chunk,
-        None,
-        None,
-        true,
-        Some(tile.clone()),
-    );
-    scan.meta.out_shape = Some(stream_shape.clone());
-    scan.chunk_factor = chunk_factor;
-
-    let printer = Printer::new_with_tile_size(scan_out, tile.clone());
-    let printer_prior = Printer::new_with_tile_size(scan_out_prior, tile.clone());
-
-    let graph: Vec<Box<dyn Node>> = vec![
-        Box::new(input1),
-        Box::new(ctr_reader),
-        Box::new(scan),
-        Box::new(printer),
-        Box::new(printer_prior),
-    ];
-
-    let downtiled = Downtiler::downtile(graph, 4);
-
-    // (1) One Select, one context per chunk.
-    let selects: Vec<&Select> = downtiled
-        .iter()
-        .filter_map(|n| n.as_any().downcast_ref::<Select>())
-        .collect();
-    assert_eq!(selects.len(), 1, "Scan should lower into exactly one Select node");
-    assert_eq!(
-        selects[0].num_contexts, 4,
-        "chunk_factor=4 on a single-physical tile state must give Select 4 contexts"
-    );
-
-    // (2) Trigger and ctr_max cardinalities are outer x tile_fold x
-    // chunk_factor = 1 x 1 x 4; the ctr Literal's value stays per-chunk.
-    let counters: Vec<&Counter> = downtiled
-        .iter()
-        .filter_map(|n| n.as_any().downcast_ref::<Counter>())
-        .collect();
-    assert_eq!(counters.len(), 1, "visit_scan synthesizes exactly one trigger Counter");
-    assert_eq!(counters[0].max, 4, "trigger count must be outer(1) x fold(1) x chunks(4)");
-    let literals: Vec<&Literal> = downtiled
-        .iter()
-        .filter_map(|n| n.as_any().downcast_ref::<Literal>())
-        .collect();
-    assert_eq!(literals.len(), 1);
-    assert_eq!(literals[0].count, 4, "ctr_max deliveries must match the trigger count");
-    assert_eq!(
-        literals[0].value,
-        crate::compiler::graph::tile::Tile::from_scalar(Scalar::U32(per_chunk as u32)),
-        "ctr_max VALUE must stay the per-chunk trip count"
-    );
-
-    // (3) The scanned stream is untouched: the reader still walks the flat
-    // 12-long axis (fold axes of a single-physical tile state append [1, 1]).
-    let readers: Vec<&AddressReader> = downtiled
-        .iter()
-        .filter_map(|n| n.as_any().downcast_ref::<AddressReader>())
-        .collect();
-    assert_eq!(readers.len(), 1);
-    assert_eq!(
-        readers[0].out_shape_tiled,
-        vec![SymTileDim::Static(12), SymTileDim::Static(1), SymTileDim::Static(1)],
-        "chunking must not restructure the scanned stream"
-    );
-
-    assert_no_panics(
-        "scan_with_chunk_factor_lowers_with_chunk_contexts_and_runs_in_df_sim",
-        move || {
-            run_example(
-                "scan_chunk_factor_downtiled",
-                downtiled,
-                RunOpts::default(),
-            );
-        },
-    );
-}
-
-/// Chunking composes with multi-physical tile state folds: the same `[8,4]`
-/// state at hw=4 as the multi-physical tile test (tile fold 2) with
-/// `chunk_factor = 3` must produce `2 x 3 = 6` contexts, with trigger/ctr
-/// cardinalities to match, and still drain. This is the exact shape the
-/// chunked O-ring of the FA decode cascade will have (state folds along
-/// head-dim x chunks along the KV axis).
-#[test]
-fn scan_chunk_factor_composes_with_multi_physical_tile_state_and_runs_in_df_sim() {
-    use crate::compiler::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
-    use crate::compiler::graph::nodes::{Counter, Literal, Node, Printer, Scan, Select};
-    use crate::compiler::graph::nodes::AddressReader;
-    use crate::compiler::graph::tile::SymTileDim;
-    use crate::compiler::passes::downtiler::Downtiler;
-    use crate::compiler::scalar::Scalar;
-    use dam::channel::ChannelID;
-
-    // [8,4] logical state at hw=4: col fold 2, row fold 1 -> tile fold 2.
-    let tile = [SymTileDim::Static(8), SymTileDim::Static(4)];
-    let chunk_factor = 3usize;
-    let per_chunk = 2usize;
-    let stream_shape = vec![SymTileDim::Static(chunk_factor * per_chunk)];
-
-    let input1_out = ChannelID::new();
-    let ctr_out = ChannelID::new();
-    let scan_out = ChannelID::new();
-    let scan_out_prior = ChannelID::new();
-
-    let input1 = AddressReader::new_with_tile_size(
-        input1_out, 0, tile.clone(),
-        stream_shape.clone(), stream_shape.clone(), stream_shape.clone(),
-        false, Scalar::FP32(0.0),
-    );
-    let ctr_reader = Literal::new_with_tile_size(
-        crate::compiler::graph::tile::Tile::from_scalar(Scalar::U32(per_chunk as u32)),
-        ctr_out,
-        tile.clone(),
-    );
-
-    let mut scan = Scan::new_with_loop_fields(
-        input1_out,
-        ctr_out,
-        scan_out,
-        scan_out_prior,
-        TypelessFunction {
-            operations: vec![(
-                Operation::Add(
-                    BaseOp::Variable(0, ValueType::Float),
-                    BaseOp::Variable(1, ValueType::Float),
-                ),
-                vec![0],
-            )],
-            n_inputs: 2,
-            n_outputs: 1,
-        },
-        Some(crate::compiler::graph::nodes::SelectInit {
-            value: crate::compiler::scalar::Scalar::FP32(0.0),
-            st: 1,
-            t_st: 0,
-        }),
-        per_chunk,
-        None,
-        None,
-        true,
-        Some(tile.clone()),
-    );
-    scan.meta.out_shape = Some(stream_shape.clone());
-    scan.chunk_factor = chunk_factor;
-
-    let printer = Printer::new_with_tile_size(scan_out, tile.clone());
-    let printer_prior = Printer::new_with_tile_size(scan_out_prior, tile.clone());
-
-    let graph: Vec<Box<dyn Node>> = vec![
-        Box::new(input1),
-        Box::new(ctr_reader),
-        Box::new(scan),
-        Box::new(printer),
-        Box::new(printer_prior),
-    ];
-
-    let downtiled = Downtiler::downtile(graph, 4);
-
-    let selects: Vec<&Select> = downtiled
-        .iter()
-        .filter_map(|n| n.as_any().downcast_ref::<Select>())
-        .collect();
-    assert_eq!(selects.len(), 1);
-    assert_eq!(
-        selects[0].num_contexts, 6,
-        "tile fold 2 x chunk_factor 3 must give Select 6 contexts"
-    );
-
-    let counters: Vec<&Counter> = downtiled
-        .iter()
-        .filter_map(|n| n.as_any().downcast_ref::<Counter>())
-        .collect();
-    assert_eq!(counters.len(), 1);
-    assert_eq!(counters[0].max, 6, "trigger count = outer(1) x fold(2) x chunks(3)");
-    let literals: Vec<&Literal> = downtiled
-        .iter()
-        .filter_map(|n| n.as_any().downcast_ref::<Literal>())
-        .collect();
-    assert_eq!(literals.len(), 1);
-    assert_eq!(literals[0].count, 6, "ctr_max deliveries must match the trigger count");
-
-    assert_no_panics(
-        "scan_chunk_factor_composes_with_multi_physical_tile_state_and_runs_in_df_sim",
-        move || {
-            run_example(
-                "scan_chunk_factor_multi_physical_tile_downtiled",
-                downtiled,
-                RunOpts::default(),
-            );
-        },
-    );
-}
-
 /// A multi-physical tile `Scan` where one fold operand is BROADCAST against the
 /// carried state -- the cascade's `[32,1]` rescale against a `[32,64]` O
 /// state, shrunk to `[4,1]` against `[4,8]` at hw=4 (S = 2, folding along
@@ -2145,41 +1874,13 @@ fn counter_2d_survives_downtiling_with_both_ports_rewired() {
     );
 }
 
-/// Run the flash-decode chunked-cascade FIXTURE (the same protobuf
-/// `step_perf_parser::test::flash_decode_chunked_cascade_compiles_to_bsv`
-/// compiles to Bluespec) through the prepack DF sim, and report the TILE COUNT
-/// on every channel.
-///
-/// Why: on real Bluesim that fixture drains at one invocation and deadlocks at
-/// two or more, with the merge's `Sub` starved (see
-/// FLASH_DECODE_DEBUG_STATUS.md). The two candidate explanations -- the
-/// `Accum(accum_rank)` reducing across invocation boundaries instead of within
-/// one, versus a pure buffering-capacity deadlock -- differ in an OBSERVABLE
-/// way: under the first, the `Accum`'s output channel carries 1 tile where the
-/// reconvergent fast path carries `B * C`. Counting channels here settles it in
-/// seconds instead of a 90-second Bluesim replay that can only show a hang.
-///
-/// Regenerate the protobuf at a given batch first:
-/// ```text
-/// cd step_tl && FD_SCANS=7 PYTHONPATH=src:src/proto python3.11 \
-///   tests/test_flash_decode_chunked_cascade.py 2 6
-/// cargo test --lib flash_decode_fixture_df_sim_channel_counts -- --nocapture
-/// ```
+/// Trace a freshly exported graph using the production Reduce lowering.
 #[test]
+#[ignore = "set FD_PB to the path of a current STeP protobuf"]
 fn flash_decode_fixture_df_sim_channel_counts() {
     use crate::compiler::passes::downtiler::Downtiler;
-    use crate::step_perf_parser::load_graph_before_downtile;
-
-    // `FD_PB` points this at any protobuf -- notably the real decode layer
-    // (`example/out/dynamic_combined_elasticy_fa/step/dynamic_combined_elasticy_fa.pb`),
-    // whose logical nesting is deeper than the fixture's. The hardcoded
-    // `TakeLast` rank assumes "exactly one logical level beneath the scanned
-    // axis", so the rank that is right for the fixture need not be right for
-    // the layer -- and a TakeLast that emits the wrong count leaves a zip
-    // unable to forward its end token, which (Scheduler.bsv put_done) pins
-    // the tile busy forever and starves every later slot on it.
-    let path = std::env::var("FD_PB")
-        .unwrap_or_else(|_| "examples/flash_decode_chunked_cascade_c2.pb".to_string());
+    use crate::compiler::passes::rewrites::reduce_lower;
+    let path = std::env::var("FD_PB").expect("set FD_PB");
     // Load WITH group ids and apply the protobuf colors, exactly as pnr.rs does.
     // Without this every node's `meta.context` is None, and any downtiler or
     // placement logic that gates on colour silently takes a different branch
@@ -2204,15 +1905,8 @@ fn flash_decode_fixture_df_sim_channel_counts() {
         nodes = ContractIndexedRangeReads::run(nodes);
         nodes = ContractIndexedRangeWrites::run(nodes);
     }
-    // FD_TILE: the physical tile size to downtile to. The L3 fixture is built
-    // with 4x4 tiles, but the L4 region test
-    // (`step_tl/tests/test_flash_decode_region.py`, FD_PB=
-    // examples/flash_decode_region_c2.pb) and the real decode layer both use the
-    // production 16. Downtiling a 16-wide graph to 4 panics in the downtiler.
-    let tile: usize = std::env::var("FD_TILE")
-        .ok()
-        .and_then(|v| v.trim().parse().ok())
-        .unwrap_or(4);
+    let tile = std::env::var("FD_TILE").ok().and_then(|v| v.parse().ok()).unwrap_or(16);
+    let (nodes, _) = reduce_lower::lower_program(nodes, tile);
     let downtiled = Downtiler::downtile(nodes, tile);
 
     // Print the lowered topology so the trace's channel ids can be attributed
@@ -2232,7 +1926,7 @@ fn flash_decode_fixture_df_sim_channel_counts() {
     // FD_SLUG keeps the L4 region's trace from overwriting the L3 fixture's, so
     // the two can be compared side by side under target/df_sim_examples/.
     let slug = std::env::var("FD_SLUG")
-        .unwrap_or_else(|_| "flash_decode_chunked_cascade_c2".to_string());
+        .unwrap_or_else(|_| "flash_decode".to_string());
     let secs: u64 = std::env::var("FD_TIMEOUT_SECS")
         .ok()
         .and_then(|v| v.trim().parse().ok())

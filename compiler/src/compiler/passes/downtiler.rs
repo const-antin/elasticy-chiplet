@@ -1060,46 +1060,6 @@ impl<'a> Downtiler<'a> {
         }
     }
 
-    /// accum_rank for a retiled accumulator. Legacy behaviour is the literal 4.
-    /// For an `AccumRetile` on a chunked scan's finals path, `HWSIM_CHUNKED_RETILE_ACCUM_RANK`
-    /// opts into honouring the frontend `Accum.rank` (`rank + 2`), so the merge's
-    /// retiled `o_glob` flushes at the same level as its un-retiled siblings
-    /// `m_glob`/`l_glob` instead of two levels deeper.
-    fn retile_accum_rank(&self, node: &nodes::AccumRetile) -> u8 {
-        // Honour the node's OWN declared rank instead of the literal 4. This is
-        // self-targeting: the decode layer's `m_glob` declares `accum_rank=1` and
-        // so gets 3, matching its siblings `l_glob`/`o_glob` (which go through
-        // `visit_accum` and are already 3), while a matmul/retile accumulator
-        // that declares 2 keeps 4 and is untouched. That is the difference from
-        // `HWSIM_ACCUM_RANK_CAP`, which forced ALL of them to 3 and wrecked the
-        // attention rings (15,169 -> 7,382).
-        //
-        // WHY THIS NODE MATTERS: dead-edge analysis of the C=2 B=32 run points at
-        // exactly one frontier -- `PMU76 [Bufferize, TiledReshape, Reshape,
-        // Flatten]`, accum_rank=4, ACTIVE and fed with data, whose declared hop to
-        // `PMU39` (the merge's RepeatStatic(C) replay, repeat_cfg count 2) carries
-        // NO flits at all. m_glob never flushes -> the replay never fires -> the
-        // merge zips never fire -> the rings back up at ~20 of 256 invocations.
-        // `HWSIM_ACCUM_RANK` never reached it because it only patches
-        // `visit_accum`, and a row-vector accumulator is lowered by
-        // `visit_accum_retile_row_vector`, which hardcodes `Some(4)`.
-        // MEASURED USELESS on the decode layer: there is no `AccumRetile` in the
-        // merge colour (12) -- the merge's reductions are plain `Accum`, which
-        // `HWSIM_ACCUM_RANK` already reaches. Forcing this on all AccumRetile nodes
-        // hits colours 2/3/5/9 (qkv, attention, o_proj) and is CATASTROPHIC
-        // (0 invocations). Kept only so the knob is not silently re-invented.
-        if std::env::var("HWSIM_CHUNKED_RETILE_ACCUM_RANK").is_ok() {
-            let ar = (node.rank as u8).max(1) + 2;
-            println!(
-                "chunked-finals AccumRetile (node {}): accum_rank {} (derived from frontend rank {}, was 4)",
-                node.id, ar, node.rank
-            );
-            ar
-        } else {
-            4
-        }
-    }
-
     /// Downtile all nodes in `graph` to `physical_tile_size`.
     /// Parallelism is represented explicitly in STeP rather than via a per-node factor.
     pub fn downtile(
@@ -3068,36 +3028,8 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             );
             partial_sum.size_hint = self.bufferize_size_hint(partial_sum.rank, &node.get_tile_size().unwrap());
             partial_sum.evict_priority = Some(partial_sum.rank as u8 + 2);
-            // `accum_rank` is the t_st level at which the PMU flushes its
-            // partial sum. The `rank + 2` constant assumes the UNCHUNKED
-            // stream's logical nesting; a chunked (num_contexts > 1) stream
-            // puts the per-invocation boundary at a different level, exactly
-            // as it does for `TakeLast` (whose hardcoded rank 2 has to become
-            // 1 when chunking is on -- see `HWSIM_TAKELAST_RANK`).
-            //
-            // If this is too DEEP the Accum never reaches a boundary, so it
-            // never flushes: the downstream RepeatStatic never fires, the
-            // merge zips never fire, and the scan ring wedges once the finals
-            // fill the FIFO/credit depth. Measured on the C=2 decode layer:
-            // exactly 4 invocations of work (~8 finals) and then a deadlock.
-            //
-            // The frontend's `Accum.rank` (proto field 7, carried to
-            // `nodes::Accum::rank`) IS honoured now for chunked-finals Accums --
-            // see the `buf_rank` derivation above. `HWSIM_ACCUM_RANK` still
-            // overrides the emitted value.
-            //
-            // CAUTION for recipes: `accum_rank` is derived as `buf_rank + 2`, so
-            // fixing `buf_rank` to 4 makes the correct `accum_rank` 6. Any recipe
-            // still pinning `HWSIM_ACCUM_RANK=3` (which was load-bearing while
-            // `buf_rank` was the broken 2) now FIGHTS the fix and must drop it.
+            // Include the two physical tile axes in the PMU flush level.
             let accum_rank_default = partial_sum.rank as u8 + 2;
-            if buf_rank != 2 {
-                println!(
-                    "chunked-finals Accum (node {}): frontend rank {} -> bufferize rank {}, \
-                     accum_rank {} (derived, was 4)",
-                    node.id, node.rank, buf_rank, accum_rank_default
-                );
-            }
             partial_sum.accum_rank = Some(
                 std::env::var("HWSIM_ACCUM_RANK")
                     .ok()
@@ -4997,7 +4929,7 @@ impl<'a> Downtiler<'a> {
             accum_bufferize.token_requests = vec![feedback_loop];
             accum_bufferize.data_outputs = vec![par_node.output];
             // accum_bufferize.data_outputs = vec![buf_out];
-            accum_bufferize.accum_rank = Some(self.retile_accum_rank(node));
+            accum_bufferize.accum_rank = Some(4);
             accum_bufferize.accum_reduces_t_st_level = true;
             accum_bufferize.accum_fn = Some(BufferizeAccumFn::RetileCol);
             accum_bufferize.self_loop_repeat = 0;
@@ -5050,7 +4982,7 @@ impl<'a> Downtiler<'a> {
                 .and_then(|tile| self.bufferize_size_hint(accum_bufferize.rank, &tile));
             accum_bufferize.token_requests = vec![feedback_loop];
             accum_bufferize.data_outputs = vec![pmu_data_output];
-            accum_bufferize.accum_rank = Some(self.retile_accum_rank(node));
+            accum_bufferize.accum_rank = Some(4);
             accum_bufferize.accum_reduces_t_st_level = true;
             accum_bufferize.accum_fn = Some(BufferizeAccumFn::RetileRow);
             accum_bufferize.self_loop_repeat = 0;
