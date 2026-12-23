@@ -67,7 +67,11 @@ module mkEmitFinalSelectTest(Empty);
 
     // Primary lane (0): fold `state + 1` and send back to feedback FIFO.
     // Assert t_st is NEVER bumped (remains 0 on all steps including last step).
-    rule receive_primary(configured && feedback.notFull &&& sel.send[0].dataout matches tagged Valid .bits);
+    // Stall the two lanes independently, including dual offers where one
+    // acknowledgement has already arrived. The final must remain pending.
+    Bool primary_ready = cycle % 3 != 0;
+    Bool final_ready = cycle > 20 && cycle % 5 == 0;
+    rule receive_primary(configured && primary_ready && feedback.notFull &&& sel.send[0].dataout matches tagged Valid .bits);
         ChannelMessage m = unpack(bits);
         if (m.body matches tagged Tag_Data {.data, .st, .tst}) begin
             if (tst != 0) begin
@@ -91,7 +95,7 @@ module mkEmitFinalSelectTest(Empty);
     endrule
 
     // Final lane (1): receive only the 4 final folded values (each must equal 3).
-    rule receive_final(configured &&& sel.send[1].dataout matches tagged Valid .bits);
+    rule receive_final(configured && final_ready &&& sel.send[1].dataout matches tagged Valid .bits);
         ChannelMessage m = unpack(bits);
         if (m.body matches tagged Tag_Data {.data, .st, .tst}) begin
             UInt#(16) s = 0;

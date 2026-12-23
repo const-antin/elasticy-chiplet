@@ -281,7 +281,11 @@ function MetaDecision metaComplexControl(MetaInstruction c, MetaState s,
             UInt#(8) fbc = truncate(s.r[3]);
             Bool discarded = False;
             Bool emitted_final = False;
-            Bool awaiting_discard = !s.locked && s.contexts[fbc] == 1;
+            // A stalled final is itself a pending offer. Rebuild it on
+            // every cycle until all offered lanes acknowledge. UnifiedMeta
+            // suppresses lanes already taken and holds the feedback head.
+            // A plain Scan still locks out unrelated discards on a stall.
+            Bool awaiting_discard = (!s.locked || emit_final) && s.contexts[fbc] == 1;
             if (awaiting_discard && h[1].valid && h[1].data_token) begin
                 if (emit_final) begin
                     // t_st-free Reduce mode: emit the final feedback tile on
