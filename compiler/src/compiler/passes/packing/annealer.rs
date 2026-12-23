@@ -2475,6 +2475,41 @@ pub fn pack(
     phases: &[Vec<usize>],
     config: &PackingConfig,
 ) -> Result<PackingResult, String> {
+    // Prefer separate sites for full-rate paths when both the interleaved
+    // fold and its serial merge have local carries. Retry without these
+    // reservations on a fabric with too few spare sites.
+    use super::super::rewrites::reduce_lower::ChunkingModelConfig;
+    use crate::compiler::graph::nodes::{Bufferize, Select};
+    if fabric.chiplets.is_none() {
+        let credit_depth = ChunkingModelConfig::default().net_credit_depth;
+        let mut serial_inputs = HashSet::new();
+        let mut interleaved = false;
+        for node in nodes {
+            let Some(s) = node.as_any().downcast_ref::<Select>() else { continue };
+            if !s.emit_final || s.static_scan.is_none() { continue; }
+            interleaved |= s.num_contexts > credit_depth;
+            if s.num_contexts == 1 { serial_inputs.insert(s.feedback_input); }
+        }
+        let has_carry = || nodes.iter().any(|node| {
+            node.as_any().downcast_ref::<Bufferize>().is_some_and(|b|
+                b.passthrough && b.data_outputs.iter().any(|ch| serial_inputs.contains(ch)))
+        });
+        if interleaved && !serial_inputs.is_empty() && has_carry() {
+            if let Ok(result) = pack_inner(nodes, fabric, phases, config, true) {
+                if result.score.overflow == 0 { return Ok(result); }
+            }
+        }
+    }
+    pack_inner(nodes, fabric, phases, config, false)
+}
+
+fn pack_inner(
+    nodes: &NodeVec,
+    fabric: &CgraFabric,
+    phases: &[Vec<usize>],
+    config: &PackingConfig,
+    isolate: bool,
+) -> Result<PackingResult, String> {
     let mut p = Problem::new(nodes, fabric, phases);
     if let Ok(json)=std::env::var("HWSIM_PACK_CONTEXT_RESERVATIONS") {
         if fabric.chiplets.is_some() {return Err("Context carry budgets currently require monolithic fabric".into());}
@@ -2577,6 +2612,33 @@ pub fn pack(
                 if let Some(group) = p.layouts(vec![i, j]).into_iter()
                     .find(|g| node_type_to_tile_type(&p.templates[g.template].types) == TileType::IO) {
                     comm_used.extend(group.nodes.iter().copied());
+                    groups.push(group);
+                }
+            }
+        }
+    }
+    if let Some(&peak) = demand.values().max().filter(|_| isolate) {
+        use crate::compiler::graph::nodes::{Broadcast, Bufferize};
+        // Give fanout its own CU first. Use idle MMU memory for the
+        // short arms to keep PMUs available for local feedback rings.
+        for stage in 0..3 {
+            for (i, node) in nodes.iter().enumerate() {
+                if comm_used.contains(&i)
+                    || !node.get_inputs().iter().any(|ch| demand.get(ch) == Some(&peak)) {
+                    continue;
+                }
+                let ty = match stage {
+                    0 if node.as_any().is::<Broadcast>() => TileType::CU,
+                    1 if node.as_any().is::<Bufferize>() => TileType::MMU,
+                    2 if p.ctx.node_types[i] == NodeType::Matmul => TileType::MMU,
+                    2 if node.as_any().is::<Bufferize>() => TileType::PMU,
+                    2 if node.as_any().is::<Broadcast>() => TileType::IO,
+                    2 => TileType::CU,
+                    _ => continue,
+                };
+                if let Some(group) = p.layouts(vec![i]).into_iter()
+                    .find(|g| node_type_to_tile_type(&p.templates[g.template].types) == ty) {
+                    comm_used.insert(i);
                     groups.push(group);
                 }
             }

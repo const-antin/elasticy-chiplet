@@ -12,6 +12,9 @@ use crate::compiler::graph::nodetype::NodeType;
 #[path = "chiplet.rs"]
 mod chiplet_placer;
 mod scan_placement;
+mod disjoint;
+
+const FULL_RATE: u32 = 32;
 pub use scan_placement::{extract_scan_recurrences, apply_scan_refinement, ScanRecurrence};
 pub mod scan_traffic;
 
@@ -753,7 +756,7 @@ pub fn extract_problem(
                 let entry = edges.entry((pg, cg)).or_insert((0, 0));
                 // Keep one unit for control and unknown channels. Quantize
                 // full-rate streams to 32 to avoid trace-length-dependent costs.
-                entry.0 += predicted.get(ch).map_or(1, |v| (32 * v).div_ceil(peak).max(1) as u32);
+                entry.0 += predicted.get(ch).map_or(1, |v| (u64::from(FULL_RATE) * v).div_ceil(peak).max(1) as u32);
                 entry.1 = entry.1.saturating_add(volume);
             }
         }
@@ -2528,6 +2531,19 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
         return result;
     }
     let budget = iteration_budget(config);
+    if config.fixed_positions.is_empty() && budget > 0 {
+        if let Some(state) = disjoint::place(problem, budget.min(20_000)) {
+            let (cost, metrics) = compute_cost(problem, &state);
+            return PlacementResult {
+                initial_state: state.clone(), initial_cost: cost, state, cost,
+                total_wirelength: metrics.total_wirelength,
+                total_congestion: metrics.total_congestion,
+                max_congestion: metrics.max_congestion,
+                congested_links: metrics.congested_links,
+                cost_history: vec![], final_fabric: Some(problem.fabric.clone()),
+            };
+        }
+    }
     let mut rng = placer_std_rng();
     // Disjoint full-rate routes often require several coordinated moves.
     // Split the same proposal budget across independent starts for small,

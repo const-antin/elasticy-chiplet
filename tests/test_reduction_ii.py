@@ -1,7 +1,7 @@
 """Trace checks for the static fixtures in benchmark_reductions.py."""
 import pytest
 
-from scripts.reduction_ii import measure_intervals
+from scripts.reduction_ii import measure_intervals, require_flash_ii_one
 
 
 def io(x, write=False):
@@ -127,3 +127,17 @@ def test_scan_feedback_distinguishes_shared_group_ports_and_serial_merge():
     }
     with pytest.raises(ValueError, match="expected 2 data tiles, saw 1"):
         measure_intervals(config, log[:-1], "flash-scan", 2, 4, 1, 2, chunks=1)
+
+
+def test_full_rate_requires_each_output_gap_and_each_local_loop():
+    rates = {i: {"per_invocation": [2, 1, 1, 1]} for i in range(3)}
+    ii = dict(first=2, last=4, intervals=2, feedback_cycles_per_step=rates,
+              output_cycles=dict(minimum=1024, maximum=1024))
+    require_flash_ii_one(ii, 1024)
+    rates[2]["per_invocation"][2] = 1.01
+    with pytest.raises(ValueError, match="local II"):
+        require_flash_ii_one(ii, 1024)
+    rates[2]["per_invocation"][2] = 1
+    ii["output_cycles"].update(minimum=1023, maximum=1025)
+    with pytest.raises(ValueError, match="cycles/output"):
+        require_flash_ii_one(ii, 1024)

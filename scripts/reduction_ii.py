@@ -85,6 +85,21 @@ def _block_interval(events, batch, steps):
     return dict(mean=mean(samples[1:-1] or samples), per_invocation=samples)
 
 
+def require_flash_ii_one(ii, steps):
+    """Check individual output gaps and all three local feedback streams."""
+    output = ii["output_cycles"]
+    if output["minimum"] != steps or output["maximum"] != steps:
+        raise ValueError(f"Expected {steps} cycles/output, observed "
+                         f"{output['minimum']}..{output['maximum']}")
+    rates = ii.get("feedback_cycles_per_step", {})
+    if len(rates) != 3:
+        raise ValueError("Expected three local feedback streams")
+    for port, rate in rates.items():
+        window = rate["per_invocation"][ii["first"] - 1:ii["last"]]
+        if len(window) != ii["intervals"] + 1 or any(x != 1 for x in window):
+            raise ValueError(f"Expected local II=1 on {port}, observed {window}")
+
+
 def measure_intervals(config, trace, case, batch, steps, first, last, *, chunks=None):
     """Window endpoints are one-based invocation numbers, both inclusive."""
     if case == "masked" or not 1 <= first < last <= batch:

@@ -250,7 +250,8 @@ pub fn choose_reduce_chunking(
             .collect();
         let mut model = *cfg;
         if let Some(combine) = &r.combine {
-            // The serial epilogue uses a single context without a carry PMU.
+            // Model one serial context. A local carry can fuse the return
+            // path into the same PMU, without another network round trip.
             model.fold_extra_cycles = extra_stages(&r.body) * cfg.merge_cycles_per_tile;
             model.combine_cycles = Some(cfg.loop_latency_no_buf
                 + extra_stages(combine) * cfg.merge_cycles_per_tile);
@@ -342,6 +343,7 @@ fn emit_select_reduce_ring(
     element_tiles: &[[SymTileDim; 2]],
     chunk_factor: usize,
     feedback_buffer: bool,
+    balance_state_taps: bool,
     invocations: usize,
     physical_tile_size: usize,
     meta: &NodeMeta,
@@ -485,9 +487,16 @@ fn emit_select_reduce_ring(
         &fb_write_edges,
         field_tiles,
         element_tiles,
-        chunk_factor > 1
-            && field_tiles.iter().chain(element_tiles).all(|t| tile_fold_count(t, physical_tile_size) == 1)
-            && std::env::var("HWSIM_REDUCE_FORK_FIFO").as_deref() != Ok("0"),
+        if chunk_factor <= 1 || field_tiles.iter().chain(element_tiles)
+            .any(|t| tile_fold_count(t, physical_tile_size) != 1)
+            || std::env::var("HWSIM_REDUCE_FORK_FIFO").as_deref() == Ok("0")
+        {
+            super::iteration::ForkBuffers::None
+        } else if balance_state_taps {
+            super::iteration::ForkBuffers::IncludeStateTaps
+        } else {
+            super::iteration::ForkBuffers::Shortcuts
+        },
         meta,
         emitted,
     );
@@ -575,6 +584,7 @@ pub fn lower_temporal_reduces(
                 element_tiles,
                 1,
                 fb,
+                false,
                 r.invocations,
                 physical_tile_size,
                 &r.meta,
@@ -582,6 +592,14 @@ pub fn lower_temporal_reduces(
             );
         } else {
             chunked_count += 1;
+            // A full round can exceed the directed link's credit window.
+            // Isolate single-tile state taps from backpressure and give each
+            // serial merge a local carry so its recurrence can pack on a PMU.
+            let balance = r.combine.is_some() && fb
+                && r.meta.chiplet_placement.is_none()
+                && chunks > ChunkingModelConfig::default().net_credit_depth
+                && field_tiles.iter().chain(element_tiles)
+                    .all(|t| tile_fold_count(t, physical_tile_size) == 1);
             // Stage 1: strided-interleaved inner reduce emitting `C` finals per invocation
             // on each Select's `emit_final` port (t_st-free, zero TakeLast).
             let chunk_finals: Vec<ChannelID> =
@@ -617,6 +635,7 @@ pub fn lower_temporal_reduces(
                 element_tiles,
                 chunks,
                 fb,
+                balance,
                 r.invocations,
                 physical_tile_size,
                 &r.meta,
@@ -641,6 +660,7 @@ pub fn lower_temporal_reduces(
                 &field_tiles,
                 &field_tiles,
                 1,
+                balance,
                 false,
                 r.invocations,
                 physical_tile_size,

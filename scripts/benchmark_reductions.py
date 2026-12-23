@@ -18,7 +18,7 @@ sys.path[:0] = [str(ROOT / sub) for sub in
 
 from programs.masked_flash_decode import build_graph as masked_attention
 from programs.reduce_flash_decode import build_flashdecode_reduce_tail, build_flashdecode_scan_tail
-from reduction_ii import measure_intervals
+from reduction_ii import measure_intervals, require_flash_ii_one
 from rewrite.broadcast import infer_broadcast
 from run_flow import ChipletConfig, stage_elasticy
 from sim.hwsim_ser import HWSimConfig, serialize
@@ -162,10 +162,15 @@ def main():
     parser.add_argument("--ii-window", type=int, nargs=2, metavar=("FIRST", "LAST"),
                         help="Measure input and output spacing for static cases over inclusive "
                              "one-based invocation numbers. The masked case has variable lengths.")
+    parser.add_argument("--require-ii-one", action="store_true",
+                        help="Fail if any local feedback interval or normalized output gap "
+                             "misses one cycle/block in the specified FlashDecode window.")
     parser.add_argument("--compile-only", action="store_true")
     args = parser.parse_args()
     if min(args.steps, args.batch, args.max_cycles) < 1:
         parser.error("steps, batch and max-cycles must be positive")
+    if args.require_ii_one and (args.case != ["flash"] or not args.ii_window or args.steps < 4):
+        parser.error("--require-ii-one needs --case flash, --ii-window and at least four steps")
     if args.ii_window:
         first, last = args.ii_window
         if args.compile_only or not 1 <= first < last <= args.batch or set(args.case or ()) == {"masked"}:
@@ -189,6 +194,11 @@ def main():
     for case in args.case or CASES:
         try:
             result = measure(case, args)
+            if args.require_ii_one:
+                try:
+                    require_flash_ii_one(result["ii"], args.steps)
+                except ValueError as error:
+                    result["error"] = str(error)
         except (OSError, ValueError, RuntimeError, subprocess.CalledProcessError) as error:
             result = dict(case=case, error=str(error))
         print(json.dumps(result), flush=True)

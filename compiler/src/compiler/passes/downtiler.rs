@@ -3228,7 +3228,9 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let loop_value = ChannelID::new();
         crate::compiler::passes::rewrites::iteration::emit_body(
             &node.body, &[map_input], &elems, &[loop_value], &[tile_size.clone()],
-            &vec![tile_size.clone(); elems.len()], false, &node.meta, &mut result,
+            &vec![tile_size.clone(); elems.len()],
+            crate::compiler::passes::rewrites::iteration::ForkBuffers::None,
+            &node.meta, &mut result,
         );
 
         // The post-fold tap and feedback share the same result. Both taps

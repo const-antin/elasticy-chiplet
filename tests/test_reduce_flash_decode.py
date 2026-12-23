@@ -206,3 +206,21 @@ def test_online_fold_schedule_and_bad_partial_type(tmp_path, monkeypatch):
     Path("graph.pb").write_bytes(pb.SerializeToString())
     result = compile_graph("invalid")
     assert result.returncode != 0 and "combine element type mismatch" in result.stderr
+
+
+@pytest.mark.skipif("PNR" not in os.environ, reason="set PNR to the compiled pnr binary")
+def test_long_online_fold_packs_both_recurrences(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from scripts.benchmark_reductions import measure
+
+    monkeypatch.setenv("HWSIM_ANNEAL_ITERS", "20000")
+    args = SimpleNamespace(steps=1024, batch=4, chunk_factor=None, compile_only=True,
+                           output=tmp_path, pnr=Path(os.environ["PNR"]))
+    report = measure("flash", args)
+    assert report["chunks"] == 32
+    assert report["pmu_rings"] == 6
+    log = (tmp_path / "flash/pnr.log").read_text()
+    assert "Disjoint XY placement" in log
+    config = (tmp_path / "flash/compiler/graph/PackedConfigs.bsv").read_text()
+    assert sorted(map(int, re.findall(r"num_contexts: (\d+)", config))) == [1, 1, 1, 32, 32, 32]
+    assert "Tag_TakeLast" not in config

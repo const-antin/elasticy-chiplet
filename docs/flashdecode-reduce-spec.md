@@ -133,7 +133,8 @@ F is the maximum physical tile count per state field. The compiler takes
 the maximum interval, keeps the smallest C on ties and stops at Tff.
 With an explicit combine, count state-dependent map stages separately in
 each graph. Charge 17 cycles for the first stage (21 with a carry buffer)
-and two per extra stage. The serial merge has no carry buffer. With no
+and two per extra stage. The serial merge keeps the 17-cycle base
+when its local carry fits inside the same PMU. With no
 combine, use the original 17/21 round trip for both and default Tff to F.
 
 PnR reports `estimated_ii_cycles_per_step` before placement. For the
@@ -148,13 +149,22 @@ The coupled FlashDecode body uses Select feedback rings, maps, broadcasts and op
 A consumed final port uses emit_final. An unused maximum still participates
 in the recurrence. Local final results need no TakeLast filter.
 
-Packing estimates channel demand from static trips and context counts,
-splits competing full-rate streams and groups adapters with their producers.
-Placement weights the busiest streams up to 32 and divides the proposal
-budget among up to eight starts for small high-demand graphs. Two 64-tile
-passthrough FIFOs decouple reconvergent paths in this fold. The rules use
-graph structure. Set `HWSIM_REDUCE_TRAFFIC=0` or
-`HWSIM_REDUCE_FORK_FIFO=0` to disable the corresponding heuristic.
+Packing estimates channel demand from static trips and context counts.
+For a single-tile fold with a separate merge, buffered feedback and more
+contexts than the 16-credit window, the compiler adds local carries to
+the serial merge and isolates reads of the old and updated state. This
+fold uses four 64-tile passthrough FIFOs. Packing groups adapters with
+their producers, reserves PMUs for complete feedback loops and can use
+spare MMU memory for FIFOs. If separate groups overflow capacity, packing
+retries without the extra reservations.
+
+Placement quantizes the highest demand to 32. On small monolithic fabrics
+(up to 32 sites), a bounded search minimizes weighted path length while
+reserving every directed hop of a full-rate XY route exclusively. It
+tries the group with the fewest legal sites first. The ordinary annealer
+handles unsupported constraints or an unsuccessful search. Set
+`HWSIM_REDUCE_TRAFFIC=0` or `HWSIM_REDUCE_FORK_FIFO=0` to disable the
+corresponding heuristic.
 
 ## Spatial composition
 
@@ -224,7 +234,82 @@ The standalone step_perf simulator requires its own parser migration.
 
 ### Online fold with Auto-C
 
-**II=1 is still open.** At 1,024 blocks Auto chooses the best output
+**Auto C=32 sustains one KV block per cycle** on the placed path from
+scores and V through normalization. Each invocation produces one final
+tile after consuming N blocks. Every one of the eleven measured output
+gaps equals N. All three local feedback ports sustain II=1 individually.
+These are steady-state measurements. Batch execution includes startup
+and drain.
+
+| 16 calls | Blocks | C | Local II | Mean gap (range) | Output II/block | Total cycles |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fold | 1024 | Auto 32 | 1.000 | 1024 (1024–1024) | 1.0000 | 18433 |
+| Fold | 2048 | Auto 32 | 1.000 | 2048 (2048–2048) | 1.0000 | 34817 |
+| Scan + TakeLast | 1024 | 16 | 2.000 | 2256 (2256–2256) | 2.2031 | 37526 |
+| Tuple | 1024 | 16 | 2.614 | 2680.27 (2676–2686) | 2.6175 | 44933 |
+
+The long run measures outputs 4–15 and the middle half of each loop
+in calls 2–15. The four-call sweep below measures outputs 2–4 and the
+middle half of calls 2–3. Each row uses the same monolithic-n2-1x1 fabric,
+16×16 tiles, native Exp and a 20,000-iteration placement budget. The
+trace reader checks the total number of tiles at every measured port.
+Peak load counts data flits per KV block on the busiest directed XY hop.
+
+| Path | Blocks | C | Local II | Cycles/output | Output II/block | Peak flits/block |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fold | 1024 | 8 | 2.500 | 2560.5 | 2.5005 | 1.016 |
+| Fold | 1024 | 16 | 1.500 | 1571.5 | 1.5347 | 1.031 |
+| **Fold** | **1024** | **Auto 32** | **1.000** | **1024** | **1.0000** | **1.000** |
+| Fold | 1024 | 64 | 1.000 | 1577 | 1.5400 | 1.000 |
+| Fold | 2048 | Auto 32 | 1.000 | 2048 | 1.0000 | 1.000 |
+| Scan + TakeLast | 1024 | 8 | 3.000 | 3072 | 3.0000 | 2 |
+| Scan + TakeLast | 1024 | 16 | 2.000 | 2256 | 2.2031 | 2 |
+| Scan + TakeLast | 1024 | 32 | 2.000 | 2540 | 2.4805 | 2 |
+| Scan + TakeLast | 1024 | 64 | 2.000 | 3116 | 3.0430 | 2 |
+| Tuple | 1024 | 8 | 3.000 | 3073 | 3.0010 | 2 |
+| Tuple | 1024 | 16 | 2.618–2.620 | 2677.5 | 2.6147 | 2 |
+| Tuple | 1024 | 32 | 2.622–2.624 | 2679.5 | 2.6167 | 2 |
+| Tuple | 1024 | 64 | 2.562–2.563 | 3800 | 3.7109 | 2 |
+
+C=32 is the smallest tested width that sustains the full local and
+output rates. C=64 doubles the number of partials and increases the
+output interval to 1,577 cycles. The 20 cycles per partial measured in
+the middle of each merge exclude the gaps between batches of partials.
+A four-call repeat at N=1,024 with the default 500 placement iterations
+also measured local and normalized output II=1.
+
+Compared with the previous Auto run, the busiest link dropped from
+4,352 to 4,096 data flits for 4,096 blocks. Bursts on a shared link can
+stall a feedback path when credits run out. Link load alone explained
+a lower bound of 1.0625, below the measured 1.4814. Buffering and mapping
+both stages together reduced the slowest merge interval from 44 to 20
+cycles per partial. The four-call batch fell from 8,814 to 6,145 cycles.
+The compiler uses 18 groups here, including six PMU_SCAN recurrences.
+The standalone Scan PMU pipeline also reproduced II=1 in all three modes
+at C=32, 64 and 128 over the central 1,024 tile intervals. The hardware
+and interconnect are unchanged by this optimization.
+
+The selected suites passed 174 Python tests (48 deselected) and 12 Rust
+integration tests. Numerical validation includes 54 dense attention
+comparisons using the traced STeP maps in FP32 and FP64. The 4-bit
+Bluesim runs measure control timing with mock tensor data.
+
+Run the following check on the current branch. It fails on any output
+gap different from N or a local feedback interval different from one
+in the requested window. The sweep commands below also work on this
+branch. Use the specified historical revision to reproduce the older table.
+
+```sh
+for n in 1024 2048; do
+    HWSIM_ANNEAL_ITERS=20000 python scripts/benchmark_reductions.py \
+        --case flash --steps "$n" --batch 16 --ii-window 4 15 \
+        --require-ii-one --max-cycles 65000 --output "/tmp/online-$n"
+done
+```
+
+### Previous online fold at 9230d2dc0
+
+**This revision missed II=1.** At 1,024 blocks Auto chooses the best output
 interval in the sweep. The fold sustains 0.675 blocks per cycle, 48.7%
 more throughput than the best Scan and 76.5% more than the best tuple
 configuration. C=64 slightly improves the local loop but increases the

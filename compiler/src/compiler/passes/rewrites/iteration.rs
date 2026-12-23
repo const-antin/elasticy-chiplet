@@ -8,6 +8,13 @@ use crate::compiler::graph::nodes::{self, IterationBody, NodeMeta};
 use crate::compiler::graph::tile::SymTileDim;
 use crate::step_perf_parser::NodeVec;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ForkBuffers {
+    None,
+    Shortcuts,
+    IncludeStateTaps,
+}
+
 /// Allocate a fresh channel for each consumer. Results are consumers too:
 /// a value can simultaneously feed back and be read by another field.
 pub(crate) fn emit_body(
@@ -17,7 +24,7 @@ pub(crate) fn emit_body(
     outputs: &[ChannelID],
     state_tiles: &[[SymTileDim; 2]],
     element_tiles: &[[SymTileDim; 2]],
-    buffer_shortcuts: bool,
+    buffers: ForkBuffers,
     meta: &NodeMeta,
     emitted: &mut NodeVec,
 ) {
@@ -80,7 +87,7 @@ pub(crate) fn emit_body(
     ports.extend(sources);
     let mut paths = HashMap::<(ChannelID, ChannelID), usize>::new();
     let mut early = std::collections::HashSet::new();
-    if buffer_shortcuts {
+    if buffers != ForkBuffers::None {
         use crate::compiler::graph::function::Operation;
         // A matrix branch has a separate MMU and a downstream Accum.
         // Decouple the external side operand feeding the shorter state
@@ -102,7 +109,7 @@ pub(crate) fn emit_body(
                 }
             }
         }
-        for &arg in &body.elements {
+        for &arg in body.elements.iter().chain(&body.states) {
             paths.insert((arg, arg), 0);
             for m in &body.maps {
                 if let Some(depth) = m
@@ -126,7 +133,16 @@ pub(crate) fn emit_body(
         // An operand used both directly and via a longer path can exhaust
         // the fork's credits before its partner reaches the reconvergence.
         for (&arg, input) in m.inputs.iter().zip(&mut inputs) {
-            if paths.get(&(arg, m.output)).copied().unwrap_or(0) >= 3
+            // The old state can reconverge with its own update. The new
+            // state can also feed a side branch together with raw input.
+            // Buffer those side reads, keeping the return path direct.
+            let depth = paths.get(&(arg, m.output)).copied().unwrap_or(0);
+            let state_tap = buffers == ForkBuffers::IncludeStateTaps
+                && ((body.states.contains(&arg) && depth >= 2)
+                    || (body.outputs.contains(&arg)
+                        && m.inputs.iter().any(|e| body.elements.contains(e))));
+            if state_tap
+                || (body.elements.contains(&arg) && depth >= 3)
                 || (early.contains(&m.output)
                     && !body.states.contains(&arg)
                     && taps[&arg].len() > 1)
