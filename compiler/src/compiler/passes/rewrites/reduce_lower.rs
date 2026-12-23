@@ -2,10 +2,7 @@
 //!
 //! 1. [`choose_reduce_chunking`] — static analytical selection of `C*` and
 //!    `feedback_buffer` from `(L_loop, S_i, T_ff, B_PMU, N_hint)`.
-//! 2. [`lower_spatial_reduces`] — lowers multi-shard spatial reductions to
-//!    balanced `Tree`, `Linear`, or `Gather` topologies using the generic
-//!    [`CombineProgram`] DAG.
-//! 3. [`lower_temporal_reduces`] — lowers temporal reductions (both `C = 1` and
+//! 2. [`lower_temporal_reduces`] — lowers temporal reductions (both `C = 1` and
 //!    strided-interleaved `C > 1` with serial monoid epilogue) to `Accum`
 //!    (trivial 1-field `Add`/`Max`) or `t_st`-free `Select(emit_final = true)`
 //!    + `Map` + `Broadcast` + optional carry `Bufferize` (zero `TakeLast`,
@@ -17,10 +14,11 @@ use std::time::{Duration, Instant};
 use dam::channel::ChannelID;
 
 use crate::compiler::elasticy::params::MAX_SCAN_CONTEXTS;
-use crate::compiler::graph::function::{BaseOp, Operation, TypelessFunction, Value, ValueType};
+use crate::compiler::graph::function::Operation;
+#[cfg(test)]
+use crate::compiler::graph::function::{BaseOp, TypelessFunction, ValueType};
 use crate::compiler::graph::nodes::{
-    self, CombineBinaryOp, CombineOp, CombineProgram, CombineUnaryOp, Node, NodeMeta,
-    ReduceChunking, SelectInit, SpatialReduceTopology,
+    self, IterationBody, Node, NodeMeta, ReduceChunking, SelectInit,
 };
 use crate::compiler::graph::tile::{SymTileDim, Tile};
 use crate::compiler::scalar::Scalar;
@@ -77,7 +75,6 @@ pub struct ReduceChunkingDecision {
 #[derive(Debug, Clone, Default)]
 pub struct ReduceLoweringReport {
     pub reduces_lowered: usize,
-    pub spatial_reduces_lowered: usize,
     pub chunked_reduces_lowered: usize,
     pub decisions: Vec<ReduceChunkingDecision>,
     pub nodes_before: usize,
@@ -127,24 +124,9 @@ pub fn choose_chunk_factor(
     };
 
     let (best_c, best_cost) = if let Some(n_tiles) = seq_tiles_hint {
-        // Candidate set: powers of two up to c_cap plus exact divisors of n_tiles up to c_cap.
-        let mut cands = Vec::new();
-        let mut p = 1usize;
-        while p <= c_cap {
-            cands.push(p);
-            p = p.saturating_mul(2);
-            if p == 0 {
-                break;
-            }
-        }
-        for d in 1..=c_cap {
-            if n_tiles % d == 0 && !cands.contains(&d) {
-                cands.push(d);
-            }
-        }
-        cands.sort_unstable();
+        // A static, unpadded stream can only be evenly interleaved by a divisor.
         let mut best = (1usize, f64::INFINITY);
-        for c in cands {
+        for c in (1..=c_cap).filter(|c| n_tiles % c == 0) {
             let l = loop_lat(c) as f64;
             let t_step = (t_ff as f64).max(l / c as f64);
             let padded_steps = ((n_tiles + c - 1) / c) * c;
@@ -189,15 +171,13 @@ fn infer_field_tile_sizes(
     phys: usize,
 ) -> Vec<[SymTileDim; 2]> {
     let default_tile = [SymTileDim::Static(phys), SymTileDim::Static(phys)];
-    (0..reduce.combine.arity)
+    (0..reduce.body.arity())
         .map(|f| {
             reduce.field_tile_sizes[f]
                 .clone()
                 .or_else(|| {
                     reduce
-                        .shard_inputs
-                        .first()
-                        .and_then(|s| s.get(f))
+                        .inputs.get(f)
                         .and_then(|edge| producer_tiles.get(edge))
                         .cloned()
                 })
@@ -213,15 +193,11 @@ pub fn choose_reduce_chunking(
     cfg: &ChunkingModelConfig,
 ) -> (NodeVec, Vec<ReduceChunkingDecision>) {
     let mut producer_tiles: HashMap<ChannelID, [SymTileDim; 2]> = HashMap::new();
-    let mut literal_producers: HashMap<ChannelID, nodes::Literal> = HashMap::new();
     for n in &graph {
         if let Some(ts) = n.get_tile_size() {
             for out in n.get_outputs() {
                 producer_tiles.insert(out, ts.clone());
             }
-        }
-        if let Some(lit) = n.as_any().downcast_ref::<nodes::Literal>() {
-            literal_producers.insert(lit.output, lit.clone());
         }
     }
 
@@ -230,17 +206,19 @@ pub fn choose_reduce_chunking(
         let Some(r) = n.as_any_mut().downcast_mut::<nodes::Reduce>() else {
             continue;
         };
-        if r.shard_inputs.len() > 1 {
-            continue; // Spatial reduce; chunking applies after spatial lowering if Gather.
-        }
         let field_tiles = infer_field_tile_sizes(r, &producer_tiles, cfg.physical_tile_size);
         let folds: Vec<usize> = field_tiles
             .iter()
             .map(|t| tile_fold_count(t, cfg.physical_tile_size))
             .collect();
+        // Coupled states benefit from co-location on the four-lane
+        // PMU_SCAN template. Keep the explicit override for comparisons.
+        if r.body.arity() > 1 && r.feedback_buffer.is_none() {
+            r.feedback_buffer = Some(true);
+        }
         match r.chunking {
             ReduceChunking::Auto => {
-                if !r.combine.associative || !r.combine.commutative {
+                if !r.body.associative || !r.body.commutative {
                     r.chunking = ReduceChunking::Static(1);
                     if r.feedback_buffer.is_none() {
                         r.feedback_buffer = Some(false);
@@ -263,8 +241,8 @@ pub fn choose_reduce_chunking(
                 assert!(c >= 1, "Reduce {}: chunk_factor must be >= 1", r.id);
                 if c > 1 {
                     assert!(
-                        r.combine.associative && r.combine.commutative,
-                        "Reduce {}: chunk_factor={} > 1 requires associative & commutative CombineProgram",
+                        r.body.associative && r.body.commutative,
+                        "Reduce {}: chunk_factor={} > 1 requires associative & commutative IterationBody",
                         r.id,
                         c
                     );
@@ -290,498 +268,119 @@ pub fn choose_reduce_chunking(
     (graph, decisions)
 }
 
-fn unary_to_operation(op: CombineUnaryOp) -> Operation {
-    let v0 = BaseOp::Variable(0, ValueType::Float);
-    match op {
-        CombineUnaryOp::Exp => Operation::Exp(v0),
-        CombineUnaryOp::Neg => Operation::Mul(v0, BaseOp::Constant(Value::Float(-1.0))),
-        CombineUnaryOp::Rsqrt => Operation::Rsqrt(v0),
-    }
-}
-
-fn binary_to_operation(op: CombineBinaryOp) -> Operation {
-    let v0 = BaseOp::Variable(0, ValueType::Float);
-    let v1 = BaseOp::Variable(1, ValueType::Float);
-    match op {
-        CombineBinaryOp::Add => Operation::Add(v0, v1),
-        CombineBinaryOp::Sub => Operation::Sub(v0, v1),
-        CombineBinaryOp::Mul => Operation::Mul(v0, v1),
-        CombineBinaryOp::Div => Operation::Div(v0, v1),
-        CombineBinaryOp::Max => Operation::Max(v0, v1),
-        CombineBinaryOp::Min => Operation::Min(v0, v1),
-    }
-}
-
-/// Infer the tile size of each expression node in `combine` from the input
-/// field tile sizes (broadcast-compatible max on static dims).
-fn infer_combine_expr_tiles(
-    combine: &CombineProgram,
-    field_tiles: &[[SymTileDim; 2]],
-) -> Vec<[SymTileDim; 2]> {
-    let max_dim = |a: &SymTileDim, b: &SymTileDim| -> SymTileDim {
-        match (a, b) {
-            (SymTileDim::Static(x), SymTileDim::Static(y)) => SymTileDim::Static((*x).max(*y)),
-            (SymTileDim::Dynamic(_), _) => a.clone(),
-            (_, SymTileDim::Dynamic(_)) => b.clone(),
-        }
-    };
-    let mut tiles: Vec<[SymTileDim; 2]> = Vec::with_capacity(combine.ops.len());
-    for op in &combine.ops {
-        let ts = match op {
-            CombineOp::AccField(f) | CombineOp::ElemField(f) => field_tiles[*f].clone(),
-            CombineOp::Const(_) => [SymTileDim::Static(1), SymTileDim::Static(1)],
-            CombineOp::Unary(_, arg) => tiles[*arg].clone(),
-            CombineOp::Binary(_, lhs, rhs) => [
-                max_dim(&tiles[*lhs][0], &tiles[*rhs][0]),
-                max_dim(&tiles[*lhs][1], &tiles[*rhs][1]),
-            ],
-        };
-        tiles.push(ts);
-    }
-    tiles
-}
-
-/// Instantiate a [`CombineProgram`] DAG as standard `nodes::Map` +
-/// `nodes::Broadcast` operators, wiring `acc_edges` and `elem_edges` to
-/// `out_edges`.
-///
-/// Works identically for temporal loop bodies, serial chunk-merge epilogues,
-/// and spatial inter-chiplet tree/linear merges.
-fn emit_combine_dag(
-    combine: &CombineProgram,
-    acc_edges: &[ChannelID],
-    elem_edges: &[ChannelID],
-    out_edges: &[ChannelID],
-    field_tiles: &[[SymTileDim; 2]],
+/// Allocate a fresh channel for each consumer. Results are consumers too:
+/// a value can simultaneously feed back and be read by another field.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn emit_body(
+    body: &IterationBody,
+    states: &[ChannelID],
+    elements: &[ChannelID],
+    outputs: &[ChannelID],
+    tiles: &[[SymTileDim; 2]],
     meta: &NodeMeta,
-    st_from_elem: bool,
+    temporal: bool,
     emitted: &mut NodeVec,
 ) {
-    assert_eq!(acc_edges.len(), combine.arity);
-    assert_eq!(elem_edges.len(), combine.arity);
-    assert_eq!(out_edges.len(), combine.arity);
-
-    let expr_tiles = infer_combine_expr_tiles(combine, field_tiles);
-
-    // Count how many consumers each expression node has (including outputs).
-    let mut use_count = vec![0usize; combine.ops.len()];
-    for op in &combine.ops {
-        match op {
-            CombineOp::Unary(_, a) => use_count[*a] += 1,
-            CombineOp::Binary(_, a, b) => {
-                use_count[*a] += 1;
-                use_count[*b] += 1;
+    assert_eq!(states.len(), body.states.len());
+    assert_eq!(elements.len(), body.elements.len());
+    assert_eq!(outputs.len(), body.outputs.len());
+    let mut taps = HashMap::<ChannelID, Vec<ChannelID>>::new();
+    for edge in body.maps.iter().flat_map(|m| &m.inputs) {
+        taps.entry(*edge).or_default().push(ChannelID::new());
+    }
+    for (edge, outer) in body.outputs.iter().zip(outputs) {
+        taps.entry(*edge).or_default().push(*outer);
+    }
+    let bind =
+        |edge: ChannelID, src: Option<ChannelID>, size: &[SymTileDim; 2], emitted: &mut NodeVec| {
+            let dest = &taps[&edge];
+            if src.is_none() && dest.len() == 1 {
+                return dest[0];
             }
-            CombineOp::AccField(_) | CombineOp::ElemField(_) | CombineOp::Const(_) => {}
-        }
-    }
-    for &out_idx in &combine.outputs {
-        use_count[out_idx] += 1;
-    }
-
-    // Track if multiple ops refer to the same AccField / ElemField so we
-    // share one Broadcast rather than double-consuming an input channel.
-    let mut acc_users: Vec<usize> = vec![0; combine.arity];
-    let mut elem_users: Vec<usize> = vec![0; combine.arity];
-    for (idx, op) in combine.ops.iter().enumerate() {
-        if use_count[idx] == 0 {
-            continue;
-        }
-        match op {
-            CombineOp::AccField(f) => acc_users[*f] += use_count[idx],
-            CombineOp::ElemField(f) => elem_users[*f] += use_count[idx],
-            _ => {}
-        }
-    }
-
-    let make_fanout = |src: ChannelID,
-                       count: usize,
-                       ts: &[SymTileDim; 2],
-                       emitted: &mut NodeVec|
-     -> Vec<ChannelID> {
-        if count <= 1 {
-            vec![src]
-        } else {
-            let outs: Vec<ChannelID> = (0..count).map(|_| ChannelID::new()).collect();
-            let mut bc = nodes::Broadcast::new_with_tile_size(src, outs.clone(), ts.clone());
+            let raw = src.unwrap_or_else(ChannelID::new);
+            // The PMU ring has room for feedback plus one external tap.
+            // Split additional readers outside the strongly connected component.
+            let mut dest = dest.clone();
+            if temporal && dest.len() > 2 && body.outputs.contains(&edge) {
+                let feedback = dest.pop().unwrap();
+                let tap = ChannelID::new();
+                let mut inner =
+                    nodes::Broadcast::new_with_tile_size(raw, vec![feedback, tap], size.clone());
+                inner.meta = meta.clone();
+                emitted.push(Box::new(inner));
+                let mut outer = nodes::Broadcast::new_with_tile_size(tap, dest, size.clone());
+                outer.meta = meta.clone();
+                emitted.push(Box::new(outer));
+                return raw;
+            }
+            let mut bc = nodes::Broadcast::new_with_tile_size(raw, dest, size.clone());
             bc.meta = meta.clone();
             emitted.push(Box::new(bc));
-            outs
-        }
-    };
-
-    let mut acc_taps: Vec<Vec<ChannelID>> = (0..combine.arity)
-        .map(|f| make_fanout(acc_edges[f], acc_users[f], &field_tiles[f], emitted))
-        .collect();
-    let mut elem_taps: Vec<Vec<ChannelID>> = (0..combine.arity)
-        .map(|f| make_fanout(elem_edges[f], elem_users[f], &field_tiles[f], emitted))
-        .collect();
-
-    // Identify expressions that are both a state output AND used by >1 other
-    // expression (e.g. `m_new` feeding feedback + two `Sub`s). Splitting their
-    // fanout into a 2-way `[feedback, ext_tap]` Broadcast inside the recurrence
-    // SCC and a second Broadcast outside keeps the SCC within the 4-lane
-    // PMU_SCAN port budget.
-    let mut output_expr_to_field: HashMap<usize, usize> = HashMap::new();
-    for (f, &out_idx) in combine.outputs.iter().enumerate() {
-        output_expr_to_field.insert(out_idx, f);
-    }
-
-    let make_expr_fanout = |idx: usize,
-                            raw: ChannelID,
-                            uses: usize,
-                            ts: &[SymTileDim; 2],
-                            emitted: &mut NodeVec|
-     -> Vec<ChannelID> {
-        if uses <= 1 {
-            return vec![raw];
-        }
-        if st_from_elem && output_expr_to_field.contains_key(&idx) && uses > 2 {
-            // 2-way inside SCC: [feedback_out, ext_tap]
-            let fb_tap = ChannelID::new();
-            let ext_tap = ChannelID::new();
-            let mut inner_bc = nodes::Broadcast::new_with_tile_size(
-                raw,
-                vec![fb_tap, ext_tap],
-                ts.clone(),
-            );
-            inner_bc.meta = meta.clone();
-            emitted.push(Box::new(inner_bc));
-            // External fanout for remaining `uses - 1` consumers.
-            let mut ext_outs: Vec<ChannelID> = (0..(uses - 1)).map(|_| ChannelID::new()).collect();
-            let mut outer_bc = nodes::Broadcast::new_with_tile_size(
-                ext_tap,
-                ext_outs.clone(),
-                ts.clone(),
-            );
-            outer_bc.meta = meta.clone();
-            emitted.push(Box::new(outer_bc));
-            // Put external taps first (consumed by downstream ops), feedback tap last
-            // (consumed by the final `combine.outputs` wiring loop).
-            ext_outs.push(fb_tap);
-            return ext_outs;
-        }
-        make_fanout(raw, uses, ts, emitted)
-    };
-    // Map each expression index to its available consumer channels.
-    let mut expr_taps: Vec<Vec<ChannelID>> = vec![Vec::new(); combine.ops.len()];
-    // Which output field (if any) directly owns expression `idx` when use_count == 1.
-    let mut direct_out: HashMap<usize, ChannelID> = HashMap::new();
-    for (f, &out_idx) in combine.outputs.iter().enumerate() {
-        if use_count[out_idx] == 1 {
-            direct_out.insert(out_idx, out_edges[f]);
-        }
-    }
-
-    for (idx, op) in combine.ops.iter().enumerate() {
-        let uses = use_count[idx];
-        if uses == 0 {
-            continue;
-        }
-        match op {
-            CombineOp::AccField(f) => {
-                for _ in 0..uses {
-                    expr_taps[idx].push(acc_taps[*f].remove(0));
-                }
-            }
-            CombineOp::ElemField(f) => {
-                for _ in 0..uses {
-                    expr_taps[idx].push(elem_taps[*f].remove(0));
-                }
-            }
-            CombineOp::Const(scalar) => {
-                let raw = direct_out.get(&idx).copied().unwrap_or_else(ChannelID::new);
-                let mut lit = nodes::Literal::new_with_count(
-                    Tile::from_scalar(*scalar),
-                    raw,
-                    expr_tiles[idx].clone(),
-                    1,
-                );
-                lit.meta = meta.clone();
-                emitted.push(Box::new(lit));
-                expr_taps[idx] = make_fanout(raw, uses, &expr_tiles[idx], emitted);
-            }
-            CombineOp::Unary(uop, arg) => {
-                let in_ch = expr_taps[*arg].remove(0);
-                let raw = direct_out.get(&idx).copied().unwrap_or_else(ChannelID::new);
-                let func = TypelessFunction {
-                    operations: vec![(unary_to_operation(*uop), vec![0])],
-                    n_inputs: 1,
-                    n_outputs: 1,
-                };
-                let mut map = nodes::Map::new_with_tile_size(
-                    vec![in_ch],
-                    raw,
-                    func,
-                    expr_tiles[idx].clone(),
-                );
-                map.meta = meta.clone();
-                emitted.push(Box::new(map));
-                expr_taps[idx] = make_expr_fanout(idx, raw, uses, &expr_tiles[idx], emitted);
-            }
-            CombineOp::Binary(bop, lhs, rhs) => {
-                let in0 = expr_taps[*lhs].remove(0);
-                let in1 = expr_taps[*rhs].remove(0);
-                let raw = direct_out.get(&idx).copied().unwrap_or_else(ChannelID::new);
-                let func = TypelessFunction {
-                    operations: vec![(binary_to_operation(*bop), vec![0])],
-                    n_inputs: 2,
-                    n_outputs: 1,
-                };
-                let mut map = if st_from_elem {
-                    nodes::Map::new_with_st_from_input(
-                        vec![in0, in1],
-                        raw,
-                        func,
-                        expr_tiles[idx].clone(),
-                        1,
-                    )
-                } else {
-                    nodes::Map::new_with_st_from_input(
-                        vec![in0, in1],
-                        raw,
-                        func,
-                        expr_tiles[idx].clone(),
-                        0,
-                    )
-                };
-                map.meta = meta.clone();
-                emitted.push(Box::new(map));
-                expr_taps[idx] = make_expr_fanout(idx, raw, uses, &expr_tiles[idx], emitted);
-            }
-        }
-    }
-
-    // Wire any output whose expression had fan-out > 1 (or came straight from a field).
-    for (f, &out_idx) in combine.outputs.iter().enumerate() {
-        let tap = expr_taps[out_idx].remove(0);
-        if tap != out_edges[f] {
-            // Re-target the Broadcast/node output edge directly to `out_edges[f]`
-            // by rewriting the producer we just emitted.
-            let mut rewired = false;
-            for node in emitted.iter_mut().rev() {
-                if node.rewrite_target(tap, vec![out_edges[f]]) {
-                    rewired = true;
-                    break;
-                }
-            }
-            if !rewired {
-                let mut bc = nodes::Broadcast::new_with_tile_size(
-                    tap,
-                    vec![out_edges[f]],
-                    field_tiles[f].clone(),
-                );
-                bc.meta = meta.clone();
-                emitted.push(Box::new(bc));
-            }
-        }
-    }
-}
-
-/// Pass 2: Lower spatial multi-shard [`nodes::Reduce`] nodes (`shard_inputs.len() > 1`)
-/// into `Tree`, `Linear`, or `Gather` topologies.
-pub fn lower_spatial_reduces(graph: NodeVec, physical_tile_size: usize) -> (NodeVec, usize) {
-    let mut producer_tiles: HashMap<ChannelID, [SymTileDim; 2]> = HashMap::new();
-    let mut literal_producers: HashMap<ChannelID, nodes::Literal> = HashMap::new();
-    for n in &graph {
-        if let Some(ts) = n.get_tile_size() {
-            for out in n.get_outputs() {
-                producer_tiles.insert(out, ts.clone());
-            }
-        }
-        if let Some(lit) = n.as_any().downcast_ref::<nodes::Literal>() {
-            literal_producers.insert(lit.output, lit.clone());
-        }
-    }
-
-    let mut out_graph: NodeVec = Vec::with_capacity(graph.len());
-    let mut spatial_count = 0usize;
-
-    for node in graph {
-        let Some(r) = node.as_any().downcast_ref::<nodes::Reduce>() else {
-            out_graph.push(node);
-            continue;
+            raw
         };
-        if r.shard_inputs.len() <= 1 {
-            out_graph.push(node);
-            continue;
+    let mut sizes = HashMap::new();
+    let mut streamed = std::collections::HashSet::new();
+    let mut sources = HashMap::new();
+    for (args, external) in [(&body.states, states), (&body.elements, elements)] {
+        for (i, (&edge, &src)) in args.iter().zip(external).enumerate() {
+            let size = if tiles.len() == 1 {
+                &tiles[0]
+            } else {
+                &tiles[i]
+            };
+            sizes.insert(edge, size.clone());
+            if taps[&edge].len() == 1 && !body.outputs.contains(&edge) {
+                sources.insert(edge, vec![src]);
+            } else {
+                bind(edge, Some(src), size, emitted);
+            }
         }
-        assert!(
-            r.combine.associative && r.combine.commutative,
-            "Spatial Reduce {} requires associative & commutative CombineProgram",
-            r.id
-        );
-        spatial_count += 1;
-        let field_tiles = infer_field_tile_sizes(r, &producer_tiles, physical_tile_size);
-        let topology = r.spatial_topology.unwrap_or(SpatialReduceTopology::Tree);
-
-        let drain_tuple = |tuple: Vec<ChannelID>,
-                           meta: &NodeMeta,
-                           emitted: &mut NodeVec|
-         -> Vec<ChannelID> {
-            tuple
-                .into_iter()
-                .enumerate()
-                .map(|(f, ch)| {
-                    let tok = ChannelID::new();
-                    let out = ChannelID::new();
-                    let mut buf = nodes::Bufferize::new_inlined_streamify_with_tile_size(
-                        vec![ch],
-                        vec![tok],
-                        vec![tok],
-                        vec![out],
-                        1,
-                        vec![],
-                        false,
-                        None,
-                        nodes::next_id(),
-                        field_tiles[f].clone(),
-                    );
-                    buf.meta = meta.clone();
-                    emitted.push(Box::new(buf));
-                    out
-                })
-                .collect()
-        };
-
-        match topology {
-            SpatialReduceTopology::Tree => {
-                let mut current: Vec<(Vec<ChannelID>, Option<nodes::ChipletPlacement>)> = r
-                    .shard_inputs
-                    .iter()
-                    .cloned()
-                    .zip(r.shard_placements.iter().cloned())
-                    .collect();
-                let mut level = 0usize;
-                while current.len() > 1 {
-                    let final_level = current.len() <= 2;
-                    let mut next = Vec::new();
-                    let mut i = 0;
-                    while i < current.len() {
-                        if i + 1 == current.len() {
-                            next.push(current[i].clone());
-                            break;
-                        }
-                        let (a, place_a) = current[i].clone();
-                        let (b, _) = current[i + 1].clone();
-                        let mut lvl_meta = r.meta.clone();
-                        lvl_meta.chiplet_placement = place_a.clone();
-                        if let Some(ctx) = lvl_meta.context {
-                            lvl_meta.context = Some(ctx + level);
-                        }
-                        let outs: Vec<ChannelID> = if final_level {
-                            r.outputs.clone()
-                        } else {
-                            (0..r.combine.arity).map(|_| ChannelID::new()).collect()
-                        };
-                        emit_combine_dag(
-                            &r.combine,
-                            &a,
-                            &b,
-                            &outs,
-                            &field_tiles,
-                            &lvl_meta,
-                            false,
-                            &mut out_graph,
-                        );
-                        let carried = if final_level {
-                            outs
-                        } else {
-                            drain_tuple(outs, &lvl_meta, &mut out_graph)
-                        };
-                        next.push((carried, place_a));
-                        i += 2;
+    }
+    streamed.extend(body.elements.iter().copied());
+    let mut ports = taps.clone();
+    ports.extend(sources);
+    for m in &body.maps {
+        let inputs = m
+            .inputs
+            .iter()
+            .map(|e| ports.get_mut(e).unwrap().remove(0))
+            .collect();
+        let size = m.tile_size.clone().unwrap_or_else(|| {
+            let mut size = sizes[&m.inputs[0]].clone();
+            for e in &m.inputs[1..] {
+                for (d, rhs) in size.iter_mut().zip(&sizes[e]) {
+                    if matches!(d, SymTileDim::Static(1)) {
+                        *d = rhs.clone();
                     }
-                    current = next;
-                    level += 1;
                 }
             }
-            SpatialReduceTopology::Linear => {
-                // Right-to-left chain in a single phase (matches `linear_grid_reduce`).
-                let mut acc = r.shard_inputs.last().unwrap().clone();
-                let total = r.shard_inputs.len();
-                for idx in (0..total - 1).rev() {
-                    let final_step = idx == 0;
-                    let mut step_meta = r.meta.clone();
-                    step_meta.chiplet_placement = r.shard_placements[idx].clone();
-                    let outs: Vec<ChannelID> = if final_step {
-                        r.outputs.clone()
-                    } else {
-                        (0..r.combine.arity).map(|_| ChannelID::new()).collect()
-                    };
-                    emit_combine_dag(
-                        &r.combine,
-                        &r.shard_inputs[idx],
-                        &acc,
-                        &outs,
-                        &field_tiles,
-                        &step_meta,
-                        false,
-                        &mut out_graph,
-                    );
-                    acc = if final_step {
-                        outs
-                    } else {
-                        drain_tuple(outs, &step_meta, &mut out_graph)
-                    };
-                }
-            }
-            SpatialReduceTopology::Gather => {
-                // Concatenate each field across shards into a single temporal stream,
-                // then emit a standard temporal `Reduce` with `ctr = Literal(SP)`.
-                let sp = r.shard_inputs.len();
-                let mut gathered_fields = Vec::with_capacity(r.combine.arity);
-                for f in 0..r.combine.arity {
-                    let inputs_f: Vec<ChannelID> =
-                        r.shard_inputs.iter().map(|s| s[f]).collect();
-                    let merged = ChannelID::new();
-                    let mut concat = nodes::Concatenate::new(inputs_f, merged, 0);
-                    concat.tile_size = Some(field_tiles[f].clone());
-                    concat.meta = r.meta.clone();
-                    concat.meta.chiplet_placement = r.shard_placements[0].clone();
-                    out_graph.push(Box::new(concat));
-                    gathered_fields.push(merged);
-                }
-                let ctr_edge = ChannelID::new();
-                let mut ctr_lit = nodes::Literal::new_with_count(
-                    Tile::from_scalar(Scalar::U32(sp as u32)),
-                    ctr_edge,
-                    [SymTileDim::Static(1), SymTileDim::Static(1)],
-                    r.invocations.max(1),
-                );
-                ctr_lit.meta = r.meta.clone();
-                ctr_lit.meta.chiplet_placement = r.shard_placements[0].clone();
-                out_graph.push(Box::new(ctr_lit));
-
-                let mut temporal = nodes::Reduce::new_temporal(
-                    gathered_fields,
-                    r.outputs.clone(),
-                    Some(ctr_edge),
-                    r.combine.clone(),
-                    r.neutral.clone(),
-                    field_tiles.into_iter().map(Some).collect(),
-                    1,
-                );
-                temporal.chunking = ReduceChunking::Static(1);
-                temporal.feedback_buffer = Some(true);
-                temporal.use_emit_final = r.use_emit_final;
-                temporal.invocations = r.invocations;
-                temporal.meta = r.meta.clone();
-                temporal.meta.chiplet_placement = r.shard_placements[0].clone();
-                out_graph.push(Box::new(temporal));
-            }
+            size
+        });
+        sizes.insert(m.output, size.clone());
+        let mut fanout = Vec::new();
+        let raw = bind(m.output, None, &size, &mut fanout);
+        let mut map = nodes::Map::new_with_tile_size(inputs, raw, m.func.clone(), size);
+        let data = m.inputs.iter().rposition(|id| streamed.contains(id));
+        if data.is_some() {
+            streamed.insert(m.output);
         }
+        map.st_from_input = if temporal && m.inputs.len() > 1 {
+            data.or(m.st_from_input)
+        } else {
+            m.st_from_input
+        };
+        map.meta = meta.clone();
+        emitted.push(Box::new(map));
+        emitted.extend(fanout);
     }
-
-    (out_graph, spatial_count)
 }
 
 /// Emit one temporal strided-dealing recurrence over `inputs` -> `finals`
-/// using `Select(emit_final = true)` + `CombineProgram` DAG + optional carry
+/// using `Select(emit_final = true)` + `IterationBody` DAG + optional carry
 /// `Bufferize` (zero `TakeLast`, zero `t_st`).
 #[allow(clippy::too_many_arguments)]
 fn emit_select_reduce_ring(
-    combine: &CombineProgram,
+    combine: &IterationBody,
     inputs: &[ChannelID],
     finals: &[ChannelID],
     ctr: ChannelID,
@@ -795,13 +394,11 @@ fn emit_select_reduce_ring(
     meta: &NodeMeta,
     emitted: &mut NodeVec,
 ) {
-    let arity = combine.arity;
+    let arity = combine.arity();
     // Clone a private Literal per Select when `ctr` is a static Literal so
     // `scan_pmu::fold_controls` can fold `(Counter, Literal)` into autonomous
     // `Select.static_scan` (saving 2 external input lanes per PMU_SCAN group).
-    let ctr_taps: Vec<ChannelID> = if arity == 1 {
-        vec![ctr]
-    } else if let Some(lit_proto) = ctr_literal {
+    let ctr_taps: Vec<ChannelID> = if let Some(lit_proto) = ctr_literal {
         (0..arity)
             .map(|f| {
                 let s_f = tile_fold_count(&field_tiles[f], physical_tile_size);
@@ -810,7 +407,9 @@ fn emit_select_reduce_ring(
                 let mut lit = nodes::Literal::new_with_count(
                     lit_proto.value.clone(),
                     ch,
-                    lit_proto.get_tile_size().unwrap_or([SymTileDim::Static(1), SymTileDim::Static(1)]),
+                    lit_proto
+                        .get_tile_size()
+                        .unwrap_or([SymTileDim::Static(1), SymTileDim::Static(1)]),
                     (invocations * num_contexts).max(1),
                 );
                 lit.meta = meta.clone();
@@ -818,6 +417,8 @@ fn emit_select_reduce_ring(
                 ch
             })
             .collect()
+    } else if arity == 1 {
+        vec![ctr]
     } else {
         let outs: Vec<ChannelID> = (0..arity).map(|_| ChannelID::new()).collect();
         let mut bc = nodes::Broadcast::new_with_tile_size(
@@ -841,6 +442,27 @@ fn emit_select_reduce_ring(
             "Reduce field {f} needs {num_contexts} contexts >= MAX_SCAN_CONTEXTS ({MAX_SCAN_CONTEXTS})"
         );
 
+        // An external counter supplies one count per logical invocation.
+        // Select consumes a copy for every physical context.
+        let ctr_input = if ctr_literal.is_none() && num_contexts > 1 {
+            let repeated = ChannelID::new();
+            let flat = ChannelID::new();
+            let one = [SymTileDim::Static(1), SymTileDim::Static(1)];
+            let mut repeat = nodes::RepeatStatic::new_with_tile_size(
+                ctr_taps[f],
+                num_contexts,
+                repeated,
+                one.clone(),
+            );
+            let mut flatten = nodes::Flatten::new_with_tile_size(repeated, flat, vec![1], one);
+            repeat.meta = meta.clone();
+            flatten.meta = meta.clone();
+            emitted.push(Box::new(repeat));
+            emitted.push(Box::new(flatten));
+            flat
+        } else {
+            ctr_taps[f]
+        };
         let trigger = ChannelID::new();
         let mut trig_ctr = nodes::Counter::new_with_tile_size(
             None,
@@ -862,7 +484,7 @@ fn emit_select_reduce_ring(
             trigger,
             fb_in,
             sel_out,
-            ctr_taps[f],
+            ctr_input,
             field_tiles[f].clone(),
         );
         select.num_contexts = num_contexts;
@@ -902,8 +524,8 @@ fn emit_select_reduce_ring(
         fb_write_edges.push(fb_write);
     }
 
-    // Emit the generic CombineProgram DAG feeding back into every Select.
-    emit_combine_dag(
+    // Emit the generic IterationBody DAG feeding back into every Select.
+    emit_body(
         combine,
         &acc_edges,
         inputs,
@@ -915,7 +537,7 @@ fn emit_select_reduce_ring(
     );
 }
 
-/// Passes 3 & 4: Lower all temporal [`nodes::Reduce`] nodes to hardware
+/// Pass 2: Lower all temporal [`nodes::Reduce`] nodes to hardware
 /// primitives (`Accum` for trivial 1-field `Add`/`Max`, or `t_st`-free
 /// `Select(emit_final = true)` rings + serial monoid merge epilogue for `C > 1`).
 pub fn lower_temporal_reduces(
@@ -936,6 +558,7 @@ pub fn lower_temporal_reduces(
     }
 
     let mut out_graph: NodeVec = Vec::with_capacity(graph.len());
+    let mut retired_counts = std::collections::HashSet::new();
     let mut lowered_count = 0usize;
     let mut chunked_count = 0usize;
 
@@ -944,13 +567,8 @@ pub fn lower_temporal_reduces(
             out_graph.push(node);
             continue;
         };
-        assert_eq!(
-            r.shard_inputs.len(),
-            1,
-            "Reduce {}: spatial reduces must be lowered before lower_temporal_reduces",
-            r.id
-        );
         lowered_count += 1;
+        retired_counts.extend(r.ctr);
 
         let field_tiles = infer_field_tile_sizes(r, &producer_tiles, physical_tile_size);
         let chunks = match r.chunking {
@@ -960,17 +578,22 @@ pub fn lower_temporal_reduces(
         let fb = r.feedback_buffer.unwrap_or(false);
 
         // Fast path: trivial 1-field Add or single-tile Max with C == 1 -> existing Accum.
-        if chunks == 1 {
-            if let Some(bop) = r.combine.trivial_binary_op() {
+        if chunks == 1 && r.ctr.map_or(true, |c| literal_producers.contains_key(&c)) {
+            if let [map] = r.body.maps.as_slice() {
                 let single_phys = tile_fold_count(&field_tiles[0], physical_tile_size) == 1;
-                if bop == CombineBinaryOp::Add || (bop == CombineBinaryOp::Max && single_phys) {
-                    let func = TypelessFunction {
-                        operations: vec![(binary_to_operation(bop), vec![0])],
-                        n_inputs: 2,
-                        n_outputs: 1,
-                    };
+                if r.body.arity() == 1
+                    && map.inputs == [r.body.states[0], r.body.elements[0]]
+                    && r.body.outputs == [map.output]
+                    && map.func.operations.len() == 1
+                    && match &map.func.operations[0].0 {
+                        Operation::Add(..) => true,
+                        Operation::Max(..) => single_phys,
+                        _ => false,
+                    }
+                {
+                    let func = map.func.clone();
                     let mut accum = nodes::Accum::new_with_tile_size(
-                        vec![r.shard_inputs[0][0]],
+                        vec![r.inputs[0]],
                         r.outputs[0],
                         func,
                         r.reduce_rank.max(1),
@@ -994,8 +617,8 @@ pub fn lower_temporal_reduces(
         let ctr_lit = literal_producers.get(&ctr);
         if chunks == 1 {
             emit_select_reduce_ring(
-                &r.combine,
-                &r.shard_inputs[0],
+                &r.body,
+                &r.inputs,
                 &r.outputs,
                 ctr,
                 ctr_lit,
@@ -1013,15 +636,21 @@ pub fn lower_temporal_reduces(
             // Stage 1: strided-interleaved inner reduce emitting `C` finals per invocation
             // on each Select's `emit_final` port (t_st-free, zero TakeLast).
             let chunk_finals: Vec<ChannelID> =
-                (0..r.combine.arity).map(|_| ChannelID::new()).collect();
+                (0..r.body.arity()).map(|_| ChannelID::new()).collect();
             let per_chunk_lit = ctr_lit.map(|lit| {
                 let mut per_c = lit.clone();
                 if let Some(row) = per_c.value.data.first_mut() {
                     for v in row.iter_mut() {
                         *v = match *v {
-                            Scalar::U32(n) => Scalar::U32(((n as usize + chunks - 1) / chunks).max(1) as u32),
-                            Scalar::U64(n) => Scalar::U64(((n as usize + chunks - 1) / chunks).max(1) as u64),
-                            Scalar::I32(n) if n > 0 => Scalar::I32(((n as usize + chunks - 1) / chunks).max(1) as i32),
+                            Scalar::U32(n) => {
+                                Scalar::U32(((n as usize + chunks - 1) / chunks).max(1) as u32)
+                            }
+                            Scalar::U64(n) => {
+                                Scalar::U64(((n as usize + chunks - 1) / chunks).max(1) as u64)
+                            }
+                            Scalar::I32(n) if n > 0 => {
+                                Scalar::I32(((n as usize + chunks - 1) / chunks).max(1) as i32)
+                            }
                             other => other,
                         };
                     }
@@ -1029,8 +658,8 @@ pub fn lower_temporal_reduces(
                 per_c
             });
             emit_select_reduce_ring(
-                &r.combine,
-                &r.shard_inputs[0],
+                &r.body,
+                &r.inputs,
                 &chunk_finals,
                 ctr,
                 per_chunk_lit.as_ref(),
@@ -1045,7 +674,7 @@ pub fn lower_temporal_reduces(
             );
 
             // Stage 2: generic serial C-to-1 monoid epilogue using the EXACT SAME
-            // CombineProgram with `C = 1` and `ctr = Literal(chunks)` — zero
+            // IterationBody with `C = 1` and `ctr = Literal(chunks)` — zero
             // reconvergent diamond, zero fast-path bufferizes, zero `t_st`.
             let epilogue_ctr = ChannelID::new();
             let ep_lit = nodes::Literal::new_with_count(
@@ -1054,14 +683,8 @@ pub fn lower_temporal_reduces(
                 [SymTileDim::Static(1), SymTileDim::Static(1)],
                 r.invocations.max(1),
             );
-            if r.combine.arity == 1 {
-                let mut l = ep_lit.clone();
-                l.meta = r.meta.clone();
-                out_graph.push(Box::new(l));
-            }
-
             emit_select_reduce_ring(
-                &r.combine,
+                &r.body,
                 &chunk_finals,
                 &r.outputs,
                 epilogue_ctr,
@@ -1078,7 +701,36 @@ pub fn lower_temporal_reduces(
         }
     }
 
+    // Each Select now owns its private count. Drop only the superseded
+    // literal producers, otherwise codegen sees an IO with no destination.
+    let consumed: std::collections::HashSet<_> =
+        out_graph.iter().flat_map(|n| n.get_inputs()).collect();
+    out_graph.retain(|n| {
+        n.as_any()
+            .downcast_ref::<nodes::Literal>()
+            .map_or(true, |l| {
+                !retired_counts.contains(&l.output) || consumed.contains(&l.output)
+            })
+    });
     (out_graph, lowered_count, chunked_count)
+}
+
+/// Close the graph after lowering. Standalone lowering can export free
+/// channels, but a complete program must never route an unused final lane.
+/// For example normalization only consumes mass and numerator.
+pub fn lower_program(nodes: NodeVec, physical_tile_size: usize) -> (NodeVec, ReduceLoweringReport) {
+    let (mut graph, report) = lower_reduces(nodes, physical_tile_size);
+    let used: std::collections::HashSet<_> =
+        graph.iter().flat_map(|node| node.get_inputs()).collect();
+    for node in &mut graph {
+        if let Some(sel) = node.as_any_mut().downcast_mut::<nodes::Select>() {
+            if sel.emit_final && sel.index_output.is_some_and(|edge| !used.contains(&edge)) {
+                sel.index_output = None;
+                sel.emit_final = false;
+            }
+        }
+    }
+    (graph, report)
 }
 
 /// Top-level entry point: runs all canonical `Reduce` passes in order and
@@ -1091,13 +743,11 @@ pub fn lower_reduces(graph: NodeVec, physical_tile_size: usize) -> (NodeVec, Red
         ..Default::default()
     };
 
-    let (graph, spatial_count) = lower_spatial_reduces(graph, physical_tile_size);
     let (graph, decisions) = choose_reduce_chunking(graph, &cfg);
     let (graph, temporal_count, chunked_count) = lower_temporal_reduces(graph, physical_tile_size);
 
     let report = ReduceLoweringReport {
-        reduces_lowered: spatial_count + temporal_count,
-        spatial_reduces_lowered: spatial_count,
+        reduces_lowered: temporal_count,
         chunked_reduces_lowered: chunked_count,
         decisions,
         nodes_before,
@@ -1112,28 +762,51 @@ mod tests {
     use super::*;
     use crate::compiler::passes::rewrites::scan_pmu;
 
-    fn attention_combine_program() -> CombineProgram {
+    fn var(i: usize) -> BaseOp {
+        BaseOp::Variable(i, ValueType::Float)
+    }
+
+    fn append_map(body: &mut IterationBody, op: Operation, inputs: Vec<ChannelID>) -> ChannelID {
+        let output = ChannelID::new();
+        let func = TypelessFunction {
+            operations: vec![(op, vec![0])],
+            n_inputs: inputs.len(),
+            n_outputs: 1,
+        };
+        body.maps.push(nodes::Map::new(inputs, output, func));
+        output
+    }
+
+    fn attention_body() -> IterationBody {
         // Generic 3-field online-softmax monoid: (m, l, O) -> (m', l', O')
         // No shapes hardcoded anywhere in the program!
-        let mut p = CombineProgram::new(3, true, true);
-        let ma = p.acc(0);
-        let la = p.acc(1);
-        let oa = p.acc(2);
-        let mb = p.elem(0);
-        let lb = p.elem(1);
-        let ob = p.elem(2);
-        let m = p.binary(CombineBinaryOp::Max, ma, mb);
-        let dm_a = p.binary(CombineBinaryOp::Sub, ma, m);
-        let dm_b = p.binary(CombineBinaryOp::Sub, mb, m);
-        let wa = p.unary(CombineUnaryOp::Exp, dm_a);
-        let wb = p.unary(CombineUnaryOp::Exp, dm_b);
-        let la_s = p.binary(CombineBinaryOp::Mul, la, wa);
-        let lb_s = p.binary(CombineBinaryOp::Mul, lb, wb);
-        let l = p.binary(CombineBinaryOp::Add, la_s, lb_s);
-        let oa_s = p.binary(CombineBinaryOp::Mul, oa, wa);
-        let ob_s = p.binary(CombineBinaryOp::Mul, ob, wb);
-        let o = p.binary(CombineBinaryOp::Add, oa_s, ob_s);
-        p.with_outputs(vec![m, l, o])
+        let mut p = IterationBody {
+            states: (0..3).map(|_| ChannelID::new()).collect(),
+            elements: (0..3).map(|_| ChannelID::new()).collect(),
+            maps: vec![],
+            outputs: vec![],
+            associative: true,
+            commutative: true,
+        };
+        let ma = p.states[0];
+        let la = p.states[1];
+        let oa = p.states[2];
+        let mb = p.elements[0];
+        let lb = p.elements[1];
+        let ob = p.elements[2];
+        let m = append_map(&mut p, Operation::Max(var(0), var(1)), vec![ma, mb]);
+        let dm_a = append_map(&mut p, Operation::Sub(var(0), var(1)), vec![ma, m]);
+        let dm_b = append_map(&mut p, Operation::Sub(var(0), var(1)), vec![mb, m]);
+        let wa = append_map(&mut p, Operation::Exp(var(0)), vec![dm_a]);
+        let wb = append_map(&mut p, Operation::Exp(var(0)), vec![dm_b]);
+        let la_s = append_map(&mut p, Operation::Mul(var(0), var(1)), vec![la, wa]);
+        let lb_s = append_map(&mut p, Operation::Mul(var(0), var(1)), vec![lb, wb]);
+        let l = append_map(&mut p, Operation::Add(var(0), var(1)), vec![la_s, lb_s]);
+        let oa_s = append_map(&mut p, Operation::Mul(var(0), var(1)), vec![oa, wa]);
+        let ob_s = append_map(&mut p, Operation::Mul(var(0), var(1)), vec![ob, wb]);
+        let o = append_map(&mut p, Operation::Add(var(0), var(1)), vec![oa_s, ob_s]);
+        p.outputs = vec![m, l, o];
+        p
     }
 
     #[test]
@@ -1156,11 +829,18 @@ mod tests {
 
     #[test]
     fn trivial_add_and_max_lower_to_accum() {
-        let mut p_add = CombineProgram::new(1, true, true);
-        let a = p_add.acc(0);
-        let b = p_add.elem(0);
-        let s = p_add.binary(CombineBinaryOp::Add, a, b);
-        let p_add = p_add.with_outputs(vec![s]);
+        let mut p_add = IterationBody {
+            states: (0..1).map(|_| ChannelID::new()).collect(),
+            elements: (0..1).map(|_| ChannelID::new()).collect(),
+            maps: vec![],
+            outputs: vec![],
+            associative: true,
+            commutative: true,
+        };
+        let a = p_add.states[0];
+        let b = p_add.elements[0];
+        let s = append_map(&mut p_add, Operation::Add(var(0), var(1)), vec![a, b]);
+        p_add.outputs = vec![s];
 
         let mut r = nodes::Reduce::new_temporal(
             vec![ChannelID::new()],
@@ -1184,8 +864,12 @@ mod tests {
             vec![ChannelID::new(), ChannelID::new(), ChannelID::new()],
             vec![ChannelID::new(), ChannelID::new(), ChannelID::new()],
             Some(ChannelID::new()),
-            attention_combine_program(),
-            vec![Scalar::FP32(-3.3895314e38), Scalar::FP32(0.0), Scalar::FP32(0.0)],
+            attention_body(),
+            vec![
+                Scalar::FP32(-3.3895314e38),
+                Scalar::FP32(0.0),
+                Scalar::FP32(0.0),
+            ],
             vec![
                 Some([SymTileDim::Static(16), SymTileDim::Static(1)]),
                 Some([SymTileDim::Static(16), SymTileDim::Static(1)]),
@@ -1206,9 +890,16 @@ mod tests {
             .filter_map(|n| n.as_any().downcast_ref::<nodes::Select>())
             .collect();
         assert_eq!(selects.len(), 6); // 3 inner chunked + 3 serial epilogue
-        assert!(selects.iter().all(|s| s.emit_final && s.index_output.is_some()));
+        assert!(selects
+            .iter()
+            .all(|s| s.emit_final && s.index_output.is_some()));
         // All 3 inner chunked recurrences are detected as complete PMU_SCAN SCCs!
         let sccs = scan_pmu::recurrences(&lowered);
-        assert_eq!(sccs.len(), 3, "expected 3 PMU_SCAN recurrences (m, l, O), got {}", sccs.len());
+        assert_eq!(
+            sccs.len(),
+            3,
+            "expected 3 PMU_SCAN recurrences (m, l, O), got {}",
+            sccs.len()
+        );
     }
 }

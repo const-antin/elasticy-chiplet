@@ -1600,7 +1600,7 @@ pub fn buffer_scan_fold_streams(nodes: &mut Vec<Box<dyn Node>>) -> usize {
     for i in 0..nodes.len() {
         let Some(sc) = nodes[i].as_any().downcast_ref::<Scan>() else { continue };
         if sc.input2.is_none() { continue; }
-        if !format!("{:?}", sc.scan_fn).contains("Mul") { continue; }
+        if !format!("{:?}", sc.body.maps[0].func).contains("Mul") { continue; }
         if let Some(&p) = ch_to_prod.get(&sc.input) {
             if nodes[p].as_any().downcast_ref::<Bufferize>().is_some() { continue; }
         }

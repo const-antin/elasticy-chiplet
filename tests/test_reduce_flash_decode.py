@@ -1,74 +1,132 @@
-"""Unit tests for the shape-generic STeP `CombineProgram` and `Reduce` frontend."""
+"""Iteration graph round trips. Set PNR to run the compiled codegen checks."""
+import os
+from pathlib import Path
+import subprocess
+
+from networkx import MultiDiGraph, topological_sort
+import pytest
 import torch
-from networkx import MultiDiGraph
 
-try:
-    import pytest
-except ImportError:
-    pytest = None
-
-from step_py.ops import LinearOffChipLoad
-from step_py.utility_ops import MetadataGen
-from programs.reduce_op import CombineProgram, Reduce, add
 from programs.reduce_flash_decode import (
-    build_flashdecode_reduce_tail,
-    build_spatial_flashdecode_reduce,
-    online_softmax_combine,
+    build_flashdecode_reduce_tail, build_spatial_flashdecode_reduce,
 )
+from rewrite.broadcast import infer_broadcast
+from sim import serialize
+from step_py.functions import init_fn, map_fn
+from step_py.ops import BinaryMap, LinearOffChipLoad, OffChipStore, Reduce, Scan
+from step_py.utility_ops import MetadataGen
 
 
-def test_combine_program_is_shape_generic():
-    prog = online_softmax_combine()
-    assert prog.arity == 3
-    assert prog.associative is True
-    assert prog.commutative is True
-    assert len(prog.outputs) == 3
+def load(rows=16):
+    return LinearOffChipLoad(torch.zeros(32 * rows, 16), (16, 1),
+                             (2, 16), rows, 16, 1, group_id=2)
 
 
-def test_local_flashdecode_reduce_infers_shapes():
+def build(mode):
     g = MultiDiGraph()
-    scores = LinearOffChipLoad(torch.zeros(32 * 16, 16), (16, 1), (2, 16), 16, 16, 1, group_id=2)
-    values = LinearOffChipLoad(torch.zeros(32 * 64, 16), (16, 1), (2, 16), 64, 16, 1, group_id=2)
-    ctr = MetadataGen(torch.tensor([16, 16], dtype=torch.uint64), group_id=2)
-    out = build_flashdecode_reduce_tail(g, scores, values, ctr, chunk_factor="auto")
-    assert tuple(out.stream.shape) == (1, 2)
-    assert out.stream.stream_dtype.shape == (16, 64)
-    reduces = [n for n in g if isinstance(n, Reduce)]
-    assert len(reduces) == 1
-    assert reduces[0].chunk_factor == "auto"
-
-
-def test_spatial_flashdecode_reduce_shares_same_combine_program():
-    for topology in ("tree", "linear", "gather"):
-        g = MultiDiGraph()
-        partials = []
-        for _ in range(4):
-            s = LinearOffChipLoad(torch.zeros(32 * 16, 16), (16, 1), (2, 16), 16, 16, 1, group_id=2)
-            v = LinearOffChipLoad(torch.zeros(32 * 64, 16), (16, 1), (2, 16), 64, 16, 1, group_id=2)
-            c = MetadataGen(torch.tensor([16, 16], dtype=torch.uint64), group_id=2)
-            partials.append(build_flashdecode_reduce_tail(g, s, v, c, return_partial=True))
-        out = build_spatial_flashdecode_reduce(g, partials, topology=topology)
+    x = load()
+    ctr = MetadataGen(torch.tensor([16, 16], dtype=torch.uint64))
+    if mode == "scan":
+        t = x.stream.stream_dtype
+        scan = Scan.from_body(
+            g, (x,), lambda g, s, e: BinaryMap(g, s[0], e[0], map_fn.Add(), False, 256),
+            init_fn.Zero(t.shape, t.tile_dtype), ctr=ctr,
+        )
+        out = (scan, 0)
+    elif mode in ("tree", "linear"):
+        partials = [build_flashdecode_reduce_tail(g, load(), load(64), None,
+                                                  return_partial=True) for _ in range(4)]
+        out = build_spatial_flashdecode_reduce(g, partials, topology=mode)
+    else:
+        out = build_flashdecode_reduce_tail(g, x, load(64), ctr if mode == "count" else None)
         assert tuple(out.stream.shape) == (1, 2)
         assert out.stream.stream_dtype.shape == (16, 64)
+    OffChipStore(g, out, 1)
+    return infer_broadcast(g)
 
 
-def test_non_associative_rejects_chunking():
-    g = MultiDiGraph()
-    x = LinearOffChipLoad(torch.zeros(32 * 16, 16), (16, 1), (2, 16), 16, 16, 1, group_id=0)
-    non_ac = CombineProgram.from_fn(
-        lambda a, b: (add(a[0], b[0]),), arity=1, associative=False, commutative=True
-    )
-    try:
-        Reduce(g, (x,), non_ac, (0.0,), chunk_factor=4)
-    except ValueError as exc:
-        assert "associative" in str(exc)
+@pytest.mark.parametrize("mode", ["static", "count", "scan", "tree", "linear"])
+def test_scoped_body(mode, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    graph = serialize(build(mode), None, False)
+    assert not any(op.HasField("iteration_body_arg") for op in graph.operators)
+    ops = [op for op in graph.operators if op.HasField("reduce") or op.HasField("scan")]
+    assert len(ops) == (4 if mode in ("tree", "linear") else 1)
+    for op in ops:
+        it = op.scan.iteration if mode == "scan" else op.reduce.iteration
+        ids = {x.id for x in it.body_ops}
+        args = {x.id for x in it.body_ops if x.HasField("iteration_body_arg")}
+        assert args == ({x.body_arg_id for x in it.inputs} |
+                        {x.body_state_in_id for x in it.states})
+        assert all(x.body_state_out_id in ids for x in it.states)
+        assert len(it.states) == (1 if mode == "scan" else 3)
+        assert len(it.body_ops) == (3 if mode == "scan" else 17)
+        if mode != "scan":
+            assert op.reduce.HasField("ctr_id") == (mode == "count")
+            assert op.reduce.associative and op.reduce.commutative
+        assert "chunk_factor" not in op.scan.DESCRIPTOR.fields_by_name
+
+
+def test_native_maps_match_dense_attention():
+    # Evaluate the actual frontend body, including a neutral padding tile.
+    g = build("static")
+    it = next(n.iteration for n in g if isinstance(n, Reduce))
+    generator = torch.Generator().manual_seed(7)
+    scores = torch.randn(3, 35, generator=generator, dtype=torch.float64) - 25
+    values = torch.randn(35, 13, generator=generator, dtype=torch.float64)
+    empty = (torch.full((3, 1), -3.3895313892515355e38, dtype=scores.dtype),
+             torch.zeros(3, 1, dtype=scores.dtype), torch.zeros(3, 13, dtype=scores.dtype))
+    parts = [empty]
+    for s, v in zip(scores.split(16, 1), values.split(16)):
+        maximum = s.amax(1, keepdim=True)
+        weights = (s - maximum).exp()
+        parts.append((maximum, weights.sum(1, keepdim=True), weights @ v))
+    state = empty
+    functions = {map_fn.Max: torch.maximum, map_fn.Mul: torch.mul, map_fn.Exp: torch.exp,
+                 map_fn.Add: torch.add, map_fn.Sub: torch.sub}
+    for part in parts:
+        env = dict(zip(it.states + it.elements, state + part))
+        for node in topological_sort(it.graph):
+            if node not in env:
+                env[node] = functions[type(node.fn)](*(env[x] for x in node.input_list))
+        state = tuple(env[x] for x in it.outputs)
+    torch.testing.assert_close(state[2] / state[1], scores.softmax(1) @ values)
+
+
+def test_invalid_iteration_contracts():
+    g, x = MultiDiGraph(), load()
+    with pytest.raises(ValueError, match="associative"):
+        Reduce(g, (x,), None, (0,), associative=False)
+    with pytest.raises(ValueError, match="rank"):
+        Reduce(g, (x,), None, (0,), rank=4)
+    with pytest.raises(ValueError, match="result"):
+        Reduce(g, (x,), lambda g, a, b: (), (0,))
+    with pytest.raises(ValueError, match="rank"):
+        Reduce(g, (x,), None, (0,), rank=0)
+
+
+@pytest.mark.skipif("PNR" not in os.environ, reason="set PNR to the compiled pnr binary")
+@pytest.mark.parametrize("mode", ["static", "count", "scan", "masked", "tree", "linear"])
+def test_serialized_graph_to_bsv(mode, tmp_path, monkeypatch):
+    pnr = Path(os.environ["PNR"]).resolve()
+    monkeypatch.chdir(tmp_path)
+    if mode == "masked":
+        from programs.masked_flash_decode import build_graph
+        graph = build_graph()
     else:
-        raise AssertionError("expected ValueError for non-associative chunking")
-
-
-if __name__ == "__main__":
-    test_combine_program_is_shape_generic()
-    test_local_flashdecode_reduce_infers_shapes()
-    test_spatial_flashdecode_reduce_shares_same_combine_program()
-    test_non_associative_rejects_chunking()
-    print("PASS test_reduce_flash_decode")
+        graph = build(mode)
+    serialize(graph, "program.pb", False)
+    env = dict(os.environ, HWSIM_ANNEAL_ITERS="100")
+    if mode in ("tree", "linear"):
+        env.update(HWSIM_CHIPLET_MODE="1", HWSIM_CHIPLET_GRID_N="4")
+    result = subprocess.run([pnr, "--pb", "program.pb", "--out-dir", "result"],
+                            env=env,
+                            capture_output=True, text=True, timeout=180)
+    assert result.returncode == 0, result.stdout + result.stderr
+    config = Path("result/graph/PackedConfigs.bsv").read_text()
+    assert "SelectConfig" in config
+    expected = {"scan": 0, "static": 5, "count": 2, "masked": 2,
+                "tree": 24, "linear": 24}
+    assert config.count("emit_final: True") == expected[mode]
+    if mode == "static":
+        assert "3 complete recurrences reserved" in result.stderr

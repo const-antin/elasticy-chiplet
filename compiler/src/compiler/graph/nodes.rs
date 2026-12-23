@@ -4114,7 +4114,7 @@ impl Node for FlatmapCounter {
 pub struct Scan {
     pub input: EdgeID,
     pub output: EdgeID,
-    pub scan_fn: TypelessFunction,
+    pub body: IterationBody,
     pub init: Option<Tile>, // Scan with init_fn is exclusive, without it is inclusive
     pub rank: usize,
     pub id: usize,
@@ -4127,8 +4127,6 @@ pub struct Scan {
     /// Loop-index stream (proto `Scan.ctr_id`) driving the loop length; `None`
     /// for legacy single-input scans that don't carry a separate counter edge.
     pub ctr: Option<EdgeID>,
-    /// Second fold function (proto `Scan.func2`), applied after `scan_fn`.
-    pub scan_fn2: Option<TypelessFunction>,
     /// Emit the running value after folding in this step's input (`true`) or
     /// before (`false`, i.e. exclusive). Only meaningful when `ctr`/`input2`
     /// are set; legacy callers default this to `false`.
@@ -4173,7 +4171,7 @@ impl Scan {
         Self {
             input,
             output,
-            scan_fn,
+            body: IterationBody::fold(scan_fn, None),
             init,
             rank,
             id: next_id(),
@@ -4181,7 +4179,6 @@ impl Scan {
             tile_size: None,
             input2: None,
             ctr: None,
-            scan_fn2: None,
             inclusive: false,
             output_prior: None,
             loop_init: None,
@@ -4200,7 +4197,7 @@ impl Scan {
         Self {
             input,
             output,
-            scan_fn,
+            body: IterationBody::fold(scan_fn, None),
             init,
             rank,
             id: next_id(),
@@ -4208,7 +4205,6 @@ impl Scan {
             tile_size: Some(tile_size),
             input2: None,
             ctr: None,
-            scan_fn2: None,
             inclusive: false,
             output_prior: None,
             loop_init: None,
@@ -4236,10 +4232,17 @@ impl Scan {
         inclusive: bool,
         tile_size: Option<[SymTileDim; 2]>,
     ) -> Self {
+        Self::from_body(input, ctr, output, output_prior, IterationBody::fold(scan_fn, scan_fn2),
+            loop_init, rank, input2, inclusive, tile_size)
+    }
+
+    pub fn from_body(
+        input: EdgeID, ctr: EdgeID, output: EdgeID, output_prior: EdgeID,
+        body: IterationBody, loop_init: Option<SelectInit>, rank: usize,
+        input2: Option<EdgeID>, inclusive: bool, tile_size: Option<[SymTileDim; 2]>,
+    ) -> Self {
         Self {
-            input,
-            output,
-            scan_fn,
+            input, output, body,
             init: None,
             rank,
             id: next_id(),
@@ -4247,7 +4250,6 @@ impl Scan {
             tile_size,
             input2,
             ctr: Some(ctr),
-            scan_fn2,
             inclusive,
             output_prior: Some(output_prior),
             loop_init,
@@ -5657,123 +5659,38 @@ impl Debug for IndexedRangeWriter {
     }
 }
 
-/// Unary primitive inside a [`CombineProgram`] expression DAG.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CombineUnaryOp {
-    Exp,
-    Neg,
-    Rsqrt,
-}
-
-/// Binary primitive inside a [`CombineProgram`] expression DAG.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum CombineBinaryOp {
-    Add,
-    Sub,
-    Mul,
-    Div,
-    Max,
-    Min,
-}
-
-/// Single SSA expression node inside a [`CombineProgram`].
-///
-/// Shapes are completely generic: field shapes are inferred from the
-/// `Reduce` inputs rather than hardcoded in the combine graph.
-#[derive(Debug, Clone, PartialEq)]
-pub enum CombineOp {
-    /// Field `i` of the left / accumulator tuple `a`.
-    AccField(usize),
-    /// Field `i` of the right / incoming element tuple `b`.
-    ElemField(usize),
-    /// Scalar constant broadcast to the consuming operand's tile shape.
-    Const(Scalar),
-    /// Unary op applied to expression node `idx`.
-    Unary(CombineUnaryOp, usize),
-    /// Binary op applied to expression nodes `(lhs, rhs)`.
-    Binary(CombineBinaryOp, usize, usize),
-}
-
-/// Generic iteration/combine graph for [`Reduce`] over an `arity`-tuple state.
-///
-/// Mirrors the refactored associative-`Scan` `Program` design: the compiler
-/// never recognizes attention or softmax formulas by name; instead, the
-/// programmer supplies a pure expression DAG `(a, b) -> c` together with
-/// algebraic contracts (`associative`, `commutative`) and per-field scalar
-/// neutral initializers.
-#[derive(Debug, Clone, PartialEq)]
-pub struct CombineProgram {
-    pub arity: usize,
-    pub ops: Vec<CombineOp>,
-    /// Expression node IDs for the `arity` output fields of `(a ⊕ b)`.
-    pub outputs: Vec<usize>,
+/// A locally scoped STeP subgraph. Edges here are placeholders, rebound
+/// for every invocation site (loop or chunk epilogue).
+#[derive(Debug, Clone)]
+pub struct IterationBody {
+    pub states: Vec<EdgeID>,
+    pub elements: Vec<EdgeID>,
+    pub maps: Vec<Map>,
+    pub outputs: Vec<EdgeID>,
     pub associative: bool,
     pub commutative: bool,
 }
 
-impl CombineProgram {
-    pub fn new(arity: usize, associative: bool, commutative: bool) -> Self {
-        Self {
-            arity,
-            ops: Vec::new(),
-            outputs: Vec::new(),
-            associative,
-            commutative,
+impl IterationBody {
+    fn fold(first: TypelessFunction, second: Option<TypelessFunction>) -> Self {
+        let state = ChannelID::new();
+        let mut value = state;
+        let mut elements = vec![];
+        let mut maps = vec![];
+        for func in std::iter::once(first).chain(second) {
+            let input = ChannelID::new();
+            let output = ChannelID::new();
+            elements.push(input);
+            let mut map = Map::new(vec![value, input], output, func);
+            map.st_from_input = Some(1);
+            maps.push(map);
+            value = output;
         }
+        Self { states: vec![state], elements, maps, outputs: vec![value],
+            associative: false, commutative: false }
     }
 
-    pub fn push(&mut self, op: CombineOp) -> usize {
-        let id = self.ops.len();
-        self.ops.push(op);
-        id
-    }
-
-    pub fn acc(&mut self, field: usize) -> usize {
-        assert!(field < self.arity, "CombineProgram: acc field {field} >= arity {}", self.arity);
-        self.push(CombineOp::AccField(field))
-    }
-
-    pub fn elem(&mut self, field: usize) -> usize {
-        assert!(field < self.arity, "CombineProgram: elem field {field} >= arity {}", self.arity);
-        self.push(CombineOp::ElemField(field))
-    }
-
-    pub fn unary(&mut self, op: CombineUnaryOp, arg: usize) -> usize {
-        assert!(arg < self.ops.len());
-        self.push(CombineOp::Unary(op, arg))
-    }
-
-    pub fn binary(&mut self, op: CombineBinaryOp, lhs: usize, rhs: usize) -> usize {
-        assert!(lhs < self.ops.len() && rhs < self.ops.len());
-        self.push(CombineOp::Binary(op, lhs, rhs))
-    }
-
-    pub fn with_outputs(mut self, outputs: Vec<usize>) -> Self {
-        assert_eq!(outputs.len(), self.arity, "CombineProgram: output count must equal arity");
-        self.outputs = outputs;
-        self
-    }
-
-    /// True when this is a 1-field trivial binary reduction `op(acc[0], elem[0])`.
-    pub fn trivial_binary_op(&self) -> Option<CombineBinaryOp> {
-        if self.arity != 1 || self.outputs.len() != 1 {
-            return None;
-        }
-        match self.ops.get(self.outputs[0]) {
-            Some(CombineOp::Binary(op, lhs, rhs)) => {
-                let a = matches!(self.ops.get(*lhs), Some(CombineOp::AccField(0)));
-                let b = matches!(self.ops.get(*rhs), Some(CombineOp::ElemField(0)));
-                let a_swapped = matches!(self.ops.get(*lhs), Some(CombineOp::ElemField(0)));
-                let b_swapped = matches!(self.ops.get(*rhs), Some(CombineOp::AccField(0)));
-                if (a && b) || (self.commutative && a_swapped && b_swapped) {
-                    Some(*op)
-                } else {
-                    None
-                }
-            }
-            _ => None,
-        }
-    }
+    pub fn arity(&self) -> usize { self.states.len() }
 }
 
 /// Chunking policy for temporal [`Reduce`] lowering.
@@ -5785,36 +5702,16 @@ pub enum ReduceChunking {
     Static(usize),
 }
 
-/// Spatial reduction topology when `Reduce::shard_inputs.len() > 1`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SpatialReduceTopology {
-    Tree,
-    Linear,
-    Gather,
-}
-
-/// Canonical associative/commutative tuple reduction node.
-///
-/// Unifies temporal streaming reductions (including chunked FlashDecode with
-/// strided-dealing contexts) and spatial inter-chiplet reductions under one
-/// generic iteration-graph IR node. Lowered before [`Downtiler`] by
-/// `passes::rewrites::reduce_lower` into `Select(emit_final=true)` + `Map` +
-/// `Broadcast` + optional carry `Bufferize` (zero `TakeLast`, zero `t_st`),
-/// or directly into `Accum` for trivial 1-field `Add`/`Max`.
+/// Associative tuple reduction over innermost stream axes.
 #[derive(Debug, Clone)]
 pub struct Reduce {
-    /// Per-shard input tuples:
-    /// - Temporal reduce: `shard_inputs.len() == 1`, `shard_inputs[0]` has `arity` edges.
-    /// - Spatial reduce: `shard_inputs.len() == SP`, each an `arity`-tuple.
-    pub shard_inputs: Vec<Vec<EdgeID>>,
-    /// Optional per-shard logical chiplet placement (for spatial reductions).
-    pub shard_placements: Vec<Option<ChipletPlacement>>,
+    pub inputs: Vec<EdgeID>,
     /// Output tuple (`arity` edges).
     pub outputs: Vec<EdgeID>,
     /// Optional per-invocation trip-count stream (un-chunked logical length).
     pub ctr: Option<EdgeID>,
     /// Generic combine graph `(a, b) -> c`.
-    pub combine: CombineProgram,
+    pub body: IterationBody,
     /// Scalar neutral initializer per state field (`len == arity`).
     pub neutral: Vec<Scalar>,
     /// Optional per-field logical tile sizes (inferred from producers when absent).
@@ -5822,15 +5719,12 @@ pub struct Reduce {
     /// Number of innermost stream axes reduced away (default 1).
     pub reduce_rank: usize,
     pub chunking: ReduceChunking,
-    pub spatial_topology: Option<SpatialReduceTopology>,
     /// Optional expected logical KV-tile count hint for auto-chunking cost model.
     pub seq_tiles_hint: Option<usize>,
     /// Optional feed-forward interval hint (cycles per logical step).
     pub feedforward_cycles_hint: Option<usize>,
     /// Optional carry-PMU hint (`None` = compiler decides from `S_max * C`).
     pub feedback_buffer: Option<bool>,
-    /// Emit finals directly via `Select.emit_final` (`t_st`-free, no `TakeLast`).
-    pub use_emit_final: bool,
     /// Static invocation count for the generated `Select` trigger `Counter` (default 1).
     pub invocations: usize,
     pub id: usize,
@@ -5844,31 +5738,28 @@ impl Reduce {
         inputs: Vec<EdgeID>,
         outputs: Vec<EdgeID>,
         ctr: Option<EdgeID>,
-        combine: CombineProgram,
+        body: IterationBody,
         neutral: Vec<Scalar>,
         field_tile_sizes: Vec<Option<[SymTileDim; 2]>>,
         reduce_rank: usize,
     ) -> Self {
-        assert_eq!(inputs.len(), combine.arity);
-        assert_eq!(outputs.len(), combine.arity);
-        assert_eq!(neutral.len(), combine.arity);
-        assert_eq!(field_tile_sizes.len(), combine.arity);
+        assert_eq!(inputs.len(), body.arity());
+        assert_eq!(outputs.len(), body.arity());
+        assert_eq!(neutral.len(), body.arity());
+        assert_eq!(field_tile_sizes.len(), body.arity());
         let tile_size = field_tile_sizes.first().and_then(|t| t.clone());
         Self {
-            shard_inputs: vec![inputs],
-            shard_placements: vec![None],
+            inputs,
             outputs,
             ctr,
-            combine,
+            body,
             neutral,
             field_tile_sizes,
             reduce_rank,
             chunking: ReduceChunking::Auto,
-            spatial_topology: None,
             seq_tiles_hint: None,
             feedforward_cycles_hint: None,
             feedback_buffer: None,
-            use_emit_final: true,
             invocations: 1,
             id: next_id(),
             meta: NodeMeta::default(),
@@ -5876,53 +5767,13 @@ impl Reduce {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub fn new_spatial(
-        shard_inputs: Vec<Vec<EdgeID>>,
-        shard_placements: Vec<Option<ChipletPlacement>>,
-        outputs: Vec<EdgeID>,
-        combine: CombineProgram,
-        neutral: Vec<Scalar>,
-        field_tile_sizes: Vec<Option<[SymTileDim; 2]>>,
-        topology: SpatialReduceTopology,
-    ) -> Self {
-        assert!(!shard_inputs.is_empty());
-        assert_eq!(shard_inputs.len(), shard_placements.len());
-        for s in &shard_inputs {
-            assert_eq!(s.len(), combine.arity);
-        }
-        assert_eq!(outputs.len(), combine.arity);
-        assert_eq!(neutral.len(), combine.arity);
-        assert_eq!(field_tile_sizes.len(), combine.arity);
-        let tile_size = field_tile_sizes.first().and_then(|t| t.clone());
-        Self {
-            shard_inputs,
-            shard_placements,
-            outputs,
-            ctr: None,
-            combine,
-            neutral,
-            field_tile_sizes,
-            reduce_rank: 0,
-            chunking: ReduceChunking::Static(1),
-            spatial_topology: Some(topology),
-            seq_tiles_hint: None,
-            feedforward_cycles_hint: None,
-            feedback_buffer: None,
-            use_emit_final: true,
-            invocations: 1,
-            id: next_id(),
-            meta: NodeMeta::default(),
-            tile_size,
-        }
-    }
 }
 
 impl Node for Reduce {
     impl_default_functions!(visit_reduce);
 
     fn get_inputs(&self) -> Vec<EdgeID> {
-        let mut ins: Vec<EdgeID> = self.shard_inputs.iter().flatten().copied().collect();
+        let mut ins: Vec<EdgeID> = self.inputs.clone();
         if let Some(c) = self.ctr {
             ins.push(c);
         }
@@ -5934,12 +5785,7 @@ impl Node for Reduce {
     }
 
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
-        let mut changed = false;
-        for shard in &mut self.shard_inputs {
-            if rewrite_vec!(*shard, old_source, new_sources.clone()) {
-                changed = true;
-            }
-        }
+        let mut changed = rewrite_vec!(self.inputs, old_source, new_sources.clone());
         if self.ctr == Some(old_source) {
             assert_eq!(new_sources.len(), 1);
             self.ctr = Some(new_sources[0]);

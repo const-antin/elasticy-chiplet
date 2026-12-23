@@ -134,12 +134,11 @@ fn run_pipeline(
         // HWSIM_BUFFER_SCAN_FOLD (see phased_pnr.rs). Kept for comparison.
 
         let (lowered_nodes, reduce_report) =
-            compiler::compiler::passes::rewrites::reduce_lower::lower_reduces(nodes, physical_tile_size);
+            compiler::compiler::passes::rewrites::reduce_lower::lower_program(nodes, physical_tile_size);
         if reduce_report.reduces_lowered > 0 {
             println!(
-                "ReduceLower: lowered {} Reduce node(s) (spatial={}, chunked={}), nodes {} -> {} in {:.3} ms",
+                "ReduceLower: lowered {} Reduce node(s) (chunked={}), nodes {} -> {} in {:.3} ms",
                 reduce_report.reduces_lowered,
-                reduce_report.spatial_reduces_lowered,
                 reduce_report.chunked_reduces_lowered,
                 reduce_report.nodes_before,
                 reduce_report.nodes_after,

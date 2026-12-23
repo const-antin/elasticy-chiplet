@@ -276,9 +276,9 @@ impl NodeVisitor for NodeTypeVisitor {
     }
 
     fn visit_scan(&mut self, node: &nodes::Scan) -> Box<dyn Any> {
-        assert_eq!(node.scan_fn.operations.len(), 1);
+        assert_eq!(node.body.maps[0].func.operations.len(), 1);
         Box::new(NodeTypeVisitor::operation_to_node_type(
-            node.scan_fn.operations[0].0.clone(),
+            node.body.maps[0].func.operations[0].0.clone(),
         ))
     }
 

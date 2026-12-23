@@ -18,16 +18,16 @@ use compiler::compiler::df::{
     data::{Message, TaggedTile, Tile as DfTile},
     operators::{Accum, BinaryMap, Broadcast, RepeatStatic, Select, TakeLast, UnaryMap},
 };
+use compiler::compiler::graph::function::{BaseOp, Operation, TypelessFunction, ValueType};
 use compiler::compiler::graph::nodes::{
-    self, CombineBinaryOp, CombineProgram, CombineUnaryOp, ReduceChunking,
-    SpatialReduceTopology,
+    self, IterationBody, ReduceChunking,
 };
 use compiler::compiler::graph::tile::{SymTileDim, Tile as IrTile};
 use compiler::compiler::passes::{
     config_gen::bsv::ConvertPackedToDynamicBluespecPass,
     port_assignment,
     rewrites::{
-        reduce_lower::{lower_reduces, ChunkingModelConfig, choose_chunk_factor},
+        reduce_lower::{choose_chunk_factor, lower_reduces, ChunkingModelConfig},
         scan_pmu,
     },
 };
@@ -36,26 +36,49 @@ use dam::channel::ChannelID;
 
 const SOFTMAX_MAX_NEUTRAL: f32 = -3.3895314e38;
 
-fn attention_combine_program() -> CombineProgram {
-    let mut p = CombineProgram::new(3, true, true);
-    let ma = p.acc(0);
-    let la = p.acc(1);
-    let oa = p.acc(2);
-    let mb = p.elem(0);
-    let lb = p.elem(1);
-    let ob = p.elem(2);
-    let m = p.binary(CombineBinaryOp::Max, ma, mb);
-    let dm_a = p.binary(CombineBinaryOp::Sub, ma, m);
-    let dm_b = p.binary(CombineBinaryOp::Sub, mb, m);
-    let wa = p.unary(CombineUnaryOp::Exp, dm_a);
-    let wb = p.unary(CombineUnaryOp::Exp, dm_b);
-    let la_s = p.binary(CombineBinaryOp::Mul, la, wa);
-    let lb_s = p.binary(CombineBinaryOp::Mul, lb, wb);
-    let l = p.binary(CombineBinaryOp::Add, la_s, lb_s);
-    let oa_s = p.binary(CombineBinaryOp::Mul, oa, wa);
-    let ob_s = p.binary(CombineBinaryOp::Mul, ob, wb);
-    let o = p.binary(CombineBinaryOp::Add, oa_s, ob_s);
-    p.with_outputs(vec![m, l, o])
+fn var(i: usize) -> BaseOp {
+    BaseOp::Variable(i, ValueType::Float)
+}
+
+fn append_map(body: &mut IterationBody, op: Operation, inputs: Vec<ChannelID>) -> ChannelID {
+    let output = ChannelID::new();
+    let func = TypelessFunction {
+        operations: vec![(op, vec![0])],
+        n_inputs: inputs.len(),
+        n_outputs: 1,
+    };
+    body.maps.push(nodes::Map::new(inputs, output, func));
+    output
+}
+
+fn attention_body() -> IterationBody {
+    let mut p = IterationBody {
+        states: (0..3).map(|_| ChannelID::new()).collect(),
+        elements: (0..3).map(|_| ChannelID::new()).collect(),
+        maps: vec![],
+        outputs: vec![],
+        associative: true,
+        commutative: true,
+    };
+    let ma = p.states[0];
+    let la = p.states[1];
+    let oa = p.states[2];
+    let mb = p.elements[0];
+    let lb = p.elements[1];
+    let ob = p.elements[2];
+    let m = append_map(&mut p, Operation::Max(var(0), var(1)), vec![ma, mb]);
+    let dm_a = append_map(&mut p, Operation::Sub(var(0), var(1)), vec![ma, m]);
+    let dm_b = append_map(&mut p, Operation::Sub(var(0), var(1)), vec![mb, m]);
+    let wa = append_map(&mut p, Operation::Exp(var(0)), vec![dm_a]);
+    let wb = append_map(&mut p, Operation::Exp(var(0)), vec![dm_b]);
+    let la_s = append_map(&mut p, Operation::Mul(var(0), var(1)), vec![la, wa]);
+    let lb_s = append_map(&mut p, Operation::Mul(var(0), var(1)), vec![lb, wb]);
+    let l = append_map(&mut p, Operation::Add(var(0), var(1)), vec![la_s, lb_s]);
+    let oa_s = append_map(&mut p, Operation::Mul(var(0), var(1)), vec![oa, wa]);
+    let ob_s = append_map(&mut p, Operation::Mul(var(0), var(1)), vec![ob, wb]);
+    let o = append_map(&mut p, Operation::Add(var(0), var(1)), vec![oa_s, ob_s]);
+    p.outputs = vec![m, l, o];
+    p
 }
 
 // ============================================================================
@@ -70,14 +93,62 @@ fn bench_lowering_and_verify_pmu_scan_packing() {
         "Config", "C*", "FB_Buf", "Nodes_In", "Nodes_Out", "TakeLast", "PMU_SCAN", "Lower(us)"
     );
 
-    let cases: Vec<(&str, [usize; 2], Option<usize>, ReduceChunking, Option<bool>)> = vec![
-        ("GPT-OSS C=1", [16, 64], Some(128), ReduceChunking::Static(1), Some(true)),
-        ("GPT-OSS C=4", [16, 64], Some(128), ReduceChunking::Static(4), Some(true)),
-        ("GPT-OSS C=8", [16, 64], Some(128), ReduceChunking::Static(8), Some(true)),
-        ("GPT-OSS Auto(N=2)", [16, 64], Some(2), ReduceChunking::Auto, None),
-        ("GPT-OSS Auto(N=128)", [16, 64], Some(128), ReduceChunking::Auto, None),
-        ("Qwen128 Auto(N=128)", [16, 128], Some(128), ReduceChunking::Auto, None),
-        ("Dynamic Auto(N=?)", [16, 64], None, ReduceChunking::Auto, None),
+    let cases: Vec<(
+        &str,
+        [usize; 2],
+        Option<usize>,
+        ReduceChunking,
+        Option<bool>,
+    )> = vec![
+        (
+            "GPT-OSS C=1",
+            [16, 64],
+            Some(128),
+            ReduceChunking::Static(1),
+            Some(true),
+        ),
+        (
+            "GPT-OSS C=4",
+            [16, 64],
+            Some(128),
+            ReduceChunking::Static(4),
+            Some(true),
+        ),
+        (
+            "GPT-OSS C=8",
+            [16, 64],
+            Some(128),
+            ReduceChunking::Static(8),
+            Some(true),
+        ),
+        (
+            "GPT-OSS Auto(N=2)",
+            [16, 64],
+            Some(2),
+            ReduceChunking::Auto,
+            None,
+        ),
+        (
+            "GPT-OSS Auto(N=128)",
+            [16, 64],
+            Some(128),
+            ReduceChunking::Auto,
+            None,
+        ),
+        (
+            "Qwen128 Auto(N=128)",
+            [16, 128],
+            Some(128),
+            ReduceChunking::Auto,
+            None,
+        ),
+        (
+            "Dynamic Auto(N=?)",
+            [16, 64],
+            None,
+            ReduceChunking::Auto,
+            None,
+        ),
     ];
 
     for (label, o_shape, seq_hint, chunking, fb_hint) in cases {
@@ -100,7 +171,7 @@ fn bench_lowering_and_verify_pmu_scan_packing() {
                 vec![ChannelID::new(), ChannelID::new(), ChannelID::new()],
                 vec![ChannelID::new(), ChannelID::new(), ChannelID::new()],
                 Some(ctr_ch),
-                attention_combine_program(),
+                attention_body(),
                 vec![
                     Scalar::FP32(SOFTMAX_MAX_NEUTRAL),
                     Scalar::FP32(0.0),
@@ -109,7 +180,10 @@ fn bench_lowering_and_verify_pmu_scan_packing() {
                 vec![
                     Some([SymTileDim::Static(o_shape[0]), SymTileDim::Static(1)]),
                     Some([SymTileDim::Static(o_shape[0]), SymTileDim::Static(1)]),
-                    Some([SymTileDim::Static(o_shape[0]), SymTileDim::Static(o_shape[1])]),
+                    Some([
+                        SymTileDim::Static(o_shape[0]),
+                        SymTileDim::Static(o_shape[1]),
+                    ]),
                 ],
                 1,
             );
@@ -125,12 +199,18 @@ fn bench_lowering_and_verify_pmu_scan_packing() {
         let avg_us = t0.elapsed().as_secs_f64() * 1e6 / iters as f64;
 
         // Verify zero TakeLast and t_st-free Select.emit_final on every Select.
-        let take_last_cnt = last_graph.iter().filter(|n| n.as_any().is::<nodes::TakeLast>()).count();
+        let take_last_cnt = last_graph
+            .iter()
+            .filter(|n| n.as_any().is::<nodes::TakeLast>())
+            .count();
         assert_eq!(take_last_cnt, 0, "{label}: expected 0 TakeLast nodes");
         for n in &last_graph {
             if let Some(s) = n.as_any().downcast_ref::<nodes::Select>() {
                 assert!(s.emit_final, "{label}: expected emit_final=true on Select");
-                assert!(s.index_output.is_some(), "{label}: expected final output port on Select");
+                assert!(
+                    s.index_output.is_some(),
+                    "{label}: expected final output port on Select"
+                );
             }
         }
 
@@ -150,9 +230,16 @@ fn bench_lowering_and_verify_pmu_scan_packing() {
             // Also verify BSV PackedConfigs codegen succeeds for every PMU_SCAN group!
             let dir = format!("/tmp/reduce_pmu_scan_check_{scc_idx}");
             std::fs::create_dir_all(&dir).unwrap();
-            let group = ("PMU_SCAN".to_string(), ids.clone(), scan_pmu::pipeline_types());
-            ConvertPackedToDynamicBluespecPass::new(16, dir.clone())
-                .convert_to_bluespec(&folded, &vec![group], &HashMap::from([(0, (0, 0))]));
+            let group = (
+                "PMU_SCAN".to_string(),
+                ids.clone(),
+                scan_pmu::pipeline_types(),
+            );
+            ConvertPackedToDynamicBluespecPass::new(16, dir.clone()).convert_to_bluespec(
+                &folded,
+                &vec![group],
+                &HashMap::from([(0, (0, 0))]),
+            );
             let bsv = std::fs::read_to_string(format!("{dir}/PackedConfigs.bsv")).unwrap();
             assert!(
                 bsv.contains("emit_final: True"),
@@ -181,79 +268,56 @@ fn bench_lowering_and_verify_pmu_scan_packing() {
         );
     }
 
-    // Spatial topologies benchmark (SP = 8).
-    println!("\n=== 2. Spatial Reduce Lowering (SP=8) ===");
-    for topo in [
-        SpatialReduceTopology::Tree,
-        SpatialReduceTopology::Linear,
-        SpatialReduceTopology::Gather,
-    ] {
-        let t0 = Instant::now();
-        let shards: Vec<Vec<ChannelID>> = (0..8)
-            .map(|_| vec![ChannelID::new(), ChannelID::new(), ChannelID::new()])
-            .collect();
-        let placements: Vec<Option<nodes::ChipletPlacement>> = (0..8)
-            .map(|rank| {
-                Some(nodes::ChipletPlacement {
-                    domain: 1,
-                    shard: rank,
-                    grid_rows: 2,
-                    grid_cols: 4,
-                })
-            })
-            .collect();
-        let mut r = nodes::Reduce::new_spatial(
-            shards,
-            placements,
-            vec![ChannelID::new(), ChannelID::new(), ChannelID::new()],
-            attention_combine_program(),
-            vec![
-                Scalar::FP32(SOFTMAX_MAX_NEUTRAL),
-                Scalar::FP32(0.0),
-                Scalar::FP32(0.0),
-            ],
-            vec![
-                Some([SymTileDim::Static(16), SymTileDim::Static(1)]),
-                Some([SymTileDim::Static(16), SymTileDim::Static(1)]),
-                Some([SymTileDim::Static(16), SymTileDim::Static(64)]),
-            ],
-            topo,
-        );
-        r.meta.context = Some(3);
-        let (lowered, report) = lower_reduces(vec![Box::new(r)], 16);
-        assert!(!lowered.iter().any(|n| n.as_any().is::<nodes::Reduce>()));
-        assert!(!lowered.iter().any(|n| n.as_any().is::<nodes::TakeLast>()));
-        println!(
-            "Spatial {:?}: nodes {} -> {} in {:.1} us",
-            topo,
-            report.nodes_before,
-            report.nodes_after,
-            t0.elapsed().as_secs_f64() * 1e6
-        );
-    }
 }
 
 // ============================================================================
 // 2. DAM Dataflow Numerical & E2E Cycle Benchmark: Baseline vs Canonical Reduce
 // ============================================================================
 
-fn to_f32(t: DfTile) -> f32 { f32::from_bits(t.data as u32) }
-fn from_f32(v: f32) -> DfTile { DfTile { data: v.to_bits() as u128, ..Default::default() } }
-fn tile_f32(v: f32) -> Message {
-    Message::Tile(TaggedTile { tile: from_f32(v), st: 0, t_st: 0 })
+fn to_f32(t: DfTile) -> f32 {
+    f32::from_bits(t.data as u32)
 }
-fn max_fn(a: DfTile, b: DfTile) -> DfTile { from_f32(to_f32(a).max(to_f32(b))) }
-fn sub_fn(a: DfTile, b: DfTile) -> DfTile { from_f32(to_f32(a) - to_f32(b)) }
-fn mul_fn(a: DfTile, b: DfTile) -> DfTile { from_f32(to_f32(a) * to_f32(b)) }
-fn add_fn(a: DfTile, b: DfTile) -> DfTile { from_f32(to_f32(a) + to_f32(b)) }
-fn div_fn(a: DfTile, b: DfTile) -> DfTile { from_f32(to_f32(a) / to_f32(b)) }
-fn exp_fn(a: DfTile) -> DfTile { from_f32(to_f32(a).exp()) }
+fn from_f32(v: f32) -> DfTile {
+    DfTile {
+        data: v.to_bits() as u128,
+        ..Default::default()
+    }
+}
+fn tile_f32(v: f32) -> Message {
+    Message::Tile(TaggedTile {
+        tile: from_f32(v),
+        st: 0,
+        t_st: 0,
+    })
+}
+fn max_fn(a: DfTile, b: DfTile) -> DfTile {
+    from_f32(to_f32(a).max(to_f32(b)))
+}
+fn sub_fn(a: DfTile, b: DfTile) -> DfTile {
+    from_f32(to_f32(a) - to_f32(b))
+}
+fn mul_fn(a: DfTile, b: DfTile) -> DfTile {
+    from_f32(to_f32(a) * to_f32(b))
+}
+fn add_fn(a: DfTile, b: DfTile) -> DfTile {
+    from_f32(to_f32(a) + to_f32(b))
+}
+fn div_fn(a: DfTile, b: DfTile) -> DfTile {
+    from_f32(to_f32(a) / to_f32(b))
+}
+fn exp_fn(a: DfTile) -> DfTile {
+    from_f32(to_f32(a).exp())
+}
 
 fn data_then_end(data: Vec<Message>) -> Box<dyn Iterator<Item = Message>> {
     Box::new(data.into_iter().chain(std::iter::once(Message::End)))
 }
 fn triggers_then_end(n: usize) -> Box<dyn Iterator<Item = Message>> {
-    Box::new((0..n).map(|_| tile_f32(0.0)).chain(std::iter::once(Message::End)))
+    Box::new(
+        (0..n)
+            .map(|_| tile_f32(0.0))
+            .chain(std::iter::once(Message::End)),
+    )
 }
 fn ctr_max_stream(counts: Vec<usize>) -> Box<dyn Iterator<Item = Message>> {
     Box::new(
@@ -261,7 +325,10 @@ fn ctr_max_stream(counts: Vec<usize>) -> Box<dyn Iterator<Item = Message>> {
             .into_iter()
             .map(|c| {
                 Message::Tile(TaggedTile {
-                    tile: DfTile { data: c as u128, ..Default::default() },
+                    tile: DfTile {
+                        data: c as u128,
+                        ..Default::default()
+                    },
                     st: 0,
                     t_st: 0,
                 })
@@ -289,8 +356,15 @@ struct Collector {
     collected: std::sync::Arc<std::sync::Mutex<Vec<Message>>>,
 }
 impl Collector {
-    fn new(input: Receiver<Message>, collected: std::sync::Arc<std::sync::Mutex<Vec<Message>>>) -> Self {
-        let s = Self { input, collected, context_info: ContextInfo::default() };
+    fn new(
+        input: Receiver<Message>,
+        collected: std::sync::Arc<std::sync::Mutex<Vec<Message>>>,
+    ) -> Self {
+        let s = Self {
+            input,
+            collected,
+            context_info: ContextInfo::default(),
+        };
         s.input.attach_receiver(&s);
         s
     }
@@ -304,7 +378,9 @@ impl Context for Collector {
                     let done = matches!(el.data, Message::End);
                     out.push(el.data);
                     self.time.incr_cycles(1);
-                    if done { break; }
+                    if done {
+                        break;
+                    }
                 }
                 Err(_) => break,
             }
@@ -314,7 +390,11 @@ impl Context for Collector {
 }
 
 fn fp64_reference(scores: &[f32], values: &[f32]) -> f32 {
-    let m = scores.iter().copied().map(f64::from).fold(f64::NEG_INFINITY, f64::max);
+    let m = scores
+        .iter()
+        .copied()
+        .map(f64::from)
+        .fold(f64::NEG_INFINITY, f64::max);
     let ws: Vec<f64> = scores.iter().map(|&s| (f64::from(s) - m).exp()).collect();
     let l: f64 = ws.iter().sum();
     let o: f64 = ws.iter().zip(values).map(|(w, &v)| w * f64::from(v)).sum();
@@ -338,89 +418,218 @@ fn run_baseline_flashdecode(scores: &[f32], values: &[f32], chunks: usize) -> (f
     let cap = (chunks * 4).max(16);
 
     let (s_tx, s_rx) = pb.bounded(cap);
-    pb.add_child(GeneratorContext::new(move || data_then_end(s_msgs.clone()), s_tx));
+    pb.add_child(GeneratorContext::new(
+        move || data_then_end(s_msgs.clone()),
+        s_tx,
+    ));
     let (s_m_tx, s_m_rx) = pb.bounded(cap);
     let (s_p_tx, s_p_rx) = pb.bounded(cap);
     pb.add_child(Broadcast::new(vec![true, true], s_rx, vec![s_m_tx, s_p_tx]));
 
     let (v_tx, v_rx) = pb.bounded(cap);
-    pb.add_child(GeneratorContext::new(move || data_then_end(v_msgs.clone()), v_tx));
+    pb.add_child(GeneratorContext::new(
+        move || data_then_end(v_msgs.clone()),
+        v_tx,
+    ));
 
     // m-scan
     let (tm_tx, tm_rx) = pb.bounded(cap);
-    pb.add_child(GeneratorContext::new(move || triggers_then_end(chunks), tm_tx));
+    pb.add_child(GeneratorContext::new(
+        move || triggers_then_end(chunks),
+        tm_tx,
+    ));
     let (cm_tx, cm_rx) = pb.bounded(cap);
-    pb.add_child(GeneratorContext::new(move || ctr_max_stream(vec![per_chunk; chunks]), cm_tx));
+    pb.add_child(GeneratorContext::new(
+        move || ctr_max_stream(vec![per_chunk; chunks]),
+        cm_tx,
+    ));
     let (fb_m_tx, fb_m_rx) = pb.bounded(cap);
     let (sel_m_tx, sel_m_rx) = pb.bounded(cap);
     pb.add_child(Select::new_with_contexts(
         cm_rx,
-        TaggedTile { tile: from_f32(SOFTMAX_MAX_NEUTRAL), st: 0, t_st: 0 },
-        tm_rx, fb_m_rx, sel_m_tx, chunks,
+        TaggedTile {
+            tile: from_f32(SOFTMAX_MAX_NEUTRAL),
+            st: 0,
+            t_st: 0,
+        },
+        tm_rx,
+        fb_m_rx,
+        sel_m_tx,
+        chunks,
     ));
     let (mp_max_tx, mp_max_rx) = pb.bounded(cap);
     let (mp_sub_tx, mp_sub_rx) = pb.bounded(cap);
-    pb.add_child(Broadcast::new(vec![true, true], sel_m_rx, vec![mp_max_tx, mp_sub_tx]));
+    pb.add_child(Broadcast::new(
+        vec![true, true],
+        sel_m_rx,
+        vec![mp_max_tx, mp_sub_tx],
+    ));
     let (mn_tx, mn_rx) = pb.bounded(cap);
-    pb.add_child(BinaryMap::new_with_st_from_input(max_fn, None, Some(1), mp_max_rx, s_m_rx, mn_tx));
+    pb.add_child(BinaryMap::new_with_st_from_input(
+        max_fn,
+        None,
+        Some(1),
+        mp_max_rx,
+        s_m_rx,
+        mn_tx,
+    ));
     let (mn_r_tx, mn_r_rx) = pb.bounded(cap);
     let (mn_p_tx, mn_p_rx) = pb.bounded(cap);
     let (mn_tl_tx, mn_tl_rx) = pb.bounded(cap);
-    pb.add_child(Broadcast::new(vec![true; 4], mn_rx, vec![fb_m_tx, mn_r_tx, mn_p_tx, mn_tl_tx]));
+    pb.add_child(Broadcast::new(
+        vec![true; 4],
+        mn_rx,
+        vec![fb_m_tx, mn_r_tx, mn_p_tx, mn_tl_tx],
+    ));
 
     // rescale = exp(m_prior - m_next)
     let (r_sub_tx, r_sub_rx) = pb.bounded(cap);
-    pb.add_child(BinaryMap::new_with_st_from_input(sub_fn, None, Some(1), mp_sub_rx, mn_r_rx, r_sub_tx));
+    pb.add_child(BinaryMap::new_with_st_from_input(
+        sub_fn,
+        None,
+        Some(1),
+        mp_sub_rx,
+        mn_r_rx,
+        r_sub_tx,
+    ));
     let (r_exp_tx, r_exp_rx) = pb.bounded(cap);
     pb.add_child(UnaryMap::new(exp_fn, r_sub_rx, r_exp_tx));
     let (r_l_tx, r_l_rx) = pb.bounded(cap);
     let (r_o_tx, r_o_rx) = pb.bounded(cap);
-    pb.add_child(Broadcast::new(vec![true, true], r_exp_rx, vec![r_l_tx, r_o_tx]));
+    pb.add_child(Broadcast::new(
+        vec![true, true],
+        r_exp_rx,
+        vec![r_l_tx, r_o_tx],
+    ));
 
     // P = exp(S - m_next), pv = P * V
     let (p_sub_tx, p_sub_rx) = pb.bounded(cap);
-    pb.add_child(BinaryMap::new_with_st_from_input(sub_fn, None, Some(0), s_p_rx, mn_p_rx, p_sub_tx));
+    pb.add_child(BinaryMap::new_with_st_from_input(
+        sub_fn,
+        None,
+        Some(0),
+        s_p_rx,
+        mn_p_rx,
+        p_sub_tx,
+    ));
     let (p_exp_tx, p_exp_rx) = pb.bounded(cap);
     pb.add_child(UnaryMap::new(exp_fn, p_sub_rx, p_exp_tx));
     let (p_l_tx, p_l_rx) = pb.bounded(cap);
     let (p_v_tx, p_v_rx) = pb.bounded(cap);
-    pb.add_child(Broadcast::new(vec![true, true], p_exp_rx, vec![p_l_tx, p_v_tx]));
+    pb.add_child(Broadcast::new(
+        vec![true, true],
+        p_exp_rx,
+        vec![p_l_tx, p_v_tx],
+    ));
     let (pv_tx, pv_rx) = pb.bounded(cap);
-    pb.add_child(BinaryMap::new_with_st_from_input(mul_fn, None, Some(1), p_v_rx, v_rx, pv_tx));
+    pb.add_child(BinaryMap::new_with_st_from_input(
+        mul_fn,
+        None,
+        Some(1),
+        p_v_rx,
+        v_rx,
+        pv_tx,
+    ));
 
     // l-scan
     let (tl_tx, tl_rx) = pb.bounded(cap);
-    pb.add_child(GeneratorContext::new(move || triggers_then_end(chunks), tl_tx));
+    pb.add_child(GeneratorContext::new(
+        move || triggers_then_end(chunks),
+        tl_tx,
+    ));
     let (cl_tx, cl_rx) = pb.bounded(cap);
-    pb.add_child(GeneratorContext::new(move || ctr_max_stream(vec![per_chunk; chunks]), cl_tx));
+    pb.add_child(GeneratorContext::new(
+        move || ctr_max_stream(vec![per_chunk; chunks]),
+        cl_tx,
+    ));
     let (fb_l_tx, fb_l_rx) = pb.bounded(cap);
     let (sel_l_tx, sel_l_rx) = pb.bounded(cap);
     pb.add_child(Select::new_with_contexts(
-        cl_rx, TaggedTile { tile: from_f32(0.0), st: 0, t_st: 0 }, tl_rx, fb_l_rx, sel_l_tx, chunks,
+        cl_rx,
+        TaggedTile {
+            tile: from_f32(0.0),
+            st: 0,
+            t_st: 0,
+        },
+        tl_rx,
+        fb_l_rx,
+        sel_l_tx,
+        chunks,
     ));
     let (ls_tx, ls_rx) = pb.bounded(cap);
-    pb.add_child(BinaryMap::new_with_st_from_input(mul_fn, None, Some(1), sel_l_rx, r_l_rx, ls_tx));
+    pb.add_child(BinaryMap::new_with_st_from_input(
+        mul_fn,
+        None,
+        Some(1),
+        sel_l_rx,
+        r_l_rx,
+        ls_tx,
+    ));
     let (ln_tx, ln_rx) = pb.bounded(cap);
-    pb.add_child(BinaryMap::new_with_st_from_input(add_fn, None, Some(1), ls_rx, p_l_rx, ln_tx));
+    pb.add_child(BinaryMap::new_with_st_from_input(
+        add_fn,
+        None,
+        Some(1),
+        ls_rx,
+        p_l_rx,
+        ln_tx,
+    ));
     let (l_tl_tx, l_tl_rx) = pb.bounded(cap);
-    pb.add_child(Broadcast::new(vec![true, true], ln_rx, vec![fb_l_tx, l_tl_tx]));
+    pb.add_child(Broadcast::new(
+        vec![true, true],
+        ln_rx,
+        vec![fb_l_tx, l_tl_tx],
+    ));
 
     // o-scan
     let (to_tx, to_rx) = pb.bounded(cap);
-    pb.add_child(GeneratorContext::new(move || triggers_then_end(chunks), to_tx));
+    pb.add_child(GeneratorContext::new(
+        move || triggers_then_end(chunks),
+        to_tx,
+    ));
     let (co_tx, co_rx) = pb.bounded(cap);
-    pb.add_child(GeneratorContext::new(move || ctr_max_stream(vec![per_chunk; chunks]), co_tx));
+    pb.add_child(GeneratorContext::new(
+        move || ctr_max_stream(vec![per_chunk; chunks]),
+        co_tx,
+    ));
     let (fb_o_tx, fb_o_rx) = pb.bounded(cap);
     let (sel_o_tx, sel_o_rx) = pb.bounded(cap);
     pb.add_child(Select::new_with_contexts(
-        co_rx, TaggedTile { tile: from_f32(0.0), st: 0, t_st: 0 }, to_rx, fb_o_rx, sel_o_tx, chunks,
+        co_rx,
+        TaggedTile {
+            tile: from_f32(0.0),
+            st: 0,
+            t_st: 0,
+        },
+        to_rx,
+        fb_o_rx,
+        sel_o_tx,
+        chunks,
     ));
     let (os_tx, os_rx) = pb.bounded(cap);
-    pb.add_child(BinaryMap::new_with_st_from_input(mul_fn, None, Some(1), sel_o_rx, r_o_rx, os_tx));
+    pb.add_child(BinaryMap::new_with_st_from_input(
+        mul_fn,
+        None,
+        Some(1),
+        sel_o_rx,
+        r_o_rx,
+        os_tx,
+    ));
     let (on_tx, on_rx) = pb.bounded(cap);
-    pb.add_child(BinaryMap::new_with_st_from_input(add_fn, None, Some(1), os_rx, pv_rx, on_tx));
+    pb.add_child(BinaryMap::new_with_st_from_input(
+        add_fn,
+        None,
+        Some(1),
+        os_rx,
+        pv_rx,
+        on_tx,
+    ));
     let (o_tl_tx, o_tl_rx) = pb.bounded(cap);
-    pb.add_child(Broadcast::new(vec![true, true], on_rx, vec![fb_o_tx, o_tl_tx]));
+    pb.add_child(Broadcast::new(
+        vec![true, true],
+        on_rx,
+        vec![fb_o_tx, o_tl_tx],
+    ));
 
     // TakeLast (uses t_st >= 1)
     let (mf_tx, mf_rx) = pb.bounded(cap);
@@ -434,38 +643,82 @@ fn run_baseline_flashdecode(scores: &[f32], values: &[f32], chunks: usize) -> (f
     if chunks == 1 {
         let sink = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         pb.add_child(Collector::new(mf_rx, sink));
-        pb.add_child(BinaryMap::new_with_st_from_input(div_fn, None, Some(0), of_rx, lf_rx, out_tx));
+        pb.add_child(BinaryMap::new_with_st_from_input(
+            div_fn,
+            None,
+            Some(0),
+            of_rx,
+            lf_rx,
+            out_tx,
+        ));
     } else {
         let (mf_a_tx, mf_a_rx) = pb.bounded(cap);
         let (mf_b_tx, mf_b_rx) = pb.bounded(cap);
-        pb.add_child(Broadcast::new(vec![true, true], mf_rx, vec![mf_a_tx, mf_b_tx]));
+        pb.add_child(Broadcast::new(
+            vec![true, true],
+            mf_rx,
+            vec![mf_a_tx, mf_b_tx],
+        ));
         let (mg_tx, mg_rx) = pb.bounded(cap);
         pb.add_child(Accum::new(1, max_fn, mf_a_rx, mg_tx));
         let (mg_r_tx, mg_r_rx) = pb.bounded(cap);
         pb.add_child(RepeatStatic::new(chunks as u16, mg_rx, mg_r_tx));
         let (ws_tx, ws_rx) = pb.bounded(cap);
-        pb.add_child(BinaryMap::new_with_st_from_input(sub_fn, None, Some(0), mf_b_rx, mg_r_rx, ws_tx));
+        pb.add_child(BinaryMap::new_with_st_from_input(
+            sub_fn,
+            None,
+            Some(0),
+            mf_b_rx,
+            mg_r_rx,
+            ws_tx,
+        ));
         let (w_tx, w_rx) = pb.bounded(cap);
         pb.add_child(UnaryMap::new(exp_fn, ws_rx, w_tx));
         let (wl_tx, wl_rx) = pb.bounded(cap);
         let (wo_tx, wo_rx) = pb.bounded(cap);
         pb.add_child(Broadcast::new(vec![true, true], w_rx, vec![wl_tx, wo_tx]));
         let (lw_tx, lw_rx) = pb.bounded(cap);
-        pb.add_child(BinaryMap::new_with_st_from_input(mul_fn, None, Some(0), lf_rx, wl_rx, lw_tx));
+        pb.add_child(BinaryMap::new_with_st_from_input(
+            mul_fn,
+            None,
+            Some(0),
+            lf_rx,
+            wl_rx,
+            lw_tx,
+        ));
         let (lg_tx, lg_rx) = pb.bounded(cap);
         pb.add_child(Accum::new(1, add_fn, lw_rx, lg_tx));
         let (ow_tx, ow_rx) = pb.bounded(cap);
-        pb.add_child(BinaryMap::new_with_st_from_input(mul_fn, None, Some(0), of_rx, wo_rx, ow_tx));
+        pb.add_child(BinaryMap::new_with_st_from_input(
+            mul_fn,
+            None,
+            Some(0),
+            of_rx,
+            wo_rx,
+            ow_tx,
+        ));
         let (og_tx, og_rx) = pb.bounded(cap);
         pb.add_child(Accum::new(1, add_fn, ow_rx, og_tx));
-        pb.add_child(BinaryMap::new_with_st_from_input(div_fn, None, Some(0), og_rx, lg_rx, out_tx));
+        pb.add_child(BinaryMap::new_with_st_from_input(
+            div_fn,
+            None,
+            Some(0),
+            og_rx,
+            lg_rx,
+            out_tx,
+        ));
     }
 
     let out_buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     pb.add_child(Collector::new(out_rx, out_buf.clone()));
 
     let sim = pb
-        .initialize(InitializationOptionsBuilder::default().run_flavor_inference(false).build().unwrap())
+        .initialize(
+            InitializationOptionsBuilder::default()
+                .run_flavor_inference(false)
+                .build()
+                .unwrap(),
+        )
         .unwrap()
         .run(RunOptions::default());
     let cycles = sim.elapsed_cycles().unwrap_or(0);
@@ -518,9 +771,18 @@ fn run_canonical_reduce_flashdecode(
     let (mj_tx, mj_rx) = pb.bounded(cap);
     let (lj_tx, lj_rx) = pb.bounded(cap);
     let (oj_tx, oj_rx) = pb.bounded(cap);
-    pb.add_child(GeneratorContext::new(move || data_then_end(m_msgs.clone()), mj_tx));
-    pb.add_child(GeneratorContext::new(move || data_then_end(l_msgs.clone()), lj_tx));
-    pb.add_child(GeneratorContext::new(move || data_then_end(o_msgs.clone()), oj_tx));
+    pb.add_child(GeneratorContext::new(
+        move || data_then_end(m_msgs.clone()),
+        mj_tx,
+    ));
+    pb.add_child(GeneratorContext::new(
+        move || data_then_end(l_msgs.clone()),
+        lj_tx,
+    ));
+    pb.add_child(GeneratorContext::new(
+        move || data_then_end(o_msgs.clone()),
+        oj_tx,
+    ));
 
     let wire_ring = |pb: &mut ProgramBuilder,
                      mj_rx: Receiver<Message>,
@@ -533,9 +795,18 @@ fn run_canonical_reduce_flashdecode(
         let (tm_tx, tm_rx) = pb.bounded(cap);
         let (tl_tx, tl_rx) = pb.bounded(cap);
         let (to_tx, to_rx) = pb.bounded(cap);
-        pb.add_child(GeneratorContext::new(move || triggers_then_end(total_triggers), tm_tx));
-        pb.add_child(GeneratorContext::new(move || triggers_then_end(total_triggers), tl_tx));
-        pb.add_child(GeneratorContext::new(move || triggers_then_end(total_triggers), to_tx));
+        pb.add_child(GeneratorContext::new(
+            move || triggers_then_end(total_triggers),
+            tm_tx,
+        ));
+        pb.add_child(GeneratorContext::new(
+            move || triggers_then_end(total_triggers),
+            tl_tx,
+        ));
+        pb.add_child(GeneratorContext::new(
+            move || triggers_then_end(total_triggers),
+            to_tx,
+        ));
 
         let ctrs_m = ctrs.clone();
         let ctrs_l = ctrs.clone();
@@ -543,17 +814,34 @@ fn run_canonical_reduce_flashdecode(
         let (cm_tx, cm_rx) = pb.bounded(cap);
         let (cl_tx, cl_rx) = pb.bounded(cap);
         let (co_tx, co_rx) = pb.bounded(cap);
-        pb.add_child(GeneratorContext::new(move || ctr_max_stream(ctrs_m.clone()), cm_tx));
-        pb.add_child(GeneratorContext::new(move || ctr_max_stream(ctrs_l.clone()), cl_tx));
-        pb.add_child(GeneratorContext::new(move || ctr_max_stream(ctrs_o.clone()), co_tx));
+        pb.add_child(GeneratorContext::new(
+            move || ctr_max_stream(ctrs_m.clone()),
+            cm_tx,
+        ));
+        pb.add_child(GeneratorContext::new(
+            move || ctr_max_stream(ctrs_l.clone()),
+            cl_tx,
+        ));
+        pb.add_child(GeneratorContext::new(
+            move || ctr_max_stream(ctrs_o.clone()),
+            co_tx,
+        ));
 
         let (fb_m_tx, fb_m_rx) = pb.bounded(cap);
         let (sel_m_tx, sel_m_rx) = pb.bounded(cap);
         let (fin_m_tx, fin_m_rx) = pb.bounded(cap);
         pb.add_child(Select::new_with_contexts_and_final(
             cm_rx,
-            TaggedTile { tile: from_f32(SOFTMAX_MAX_NEUTRAL), st: 0, t_st: 0 },
-            tm_rx, fb_m_rx, sel_m_tx, ring_contexts, fin_m_tx,
+            TaggedTile {
+                tile: from_f32(SOFTMAX_MAX_NEUTRAL),
+                st: 0,
+                t_st: 0,
+            },
+            tm_rx,
+            fb_m_rx,
+            sel_m_tx,
+            ring_contexts,
+            fin_m_tx,
         ));
 
         let (fb_l_tx, fb_l_rx) = pb.bounded(cap);
@@ -561,8 +849,16 @@ fn run_canonical_reduce_flashdecode(
         let (fin_l_tx, fin_l_rx) = pb.bounded(cap);
         pb.add_child(Select::new_with_contexts_and_final(
             cl_rx,
-            TaggedTile { tile: from_f32(0.0), st: 0, t_st: 0 },
-            tl_rx, fb_l_rx, sel_l_tx, ring_contexts, fin_l_tx,
+            TaggedTile {
+                tile: from_f32(0.0),
+                st: 0,
+                t_st: 0,
+            },
+            tl_rx,
+            fb_l_rx,
+            sel_l_tx,
+            ring_contexts,
+            fin_l_tx,
         ));
 
         let (fb_o_tx, fb_o_rx) = pb.bounded(cap);
@@ -570,50 +866,141 @@ fn run_canonical_reduce_flashdecode(
         let (fin_o_tx, fin_o_rx) = pb.bounded(cap);
         pb.add_child(Select::new_with_contexts_and_final(
             co_rx,
-            TaggedTile { tile: from_f32(0.0), st: 0, t_st: 0 },
-            to_rx, fb_o_rx, sel_o_tx, ring_contexts, fin_o_tx,
+            TaggedTile {
+                tile: from_f32(0.0),
+                st: 0,
+                t_st: 0,
+            },
+            to_rx,
+            fb_o_rx,
+            sel_o_tx,
+            ring_contexts,
+            fin_o_tx,
         ));
 
         let (ma_1_tx, ma_1_rx) = pb.bounded(cap);
         let (ma_2_tx, ma_2_rx) = pb.bounded(cap);
-        pb.add_child(Broadcast::new(vec![true, true], sel_m_rx, vec![ma_1_tx, ma_2_tx]));
+        pb.add_child(Broadcast::new(
+            vec![true, true],
+            sel_m_rx,
+            vec![ma_1_tx, ma_2_tx],
+        ));
         let (mb_1_tx, mb_1_rx) = pb.bounded(cap);
         let (mb_2_tx, mb_2_rx) = pb.bounded(cap);
-        pb.add_child(Broadcast::new(vec![true, true], mj_rx, vec![mb_1_tx, mb_2_tx]));
+        pb.add_child(Broadcast::new(
+            vec![true, true],
+            mj_rx,
+            vec![mb_1_tx, mb_2_tx],
+        ));
 
         let (m_tx, m_rx) = pb.bounded(cap);
-        pb.add_child(BinaryMap::new_with_st_from_input(max_fn, None, Some(1), ma_1_rx, mb_1_rx, m_tx));
+        pb.add_child(BinaryMap::new_with_st_from_input(
+            max_fn,
+            None,
+            Some(1),
+            ma_1_rx,
+            mb_1_rx,
+            m_tx,
+        ));
         let (m_sub_a_tx, m_sub_a_rx) = pb.bounded(cap);
         let (m_sub_b_tx, m_sub_b_rx) = pb.bounded(cap);
-        pb.add_child(Broadcast::new(vec![true, true, true], m_rx, vec![fb_m_tx, m_sub_a_tx, m_sub_b_tx]));
+        pb.add_child(Broadcast::new(
+            vec![true, true, true],
+            m_rx,
+            vec![fb_m_tx, m_sub_a_tx, m_sub_b_tx],
+        ));
 
         let (dma_tx, dma_rx) = pb.bounded(cap);
-        pb.add_child(BinaryMap::new_with_st_from_input(sub_fn, None, Some(1), ma_2_rx, m_sub_a_rx, dma_tx));
+        pb.add_child(BinaryMap::new_with_st_from_input(
+            sub_fn,
+            None,
+            Some(1),
+            ma_2_rx,
+            m_sub_a_rx,
+            dma_tx,
+        ));
         let (wa_tx, wa_rx) = pb.bounded(cap);
         pb.add_child(UnaryMap::new(exp_fn, dma_rx, wa_tx));
         let (wa_l_tx, wa_l_rx) = pb.bounded(cap);
         let (wa_o_tx, wa_o_rx) = pb.bounded(cap);
-        pb.add_child(Broadcast::new(vec![true, true], wa_rx, vec![wa_l_tx, wa_o_tx]));
+        pb.add_child(Broadcast::new(
+            vec![true, true],
+            wa_rx,
+            vec![wa_l_tx, wa_o_tx],
+        ));
 
         let (dmb_tx, dmb_rx) = pb.bounded(cap);
-        pb.add_child(BinaryMap::new_with_st_from_input(sub_fn, None, Some(1), mb_2_rx, m_sub_b_rx, dmb_tx));
+        pb.add_child(BinaryMap::new_with_st_from_input(
+            sub_fn,
+            None,
+            Some(1),
+            mb_2_rx,
+            m_sub_b_rx,
+            dmb_tx,
+        ));
         let (wb_tx, wb_rx) = pb.bounded(cap);
         pb.add_child(UnaryMap::new(exp_fn, dmb_rx, wb_tx));
         let (wb_l_tx, wb_l_rx) = pb.bounded(cap);
         let (wb_o_tx, wb_o_rx) = pb.bounded(cap);
-        pb.add_child(Broadcast::new(vec![true, true], wb_rx, vec![wb_l_tx, wb_o_tx]));
+        pb.add_child(Broadcast::new(
+            vec![true, true],
+            wb_rx,
+            vec![wb_l_tx, wb_o_tx],
+        ));
 
         let (la_s_tx, la_s_rx) = pb.bounded(cap);
-        pb.add_child(BinaryMap::new_with_st_from_input(mul_fn, None, Some(1), sel_l_rx, wa_l_rx, la_s_tx));
+        pb.add_child(BinaryMap::new_with_st_from_input(
+            mul_fn,
+            None,
+            Some(1),
+            sel_l_rx,
+            wa_l_rx,
+            la_s_tx,
+        ));
         let (lb_s_tx, lb_s_rx) = pb.bounded(cap);
-        pb.add_child(BinaryMap::new_with_st_from_input(mul_fn, None, Some(1), lj_rx, wb_l_rx, lb_s_tx));
-        pb.add_child(BinaryMap::new_with_st_from_input(add_fn, None, Some(1), la_s_rx, lb_s_rx, fb_l_tx));
+        pb.add_child(BinaryMap::new_with_st_from_input(
+            mul_fn,
+            None,
+            Some(1),
+            lj_rx,
+            wb_l_rx,
+            lb_s_tx,
+        ));
+        pb.add_child(BinaryMap::new_with_st_from_input(
+            add_fn,
+            None,
+            Some(1),
+            la_s_rx,
+            lb_s_rx,
+            fb_l_tx,
+        ));
 
         let (oa_s_tx, oa_s_rx) = pb.bounded(cap);
-        pb.add_child(BinaryMap::new_with_st_from_input(mul_fn, None, Some(1), sel_o_rx, wa_o_rx, oa_s_tx));
+        pb.add_child(BinaryMap::new_with_st_from_input(
+            mul_fn,
+            None,
+            Some(1),
+            sel_o_rx,
+            wa_o_rx,
+            oa_s_tx,
+        ));
         let (ob_s_tx, ob_s_rx) = pb.bounded(cap);
-        pb.add_child(BinaryMap::new_with_st_from_input(mul_fn, None, Some(1), oj_rx, wb_o_rx, ob_s_tx));
-        pb.add_child(BinaryMap::new_with_st_from_input(add_fn, None, Some(1), oa_s_rx, ob_s_rx, fb_o_tx));
+        pb.add_child(BinaryMap::new_with_st_from_input(
+            mul_fn,
+            None,
+            Some(1),
+            oj_rx,
+            wb_o_rx,
+            ob_s_tx,
+        ));
+        pb.add_child(BinaryMap::new_with_st_from_input(
+            add_fn,
+            None,
+            Some(1),
+            oa_s_rx,
+            ob_s_rx,
+            fb_o_tx,
+        ));
 
         (fin_m_rx, fin_l_rx, fin_o_rx)
     };
@@ -630,12 +1017,24 @@ fn run_canonical_reduce_flashdecode(
     pb.add_child(Collector::new(m_fin, m_buf.clone()));
 
     let (out_tx, out_rx) = pb.bounded(cap);
-    pb.add_child(BinaryMap::new_with_st_from_input(div_fn, None, Some(0), o_fin, l_fin, out_tx));
+    pb.add_child(BinaryMap::new_with_st_from_input(
+        div_fn,
+        None,
+        Some(0),
+        o_fin,
+        l_fin,
+        out_tx,
+    ));
     let out_buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     pb.add_child(Collector::new(out_rx, out_buf.clone()));
 
     let sim = pb
-        .initialize(InitializationOptionsBuilder::default().run_flavor_inference(false).build().unwrap())
+        .initialize(
+            InitializationOptionsBuilder::default()
+                .run_flavor_inference(false)
+                .build()
+                .unwrap(),
+        )
         .unwrap()
         .run(RunOptions::default());
     let cycles = sim.elapsed_cycles().unwrap_or(0);
@@ -680,11 +1079,21 @@ fn verify_numerics_and_bench_e2e_cycles() {
     };
 
     for &(len, chunks) in &[
-        (16, 1), (16, 4),
-        (32, 1), (32, 4), (32, 8),
-        (64, 1), (64, 4), (64, 8), (64, 16),
-        (128, 1), (128, 4), (128, 8), (128, 16),
-        (33, 4), (63, 8),
+        (16, 1),
+        (16, 4),
+        (32, 1),
+        (32, 4),
+        (32, 8),
+        (64, 1),
+        (64, 4),
+        (64, 8),
+        (64, 16),
+        (128, 1),
+        (128, 4),
+        (128, 8),
+        (128, 16),
+        (33, 4),
+        (63, 8),
     ] {
         let (s, v) = make_seq(len, 1);
         let expected = fp64_reference(&s, &v);
@@ -693,12 +1102,24 @@ fn verify_numerics_and_bench_e2e_cycles() {
         let red_val = red_vals[0];
         let base_err = (base_val - expected).abs();
         let red_err = (red_val - expected).abs();
-        assert!(base_err < 1e-5, "baseline err {base_err} too high at T={len}, C={chunks}");
-        assert!(red_err < 1e-5, "reduce err {red_err} too high at T={len}, C={chunks}");
+        assert!(
+            base_err < 1e-5,
+            "baseline err {base_err} too high at T={len}, C={chunks}"
+        );
+        assert!(
+            red_err < 1e-5,
+            "reduce err {red_err} too high at T={len}, C={chunks}"
+        );
         let speedup = base_cyc as f64 / red_cyc as f64;
         println!(
             "{:<18} {:>4} {:>10} {:>10} {:>9.2}x {:>12.2e} {:>12.2e}",
-            format!("T={len}"), chunks, base_cyc, red_cyc, speedup, base_err, red_err
+            format!("T={len}"),
+            chunks,
+            base_cyc,
+            red_cyc,
+            speedup,
+            base_err,
+            red_err
         );
     }
 
@@ -714,7 +1135,12 @@ fn verify_numerics_and_bench_e2e_cycles() {
         for (i, (s, v)) in invs.iter().enumerate() {
             let exp = fp64_reference(s, v);
             let err = (outs[i] - exp).abs();
-            assert!(err < 1e-5, "multi-inv {i} C={chunks}: got {} expected {} (err={err})", outs[i], exp);
+            assert!(
+                err < 1e-5,
+                "multi-inv {i} C={chunks}: got {} expected {} (err={err})",
+                outs[i],
+                exp
+            );
         }
         println!("Multi-invocation (1, 17, 33-neg) C={chunks}: PASS in {cyc} cycles (t_st=0)");
     }
@@ -733,56 +1159,90 @@ fn verify_numerics_and_bench_e2e_cycles() {
 //    and Non-Commutative Affine Composition
 // ============================================================================
 
-fn logsumexp_combine_program() -> CombineProgram {
-    let mut p = CombineProgram::new(2, true, true);
-    let ma = p.acc(0);
-    let la = p.acc(1);
-    let mb = p.elem(0);
-    let lb = p.elem(1);
-    let m = p.binary(CombineBinaryOp::Max, ma, mb);
-    let dma = p.binary(CombineBinaryOp::Sub, ma, m);
-    let dmb = p.binary(CombineBinaryOp::Sub, mb, m);
-    let wa = p.unary(CombineUnaryOp::Exp, dma);
-    let wb = p.unary(CombineUnaryOp::Exp, dmb);
-    let la_s = p.binary(CombineBinaryOp::Mul, la, wa);
-    let lb_s = p.binary(CombineBinaryOp::Mul, lb, wb);
-    let l = p.binary(CombineBinaryOp::Add, la_s, lb_s);
-    p.with_outputs(vec![m, l])
+fn logsumexp_body() -> IterationBody {
+    let mut p = IterationBody {
+        states: (0..2).map(|_| ChannelID::new()).collect(),
+        elements: (0..2).map(|_| ChannelID::new()).collect(),
+        maps: vec![],
+        outputs: vec![],
+        associative: true,
+        commutative: true,
+    };
+    let ma = p.states[0];
+    let la = p.states[1];
+    let mb = p.elements[0];
+    let lb = p.elements[1];
+    let m = append_map(&mut p, Operation::Max(var(0), var(1)), vec![ma, mb]);
+    let dma = append_map(&mut p, Operation::Sub(var(0), var(1)), vec![ma, m]);
+    let dmb = append_map(&mut p, Operation::Sub(var(0), var(1)), vec![mb, m]);
+    let wa = append_map(&mut p, Operation::Exp(var(0)), vec![dma]);
+    let wb = append_map(&mut p, Operation::Exp(var(0)), vec![dmb]);
+    let la_s = append_map(&mut p, Operation::Mul(var(0), var(1)), vec![la, wa]);
+    let lb_s = append_map(&mut p, Operation::Mul(var(0), var(1)), vec![lb, wb]);
+    let l = append_map(&mut p, Operation::Add(var(0), var(1)), vec![la_s, lb_s]);
+    p.outputs = vec![m, l];
+    p
 }
 
-fn sum_sumsq_combine_program() -> CombineProgram {
-    let mut p = CombineProgram::new(2, true, true);
-    let s1a = p.acc(0);
-    let s2a = p.acc(1);
-    let s1b = p.elem(0);
-    let s2b = p.elem(1);
-    let s1 = p.binary(CombineBinaryOp::Add, s1a, s1b);
-    let s2 = p.binary(CombineBinaryOp::Add, s2a, s2b);
-    p.with_outputs(vec![s1, s2])
+fn sum_sumsq_body() -> IterationBody {
+    let mut p = IterationBody {
+        states: (0..2).map(|_| ChannelID::new()).collect(),
+        elements: (0..2).map(|_| ChannelID::new()).collect(),
+        maps: vec![],
+        outputs: vec![],
+        associative: true,
+        commutative: true,
+    };
+    let s1a = p.states[0];
+    let s2a = p.states[1];
+    let s1b = p.elements[0];
+    let s2b = p.elements[1];
+    let s1 = append_map(&mut p, Operation::Add(var(0), var(1)), vec![s1a, s1b]);
+    let s2 = append_map(&mut p, Operation::Add(var(0), var(1)), vec![s2a, s2b]);
+    p.outputs = vec![s1, s2];
+    p
 }
 
-fn unary_binary_combine(op: CombineBinaryOp) -> CombineProgram {
-    let mut p = CombineProgram::new(1, true, true);
-    let a = p.acc(0);
-    let b = p.elem(0);
-    let out = p.binary(op, a, b);
-    p.with_outputs(vec![out])
+fn unary_binary_combine(op: fn(BaseOp, BaseOp) -> Operation) -> IterationBody {
+    let mut p = IterationBody {
+        states: (0..1).map(|_| ChannelID::new()).collect(),
+        elements: (0..1).map(|_| ChannelID::new()).collect(),
+        maps: vec![],
+        outputs: vec![],
+        associative: true,
+        commutative: true,
+    };
+    let a = p.states[0];
+    let b = p.elements[0];
+    let out = append_map(&mut p, op(var(0), var(1)), vec![a, b]);
+    p.outputs = vec![out];
+    p
 }
 
-fn affine_non_commutative_program() -> CombineProgram {
+fn affine_non_commutative_program() -> IterationBody {
     // (a, b) ⊕ (c, d) = (c * a, c * b + d) — associative, NOT commutative!
-    let mut p = CombineProgram::new(2, true, false);
-    let a = p.acc(0);
-    let b = p.acc(1);
-    let c = p.elem(0);
-    let d = p.elem(1);
-    let ca = p.binary(CombineBinaryOp::Mul, c, a);
-    let cb = p.binary(CombineBinaryOp::Mul, c, b);
-    let cbd = p.binary(CombineBinaryOp::Add, cb, d);
-    p.with_outputs(vec![ca, cbd])
+    let mut p = IterationBody {
+        states: (0..2).map(|_| ChannelID::new()).collect(),
+        elements: (0..2).map(|_| ChannelID::new()).collect(),
+        maps: vec![],
+        outputs: vec![],
+        associative: true,
+        commutative: false,
+    };
+    let a = p.states[0];
+    let b = p.states[1];
+    let c = p.elements[0];
+    let d = p.elements[1];
+    let ca = append_map(&mut p, Operation::Mul(var(0), var(1)), vec![c, a]);
+    let cb = append_map(&mut p, Operation::Mul(var(0), var(1)), vec![c, b]);
+    let cbd = append_map(&mut p, Operation::Add(var(0), var(1)), vec![cb, d]);
+    p.outputs = vec![ca, cbd];
+    p
 }
 
-fn min_fn(a: DfTile, b: DfTile) -> DfTile { from_f32(to_f32(a).min(to_f32(b))) }
+fn min_fn(a: DfTile, b: DfTile) -> DfTile {
+    from_f32(to_f32(a).min(to_f32(b)))
+}
 
 /// Helper: run a 1-field chunked `Select.emit_final` reduction in DAM (t_st == 0).
 fn run_1field_reduce_dam(
@@ -800,32 +1260,66 @@ fn run_1field_reduce_dam(
     let mut pb = ProgramBuilder::default();
     let cap = (chunks * 4).max(16);
     let (in_tx, in_rx) = pb.bounded(cap);
-    pb.add_child(GeneratorContext::new(move || data_then_end(msgs.clone()), in_tx));
+    pb.add_child(GeneratorContext::new(
+        move || data_then_end(msgs.clone()),
+        in_tx,
+    ));
 
-    let wire = |pb: &mut ProgramBuilder, rx: Receiver<Message>, ctrs: Vec<usize>, ctxs: usize| -> Receiver<Message> {
+    let wire = |pb: &mut ProgramBuilder,
+                rx: Receiver<Message>,
+                ctrs: Vec<usize>,
+                ctxs: usize|
+     -> Receiver<Message> {
         let n = ctrs.len();
         let (t_tx, t_rx) = pb.bounded(cap);
         pb.add_child(GeneratorContext::new(move || triggers_then_end(n), t_tx));
         let (c_tx, c_rx) = pb.bounded(cap);
-        pb.add_child(GeneratorContext::new(move || ctr_max_stream(ctrs.clone()), c_tx));
+        pb.add_child(GeneratorContext::new(
+            move || ctr_max_stream(ctrs.clone()),
+            c_tx,
+        ));
         let (fb_tx, fb_rx) = pb.bounded(cap);
         let (sel_tx, sel_rx) = pb.bounded(cap);
         let (fin_tx, fin_rx) = pb.bounded(cap);
         pb.add_child(Select::new_with_contexts_and_final(
             c_rx,
-            TaggedTile { tile: from_f32(neutral), st: 0, t_st: 0 },
-            t_rx, fb_rx, sel_tx, ctxs, fin_tx,
+            TaggedTile {
+                tile: from_f32(neutral),
+                st: 0,
+                t_st: 0,
+            },
+            t_rx,
+            fb_rx,
+            sel_tx,
+            ctxs,
+            fin_tx,
         ));
-        pb.add_child(BinaryMap::new_with_st_from_input(op, None, Some(1), sel_rx, rx, fb_tx));
+        pb.add_child(BinaryMap::new_with_st_from_input(
+            op,
+            None,
+            Some(1),
+            sel_rx,
+            rx,
+            fb_tx,
+        ));
         fin_rx
     };
 
     let mid = wire(&mut pb, in_rx, vec![per_chunk; chunks], chunks);
-    let fin = if chunks == 1 { mid } else { wire(&mut pb, mid, vec![chunks], 1) };
+    let fin = if chunks == 1 {
+        mid
+    } else {
+        wire(&mut pb, mid, vec![chunks], 1)
+    };
     let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     pb.add_child(Collector::new(fin, buf.clone()));
     let sim = pb
-        .initialize(InitializationOptionsBuilder::default().run_flavor_inference(false).build().unwrap())
+        .initialize(
+            InitializationOptionsBuilder::default()
+                .run_flavor_inference(false)
+                .build()
+                .unwrap(),
+        )
         .unwrap()
         .run(RunOptions::default());
     let cyc = sim.elapsed_cycles().unwrap_or(0);
@@ -846,13 +1340,13 @@ fn verify_diverse_reductions_numerics_and_pmu_scan() {
 
     // Helper: lower a Reduce node, verify 0 TakeLast, verify all SCCs fit 4-lane PMU_SCAN & BSV codegen.
     let check_pmu_scan = |name: &str,
-                          prog: CombineProgram,
+                          prog: IterationBody,
                           neutral: Vec<Scalar>,
                           tiles: Vec<[SymTileDim; 2]>,
                           chunking: ReduceChunking,
                           fb: Option<bool>,
                           expect_pmu_groups: usize| {
-        let arity = prog.arity;
+        let arity = prog.arity();
         let ctr_ch = ChannelID::new();
         let mut ctr_lit = nodes::Literal::new_with_count(
             IrTile::from_scalar(Scalar::U32(64)),
@@ -875,10 +1369,18 @@ fn verify_diverse_reductions_numerics_and_pmu_scan() {
         r.feedback_buffer = fb;
         r.meta.context = Some(0);
         let (lowered, report) = lower_reduces(vec![Box::new(ctr_lit), Box::new(r)], 16);
-        assert!(!lowered.iter().any(|n| n.as_any().is::<nodes::TakeLast>()), "{name}: unexpected TakeLast");
+        assert!(
+            !lowered.iter().any(|n| n.as_any().is::<nodes::TakeLast>()),
+            "{name}: unexpected TakeLast"
+        );
         let folded = scan_pmu::fold_controls(lowered);
         let sccs = scan_pmu::recurrences(&folded);
-        assert_eq!(sccs.len(), expect_pmu_groups, "{name}: expected {expect_pmu_groups} PMU_SCAN SCCs, got {}", sccs.len());
+        assert_eq!(
+            sccs.len(),
+            expect_pmu_groups,
+            "{name}: expected {expect_pmu_groups} PMU_SCAN SCCs, got {}",
+            sccs.len()
+        );
         for (i, ids) in sccs.iter().enumerate() {
             assert!(
                 port_assignment::scan_layout(&folded, ids, &[]).is_some(),
@@ -887,7 +1389,11 @@ fn verify_diverse_reductions_numerics_and_pmu_scan() {
         }
         println!(
             "  {:<28} nodes {:>2} -> {:>2}, PMU_SCAN={}/{}, elapsed={:.1} us",
-            name, report.nodes_before, report.nodes_after, sccs.len(), expect_pmu_groups,
+            name,
+            report.nodes_before,
+            report.nodes_after,
+            sccs.len(),
+            expect_pmu_groups,
             report.elapsed.as_secs_f64() * 1e6
         );
     };
@@ -898,7 +1404,7 @@ fn verify_diverse_reductions_numerics_and_pmu_scan() {
     // 1. 2-field LogSumExp (m, l)
     check_pmu_scan(
         "LogSumExp (2-field, C=8)",
-        logsumexp_combine_program(),
+        logsumexp_body(),
         vec![Scalar::FP32(SOFTMAX_MAX_NEUTRAL), Scalar::FP32(0.0)],
         vec![t16x1.clone(), t16x1.clone()],
         ReduceChunking::Static(8),
@@ -909,7 +1415,7 @@ fn verify_diverse_reductions_numerics_and_pmu_scan() {
     // 2. 2-field Sum+SumSq (LayerNorm / RMSNorm stats)
     check_pmu_scan(
         "Sum+SumSq (2-field, C=8)",
-        sum_sumsq_combine_program(),
+        sum_sumsq_body(),
         vec![Scalar::FP32(0.0), Scalar::FP32(0.0)],
         vec![t16x1.clone(), t16x1.clone()],
         ReduceChunking::Static(8),
@@ -920,7 +1426,7 @@ fn verify_diverse_reductions_numerics_and_pmu_scan() {
     // 3a. 1-field Max single-tile C=1 -> fast-path Accum(Max) (0 PMU_SCAN SCCs)
     check_pmu_scan(
         "Max (1-field, C=1 -> Accum)",
-        unary_binary_combine(CombineBinaryOp::Max),
+        unary_binary_combine(Operation::Max),
         vec![Scalar::FP32(SOFTMAX_MAX_NEUTRAL)],
         vec![t16.clone()],
         ReduceChunking::Static(1),
@@ -931,7 +1437,7 @@ fn verify_diverse_reductions_numerics_and_pmu_scan() {
     // 3b. 1-field Max chunked C=8 -> Select.emit_final + PMU_SCAN
     check_pmu_scan(
         "Max (1-field, C=8)",
-        unary_binary_combine(CombineBinaryOp::Max),
+        unary_binary_combine(Operation::Max),
         vec![Scalar::FP32(SOFTMAX_MAX_NEUTRAL)],
         vec![t16.clone()],
         ReduceChunking::Static(8),
@@ -942,7 +1448,7 @@ fn verify_diverse_reductions_numerics_and_pmu_scan() {
     // 3c. 1-field Min chunked C=8 -> Select.emit_final + PMU_SCAN
     check_pmu_scan(
         "Min (1-field, C=8)",
-        unary_binary_combine(CombineBinaryOp::Min),
+        unary_binary_combine(Operation::Min),
         vec![Scalar::FP32(3.3895314e38)],
         vec![t16.clone()],
         ReduceChunking::Static(8),
@@ -953,7 +1459,7 @@ fn verify_diverse_reductions_numerics_and_pmu_scan() {
     // 4. 1-field Chunked Add (C=8) -> Select.emit_final + PMU_SCAN
     check_pmu_scan(
         "Add (1-field, C=8)",
-        unary_binary_combine(CombineBinaryOp::Add),
+        unary_binary_combine(Operation::Add),
         vec![Scalar::FP32(0.0)],
         vec![t16.clone()],
         ReduceChunking::Static(8),
@@ -974,7 +1480,9 @@ fn verify_diverse_reductions_numerics_and_pmu_scan() {
     );
 
     // DAM numerical verification (t_st == 0) for Add, Max, Min, Sum+SumSq, and Affine!
-    let data: Vec<f32> = (0..63).map(|i| ((i * 19 + 7) % 53) as f32 * 0.125 - 3.25).collect();
+    let data: Vec<f32> = (0..63)
+        .map(|i| ((i * 19 + 7) % 53) as f32 * 0.125 - 3.25)
+        .collect();
     let sum_ref: f64 = data.iter().map(|&x| f64::from(x)).sum();
     let sumsq_ref: f64 = data.iter().map(|&x| f64::from(x) * f64::from(x)).sum();
     let max_ref: f32 = data.iter().copied().fold(f32::NEG_INFINITY, f32::max);
@@ -986,8 +1494,14 @@ fn verify_diverse_reductions_numerics_and_pmu_scan() {
         let (got_min, cyc_min) = run_1field_reduce_dam(&data, 3.3895314e38, min_fn, chunks);
         let sq: Vec<f32> = data.iter().map(|&x| x * x).collect();
         let (got_sq, _) = run_1field_reduce_dam(&sq, 0.0, add_fn, chunks);
-        assert!((got_sum as f64 - sum_ref).abs() < 1e-4, "Add C={chunks}: {got_sum} vs {sum_ref}");
-        assert!((got_sq as f64 - sumsq_ref).abs() < 1e-3, "SumSq C={chunks}: {got_sq} vs {sumsq_ref}");
+        assert!(
+            (got_sum as f64 - sum_ref).abs() < 1e-4,
+            "Add C={chunks}: {got_sum} vs {sum_ref}"
+        );
+        assert!(
+            (got_sq as f64 - sumsq_ref).abs() < 1e-3,
+            "SumSq C={chunks}: {got_sq} vs {sumsq_ref}"
+        );
         assert_eq!(got_max, max_ref, "Max C={chunks}");
         assert_eq!(got_min, min_ref, "Min C={chunks}");
         println!(
@@ -1009,8 +1523,14 @@ fn verify_diverse_reductions_numerics_and_pmu_scan() {
     let d_msgs: Vec<Message> = ds.iter().map(|&x| tile_f32(x)).collect();
     let (c_tx, c_rx) = pb.bounded(cap);
     let (d_tx, d_rx) = pb.bounded(cap);
-    pb.add_child(GeneratorContext::new(move || data_then_end(c_msgs.clone()), c_tx));
-    pb.add_child(GeneratorContext::new(move || data_then_end(d_msgs.clone()), d_tx));
+    pb.add_child(GeneratorContext::new(
+        move || data_then_end(c_msgs.clone()),
+        c_tx,
+    ));
+    pb.add_child(GeneratorContext::new(
+        move || data_then_end(d_msgs.clone()),
+        d_tx,
+    ));
     let (c1_tx, c1_rx) = pb.bounded(cap);
     let (c2_tx, c2_rx) = pb.bounded(cap);
     pb.add_child(Broadcast::new(vec![true, true], c_rx, vec![c1_tx, c2_tx]));
@@ -1026,30 +1546,94 @@ fn verify_diverse_reductions_numerics_and_pmu_scan() {
     let (sa_tx, sa_rx) = pb.bounded(cap);
     let (fa_tx, fa_rx) = pb.bounded(cap);
     pb.add_child(Select::new_with_contexts_and_final(
-        ca_rx, TaggedTile { tile: from_f32(1.0), st: 0, t_st: 0 }, ta_rx, fba_rx, sa_tx, 1, fa_tx,
+        ca_rx,
+        TaggedTile {
+            tile: from_f32(1.0),
+            st: 0,
+            t_st: 0,
+        },
+        ta_rx,
+        fba_rx,
+        sa_tx,
+        1,
+        fa_tx,
     ));
     let (fbb_tx, fbb_rx) = pb.bounded(cap);
     let (sb_tx, sb_rx) = pb.bounded(cap);
     let (fb_tx, fb_rx) = pb.bounded(cap);
     pb.add_child(Select::new_with_contexts_and_final(
-        cb_rx, TaggedTile { tile: from_f32(0.0), st: 0, t_st: 0 }, tb_rx, fbb_rx, sb_tx, 1, fb_tx,
+        cb_rx,
+        TaggedTile {
+            tile: from_f32(0.0),
+            st: 0,
+            t_st: 0,
+        },
+        tb_rx,
+        fbb_rx,
+        sb_tx,
+        1,
+        fb_tx,
     ));
-    pb.add_child(BinaryMap::new_with_st_from_input(mul_fn, None, Some(1), c1_rx, sa_rx, fba_tx));
+    pb.add_child(BinaryMap::new_with_st_from_input(
+        mul_fn,
+        None,
+        Some(1),
+        c1_rx,
+        sa_rx,
+        fba_tx,
+    ));
     let (cb_mul_tx, cb_mul_rx) = pb.bounded(cap);
-    pb.add_child(BinaryMap::new_with_st_from_input(mul_fn, None, Some(1), c2_rx, sb_rx, cb_mul_tx));
-    pb.add_child(BinaryMap::new_with_st_from_input(add_fn, None, Some(1), cb_mul_rx, d_rx, fbb_tx));
+    pb.add_child(BinaryMap::new_with_st_from_input(
+        mul_fn,
+        None,
+        Some(1),
+        c2_rx,
+        sb_rx,
+        cb_mul_tx,
+    ));
+    pb.add_child(BinaryMap::new_with_st_from_input(
+        add_fn,
+        None,
+        Some(1),
+        cb_mul_rx,
+        d_rx,
+        fbb_tx,
+    ));
     let out_a = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     let out_b = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
     pb.add_child(Collector::new(fa_rx, out_a.clone()));
     pb.add_child(Collector::new(fb_rx, out_b.clone()));
     let sim = pb
-        .initialize(InitializationOptionsBuilder::default().run_flavor_inference(false).build().unwrap())
+        .initialize(
+            InitializationOptionsBuilder::default()
+                .run_flavor_inference(false)
+                .build()
+                .unwrap(),
+        )
         .unwrap()
         .run(RunOptions::default());
     let cyc_aff = sim.elapsed_cycles().unwrap_or(0);
-    let got_a = match out_a.lock().unwrap()[0] { Message::Tile(tt) => { assert_eq!(tt.t_st, 0); to_f32(tt.tile) } _ => panic!() };
-    let got_b = match out_b.lock().unwrap()[0] { Message::Tile(tt) => { assert_eq!(tt.t_st, 0); to_f32(tt.tile) } _ => panic!() };
-    assert!((got_a as f64 - ref_a).abs() < 1e-5, "Affine a: {got_a} vs {ref_a}");
-    assert!((got_b as f64 - ref_b).abs() < 1e-4, "Affine b: {got_b} vs {ref_b}");
+    let got_a = match out_a.lock().unwrap()[0] {
+        Message::Tile(tt) => {
+            assert_eq!(tt.t_st, 0);
+            to_f32(tt.tile)
+        }
+        _ => panic!(),
+    };
+    let got_b = match out_b.lock().unwrap()[0] {
+        Message::Tile(tt) => {
+            assert_eq!(tt.t_st, 0);
+            to_f32(tt.tile)
+        }
+        _ => panic!(),
+    };
+    assert!(
+        (got_a as f64 - ref_a).abs() < 1e-5,
+        "Affine a: {got_a} vs {ref_a}"
+    );
+    assert!(
+        (got_b as f64 - ref_b).abs() < 1e-4,
+        "Affine b: {got_b} vs {ref_b}"
+    );
     println!("  DAM Numerics (Affine non-comm N=16, C=1): {cyc_aff} cyc — EXACT (t_st=0)");
 }
