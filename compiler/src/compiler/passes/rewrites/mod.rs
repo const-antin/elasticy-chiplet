@@ -12,4 +12,5 @@ pub mod io_prefetch;
 pub mod partition_to_tree;
 pub mod push_transpose;
 pub mod reassemble_to_tree;
+pub mod reduce_lower;
 pub mod scan_pmu;

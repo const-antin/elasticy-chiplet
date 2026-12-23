@@ -271,6 +271,7 @@ function MetaDecision metaComplexControl(MetaInstruction c, MetaState s,
         MetaContexts: begin
             MetaState w = s;
             UInt#(32) count = c.parameters[0] == 0 ? 1 : c.parameters[0];
+            Bool emit_final = c.parameters[4] == 1 && outputs[1] == 1;
             for (Integer k = 0; k < 3; k = k + 1) begin
                 if (h[k].valid && h[k].end_token) begin
                     d.idle_consume[k] = 1; w.ended[k] = 1;
@@ -279,17 +280,40 @@ function MetaDecision metaComplexControl(MetaInstruction c, MetaState s,
             UInt#(8) outc = truncate(s.r[2]);
             UInt#(8) fbc = truncate(s.r[3]);
             Bool discarded = False;
+            Bool emitted_final = False;
             Bool awaiting_discard = !s.locked && s.contexts[fbc] == 1;
             if (awaiting_discard && h[1].valid && h[1].data_token) begin
-                d.idle_consume[1] = 1;
-                w.contexts[fbc] = 0;
-                w.r[3] = metaWrap(s.r[3], count);
-                discarded = True;
+                if (emit_final) begin
+                    // t_st-free Reduce mode: emit the final feedback tile on
+                    // output lane 1 instead of discarding it. Disjoint from
+                    // step-0 emission on lane 0, so both may retire in 1 cycle!
+                    // Keep `d.idle_state` unchanged on `contexts`/`r[3]` so
+                    // backpressure cannot drop the final before commit.
+                    d.valid = True;
+                    d.offers = 2;
+                    d.consume = 2;
+                    d.results[1] = metaForward(h[1], 1);
+                    d.idle_state = w;
+                    d.idle_state.locked = True;
+                    w.contexts[fbc] = 0;
+                    w.r[3] = metaWrap(s.r[3], count);
+                    d.next_state = w;
+                    d.next_state.locked = False;
+                    discarded = True;
+                    emitted_final = True;
+                end else begin
+                    d.idle_consume[1] = 1;
+                    w.contexts[fbc] = 0;
+                    w.r[3] = metaWrap(s.r[3], count);
+                    discarded = True;
+                end
             end
-            d.idle_state = w; d.next_state = w;
-            // A stale feedback discard and the next initial emission use
-            // disjoint inputs. Retire both in one cycle; never forward the
-            // same feedback head which was just discarded.
+            if (!d.valid) begin
+                d.idle_state = w; d.next_state = w;
+            end
+            // A stale feedback discard/emit_final (input 1 -> lane 1) and the
+            // next initial emission (inputs 0,2 -> lane 0) use disjoint inputs
+            // and outputs. Retire both in one cycle to achieve II=1.000!
             if ((!awaiting_discard || discarded) && w.contexts[outc] == 0) begin
                 Bool initial_step = s.r[0] == 0;
                 Bool ready = initial_step ? (h[0].valid && h[0].data_token && h[2].valid && h[2].data_token && h[2].tile_payload)
@@ -298,8 +322,9 @@ function MetaDecision metaComplexControl(MetaInstruction c, MetaState s,
                     UInt#(16) input_max = truncate(h[2].low);
                     UInt#(32) mx = initial_step ? zeroExtend(input_max) : s.r[1];
                     Bool last = s.r[0] + 1 == mx;
-                    d.valid = True; d.offers = outputs;
-                    d.consume = initial_step ? 5 : 2;
+                    d.valid = True;
+                    d.offers = emitted_final ? 3 : (emit_final ? 1 : outputs);
+                    d.consume = emitted_final ? (5 | 2) : (initial_step ? 5 : 2);
                     d.results[0] = metaForward(h[1], 1);
                     if (initial_step) begin
                         d.results[0].payload = MetaFillPayload;
@@ -307,12 +332,14 @@ function MetaDecision metaComplexControl(MetaInstruction c, MetaState s,
                         d.results[0].st = c.initial_st;
                         d.results[0].tst = c.initial_tst;
                     end
-                    if (last) d.results[0].tst = d.results[0].tst + 1;
-                    d.results[1] = d.results[0];
-                    d.results[1].payload = MetaIntegerPayload;
-                    UInt#(16) index_value = truncate(s.r[4]);
-                    d.results[1].value = zeroExtend(pack(index_value));
-                    d.next_state.r[4] = last && s.r[2] + 1 == count ? 0 : zeroExtend(index_value + 1);
+                    if (last && !emit_final) d.results[0].tst = d.results[0].tst + 1;
+                    if (!emitted_final) begin
+                        d.results[1] = d.results[0];
+                        d.results[1].payload = MetaIntegerPayload;
+                        UInt#(16) index_value = truncate(s.r[4]);
+                        d.results[1].value = zeroExtend(pack(index_value));
+                        d.next_state.r[4] = last && s.r[2] + 1 == count ? 0 : zeroExtend(index_value + 1);
+                    end
                     d.idle_state.locked = True;
                     d.next_state.locked = False;
                     d.next_state.contexts[outc] = pack(last);

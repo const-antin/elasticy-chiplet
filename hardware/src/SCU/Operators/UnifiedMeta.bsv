@@ -101,7 +101,7 @@ module mkUnifiedMeta#(Bit#(4) stage_position)(UnifiedMeta_IFC);
         // an interleaved round. Reject malformed input before any recipient
         // can observe an initial value or acknowledge the trigger.
         if (!completed && instruction.flow == MetaContexts && d.valid &&
-            !d.terminal && state.r[0] == 0) begin
+            !d.terminal && d.offers[0] == 1 && state.r[0] == 0) begin
             UInt#(16) trip_count = truncate(headers[2].low);
             if (trip_count == 0) begin
                 $display("ERROR Select requires a positive trip count");

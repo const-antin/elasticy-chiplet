@@ -271,6 +271,10 @@ impl NodeVisitor for NodeTypeVisitor {
         Box::new(NodeType::Meta)
     }
 
+    fn visit_reduce(&mut self, _node: &nodes::Reduce) -> Box<dyn Any> {
+        panic!("Reduce must be lowered by reduce_lower before NodeType assignment")
+    }
+
     fn visit_scan(&mut self, node: &nodes::Scan) -> Box<dyn Any> {
         assert_eq!(node.scan_fn.operations.len(), 1);
         Box::new(NodeTypeVisitor::operation_to_node_type(

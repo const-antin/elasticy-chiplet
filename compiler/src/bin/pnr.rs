@@ -133,6 +133,21 @@ fn run_pipeline(
         // working path is the packed-level fresh-group splice behind
         // HWSIM_BUFFER_SCAN_FOLD (see phased_pnr.rs). Kept for comparison.
 
+        let (lowered_nodes, reduce_report) =
+            compiler::compiler::passes::rewrites::reduce_lower::lower_reduces(nodes, physical_tile_size);
+        if reduce_report.reduces_lowered > 0 {
+            println!(
+                "ReduceLower: lowered {} Reduce node(s) (spatial={}, chunked={}), nodes {} -> {} in {:.3} ms",
+                reduce_report.reduces_lowered,
+                reduce_report.spatial_reduces_lowered,
+                reduce_report.chunked_reduces_lowered,
+                reduce_report.nodes_before,
+                reduce_report.nodes_after,
+                reduce_report.elapsed.as_secs_f64() * 1e3,
+            );
+        }
+        nodes = lowered_nodes;
+
         nodes = Downtiler::downtile(nodes, physical_tile_size);
         nodes = compiler::compiler::passes::rewrites::fold_static_token_loops::fold_static_token_loops(nodes);
 

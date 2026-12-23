@@ -2710,6 +2710,22 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         Box::new(result)
     }
 
+    fn visit_select(&mut self, node: &nodes::Select) -> Box<dyn std::any::Any> {
+        assert!(
+            self.get_node_par_factor(node) == 1,
+            "Select does not support parallelization yet"
+        );
+        let ts = node.get_tile_size().unwrap_or([
+            SymTileDim::Static(self.physical_tile_size),
+            SymTileDim::Static(self.physical_tile_size),
+        ]);
+        let (ctx, mut result) = self.begin_visit(node, ts);
+        let mut copy = node.clone();
+        ctx.wire_copy(&mut copy, 0);
+        result.push(Box::new(copy) as Box<dyn Node>);
+        Box::new(result)
+    }
+
     fn visit_bufferize(&mut self, node: &nodes::Bufferize) -> Box<dyn std::any::Any> {
         self.validate_node_tile_sizes(node, "Bufferize");
         let new_dim = self.scale_shape(&node.get_tile_size().unwrap());

@@ -88,6 +88,7 @@ function MetaInstruction decodeMetaInstruction(ReconfigurableMetaUnitConfig cfg)
             c.parameters[1] = x.autonomous ? 1 : 0;
             c.parameters[2] = x.invocation_count;
             c.parameters[3] = zeroExtend(x.trip_count);
+            c.parameters[4] = x.emit_final ? 1 : 0;
             c.fill = x.init_data; c.initial_st = x.init_st; c.initial_tst = x.init_t_st;
         end
         tagged Tag_Printer .x: begin end

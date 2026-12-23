@@ -731,6 +731,10 @@ pub struct SelectConfig {
     /// presents as a deadlock, not as an error, and `make b_sim` will happily
     /// run a stale binary. Use `make lightning`.
     pub index_output_idx: Option<usize>,
+    /// When `true`, `index_output_idx` emits each context's final feedback
+    /// tile (in AwaitingDiscard) instead of per-step indices (`t_st`-free
+    /// Reduce mode).
+    pub emit_final: bool,
 }
 frag_struct!(SelectConfig {
     trigger_input_idx,
@@ -741,7 +745,8 @@ frag_struct!(SelectConfig {
     init_st,
     init_t_st,
     num_contexts,
-    index_output_idx
+    index_output_idx,
+    emit_final
 });
 
 /// `TakeLastConfig` — keeps the tiles of the last LOGICAL tile on the
