@@ -17,7 +17,7 @@ sys.path[:0] = [str(ROOT / sub) for sub in
                 ("step_tl/src", "step_tl/src/proto", "step_tl", "example", "scripts")]
 
 from programs.masked_flash_decode import build_graph as masked_attention
-from programs.reduce_flash_decode import build_flashdecode_reduce_tail
+from programs.reduce_flash_decode import build_flashdecode_reduce_tail, build_flashdecode_scan_tail
 from reduction_ii import measure_intervals
 from rewrite.broadcast import infer_broadcast
 from run_flow import ChipletConfig, stage_elasticy
@@ -46,6 +46,11 @@ def build(case, steps, batch, factor):
         counts = MetadataGen(torch.full((batch,), steps, dtype=torch.uint64))
         fold = Scan.from_body(graph, (load(),), add, init=0, ctr=counts, chunk_factor=factor)
         out = (fold, 0)
+    elif case == "flash-scan":
+        counts = MetadataGen(torch.full((batch,), steps, dtype=torch.uint64))
+        out = build_flashdecode_scan_tail(
+            graph, load(), load(), counts, group_id_attn=0, group_id_norm=0,
+            chunk_factor=factor or 1)
     elif case in ("flash", "flash-ordered"):
         out = build_flashdecode_reduce_tail(
             graph, load(), load(), None, group_id_attn=0, group_id_norm=0,
@@ -94,6 +99,13 @@ def measure(case, args):
         decisions = re.findall(r"num_contexts: (\d+)", config)
     else:
         decisions = re.findall(r"^Reduce \d+: C=(\d+)", text, re.M)
+    if case == "flash-scan":
+        if decisions != ["1"]:
+            raise ValueError(f"Expected a serial merge, see {log}")
+        widths = sorted(map(int, re.findall(r"num_contexts: (\d+)", config)))
+        if widths != [1] * 3 + [factor or 1] * 3:
+            raise ValueError(f"Unexpected Scan and Reduce widths: {widths}")
+        decisions = [widths[-1]]
     if len(decisions) != 1:
         raise ValueError(f"Expected one scheduling decision, see {log}")
     reservations = re.search(r"Scan PMU: (\d+) complete recurrences", text)
@@ -109,6 +121,10 @@ def measure(case, args):
         expected = 5 if report["chunks"] > 1 else 3
         if report["exp_maps"] != expected:
             raise ValueError(f"Expected {expected} EXP_BF16 maps, saw {report['exp_maps']}")
+    if case == "flash-scan":
+        report["exp_maps"] = config.count("opc: EXP_BF16")
+        if report["exp_maps"] != 4:
+            raise ValueError(f"Expected two local and two merge exponentials, see {log}")
     if case == "masked" and report["chunks"] != 1:
         raise ValueError(f"Unexpected interleaving with runtime counts, see {log}")
     if factor is not None and report["chunks"] != factor:
@@ -134,7 +150,7 @@ def measure(case, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", action="append", choices=CASES + ("sum+max+max+sum",))
+    parser.add_argument("--case", action="append", choices=CASES + ("sum+max+max+sum", "flash-scan"))
     parser.add_argument("--chunk-factor", type=int,
                         help="Override automatic static cases. Ordered controls always use 1.")
     parser.add_argument("--steps", type=int, default=32)

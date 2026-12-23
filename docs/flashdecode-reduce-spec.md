@@ -281,6 +281,67 @@ current four-bit build apart from the generation date. The separate 16-bit
 test above checks arithmetic. These results do not measure a full decoder
 or physical clock speed.
 
+### Strided Scans followed by Reduce
+
+**At 1,024 blocks the best tuple schedule delivers 25% more outputs per cycle
+than the best Scan schedule in this sweep.** Tuple C=16 takes 2,576 cycles
+per output and Auto C=32 takes 2,576.5. Scans are fastest at C=8 with
+3,218.5 cycles. At 256 blocks Scans win at fixed C=32, but the shortest
+interval across both variants is 704 cycles with tuple C=16.
+
+Each cell shows **tuple / Scans** with the same fabric, native Exp,
+tensor shapes and measurement windows as above. Link load counts data
+flits per KV block on the busiest directed XY hop.
+
+| Blocks | C | Local II | Cycles per output | Output II per block | Link load |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 32 | 4 | 5.000 / 5.000 | 176 / 160 | 5.500 / 5.000 | 2.125 / 3.000 |
+| 256 | 4 | 5.000 / 5.000 | 1,280 / 1,280 | 5.000 / 5.000 | 2.016 / 3.000 |
+| 256 | 8 | 3.000 / 3.000–3.065 | 768 / 774.75 | 3.000 / 3.026 | 2.031 / 3.000 |
+| 256 | 16 | 2.522–2.525 / 3.259–3.697 | 704 / 912 | 2.750 / 3.562 | 2.062 / 3.000 |
+| 256 | 32 | 2.323–4.620 / 3.227–3.703 | 1,408 / 1,172 | 5.500 / 4.578 | 2.125 / 3.000 |
+| 1,024 | 8 | 3.000 / 3.140–3.148 | 3,072 / 3,218.5 | 3.000 / 3.143 | 2.008 / 3.000 |
+| 1,024 | 16 | 2.514–2.515 / 3.117–3.135 | 2,576 / 3,308 | 2.516 / 3.230 | 2.016 / 3.000 |
+| 1,024 | 32 | 2.517 / 3.117–3.135 | 2,576.5 / 3,584 | 2.516 / 3.500 | 2.031 / 3.000 |
+| 1,024 | 64 | 2.520–2.521 / 3.117–3.135 | 3,756 / 4,116 | 3.668 / 4.020 | 2.062 / 3.000 |
+
+At 1,024 blocks and C=32, three Scan streams share (3,3) → (3,2).
+They send 12,288 data flits for 4,096 blocks. That hop alone needs at
+least three cycles per block at one flit per cycle. The busiest tuple
+hop (0,3) → (1,3) carries 8,320 flits. Increasing C from 16 to 64 barely
+changes local Scan II while the output gap grows from 3,308 to 4,116 cycles.
+
+The traced STeP maps match dense attention in FP32 and FP64, including
+fully masked contexts with valid blocks elsewhere. Bluesim traces confirm
+N updates per local loop and C updates per merge field per request on
+average across each batch. The timing model uses mock tensors.
+
+The opt-in `flash-scan` fixture uses the recurrence from step_tl `82e7fb3`.
+Block j enters context `j % C` before the maximum Scan. Within each context,
+`m' = max(m, rowmax(S))`, `r = exp(m − m')` and `P = exp(S − m')`.
+Two further Scans compute `l' = r·l + rowsum(P)` and `O' = r·O + P@V`.
+The scale stays paired with its block. Three `TakeLast` operators feed the
+C final tuples into the same associative softmax Reduce at width one.
+A single division normalizes the result. This uses four native Exp maps
+versus five in the interleaved tuple path. Compiler and hardware are unchanged.
+
+The inputs are 16×16 score and value tiles. Both runs use the same
+`monolithic-n2-1x1` fabric with 500 placement iterations. The Scans
+share one metadata stream of logical lengths. The tuple path uses
+the static length inferred from the shape. The fixture requires a
+static length divisible by C. An omitted factor means one context
+for `flash-scan`. The default FlashDecode path remains tuple Reduce.
+
+Run the paired test at C=32 as follows. For the other rows use the same
+factors, batch sizes and windows shown above.
+
+```sh
+for variant in flash flash-scan; do
+    python scripts/benchmark_reductions.py --case "$variant" --steps 1024 --batch 4 \
+        --chunk-factor 32 --ii-window 2 4 --output "/tmp/compare-$variant-1024-32"
+done
+```
+
 ### Reproducing the interval measurements
 
 Run the static fixtures with real generator metadata and the same Bluesim

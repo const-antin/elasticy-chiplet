@@ -11,8 +11,8 @@ def io(x, write=False):
             + f"x: fromInteger({x}), y: fromInteger(0)" + " } };")
 
 
-def tile(cc, x, write=False, port=0):
-    route = (f"VC Interconnect -> CU [Port {port}] (0, 0) to ({x}, 0)" if write else
+def tile(cc, x, write=False, port=0, y=0):
+    route = (f"VC Interconnect -> CU [Port {port}] (0, 0) to ({x}, {y})" if write else
              f"CU -> VC Interconnect [Port {port}] ({x}, 0) to (0, 0)")
     return (f"[CC: {cc}] {route}: Flit: ChannelMessage "
             "{ body: tagged Tag_Data <tagged Tag_Tile 'h0> }")
@@ -90,3 +90,30 @@ def test_tuple_reads_require_every_field():
     assert result["input_cycles"]["timestamps"] == [4, 11]
     with pytest.raises(ValueError, match="Unexpected tensor ports"):
         measure_intervals(cfg, log, "sum+max", 2, 1, 1, 2)
+
+
+def test_scan_feedback_distinguishes_shared_group_ports_and_serial_merge():
+    def select(port, trips):
+        return ("tagged Tag_Select SelectConfig { "
+                f"trip_count: {trips}, feedback_input_idx: {port}, num_contexts: 1 }}")
+
+    def location(x):
+        return f"placement: tagged Valid Location{{ x: fromInteger({x}), y: fromInteger(1) }}, order_index: 0"
+
+    config = (io(1) + io(2) + io(3, True) + "order_index: 0"
+              + select(0, 4) + select(1, 4) + location(2) + select(0, 4) + location(3)
+              + select(0, 1) + select(1, 1) + select(2, 1) + location(4))
+    log = []
+    for t in range(8):
+        log.extend([tile(t, 1), tile(t, 2)])
+        for x, port in [(2, 0), (2, 1), (3, 0)]:
+            log.append(tile(t, x, True, port, 1))
+    log.extend([tile(9, 3, True), tile(13, 3, True)])
+    for t in (8, 12):
+        log.extend(tile(t, 4, True, p, 1) for p in range(3))
+    result = measure_intervals(config, log, "flash-scan", 2, 4, 1, 2, chunks=1)
+    assert set(result["feedback_cycles_per_step"]) == {
+        "(2,1) port 0", "(2,1) port 1", "(3,1) port 0",
+    }
+    with pytest.raises(ValueError, match="expected 2 data tiles, saw 1"):
+        measure_intervals(config, log[:-1], "flash-scan", 2, 4, 1, 2, chunks=1)

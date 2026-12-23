@@ -38,19 +38,25 @@ def _spacing(events, first, last):
     return dict(mean=mean(gaps), minimum=min(gaps), maximum=max(gaps), timestamps=events)
 
 
-def _local_feedback(config, chunks):
-    """Locate the three local Select loops, skipping the one-context merge."""
+def _feedback_ports(config, chunks, *, trip_count=None):
+    """Find all three Select feedback ports for a local loop or the merge."""
     keys = []
+    pattern = re.compile(r"tagged Tag_Select SelectConfig \{[^}]*?feedback_input_idx: (\d+)"
+                         r"[^}]*?num_contexts: (\d+)")
     for block in config.split("order_index:"):
-        select = re.search(r"tagged Tag_Select SelectConfig \{[^}]*?feedback_input_idx: (\d+)"
-                           r"[^}]*?num_contexts: (\d+)", block)
-        if select and int(select[2]) == chunks:
-            loc = re.search(r"placement: tagged Valid Location\{ x: fromInteger\((\d+)\), "
-                            r"y: fromInteger\((\d+)\)", block)
-            if loc:
-                keys.append(("Feedback", loc[1], loc[2], select[1]))
-    if len(set(keys)) != 3:
-        raise ValueError(f"Expected three distinct local FlashDecode loops, found {keys}")
+        loc = re.search(r"placement: tagged Valid Location\{ x: fromInteger\((\d+)\), "
+                        r"y: fromInteger\((\d+)\)", block)
+        if not loc:
+            continue
+        # A single group may host multiple Selects on different ports.
+        for select in pattern.finditer(block):
+            if int(select[2]) != chunks:
+                continue
+            if trip_count is not None and f"trip_count: {trip_count}," not in select[0]:
+                continue
+            keys.append(("Feedback", loc[1], loc[2], select[1]))
+    if len(keys) != 3 or len(set(keys)) != 3:
+        raise ValueError(f"Expected three distinct FlashDecode loops, found {keys}")
     return keys
 
 
@@ -85,9 +91,13 @@ def measure_intervals(config, trace, case, batch, steps, first, last, *, chunks=
         raise ValueError("II requires a static case and two or more invocations in range")
     ports = _tensor_ports(config)
     feedback = []
-    if chunks and case.removesuffix("-ordered") == "flash" and steps >= 4:
-        feedback = _local_feedback(config, chunks)
-        ports.update({key: [] for key in feedback})
+    merge = []
+    if chunks and case.removesuffix("-ordered") in ("flash", "flash-scan") and steps >= 4:
+        trips = steps if case == "flash-scan" and chunks == 1 else None
+        feedback = _feedback_ports(config, chunks, trip_count=trips)
+        if case == "flash-scan":
+            merge = _feedback_ports(config, 1, trip_count=chunks)
+        ports.update({key: [] for key in feedback + merge})
     routes = Counter()
     for line in trace:
         match = _TILE.match(line)
@@ -106,12 +116,13 @@ def measure_intervals(config, trace, case, batch, steps, first, last, *, chunks=
     reads = [times for key, times in ports.items() if key[0] == "Read"]
     writes = [times for key, times in ports.items() if key[0] == "Write"]
     name = case.removesuffix("-ordered")
-    expected_inputs = 2 if name == "flash" else len(name.split("+"))
+    expected_inputs = 2 if name in ("flash", "flash-scan") else len(name.split("+"))
     if len(reads) != expected_inputs or len(writes) != 1:
         raise ValueError(f"Unexpected tensor ports for {case}: {list(ports)}")
     output_tiles = steps if case == "scan" else 1
     for key, times in ports.items():
-        expected = batch * (output_tiles if key[0] == "Write" else steps)
+        count = output_tiles if key[0] == "Write" else steps
+        expected = batch * (chunks if key in merge else count)
         if len(times) != expected:
             raise ValueError(f"Port {key}: expected {expected} data tiles, saw {len(times)}")
 
