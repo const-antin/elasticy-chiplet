@@ -1,5 +1,6 @@
 """Iteration graph round trips. Set PNR to run the compiled codegen checks."""
 import os
+import re
 from pathlib import Path
 import subprocess
 
@@ -22,7 +23,7 @@ def load(rows=16):
                              (2, 16), rows, 16, 1, group_id=2)
 
 
-def build(mode):
+def build(mode, chunk_factor=None):
     g = MultiDiGraph()
     x = load()
     ctr = MetadataGen(torch.tensor([16, 16], dtype=torch.uint64))
@@ -30,7 +31,7 @@ def build(mode):
         t = x.stream.stream_dtype
         scan = Scan.from_body(
             g, (x,), lambda g, s, e: BinaryMap(g, s[0], e[0], map_fn.Add(), False, 256),
-            init_fn.Zero(t.shape, t.tile_dtype), ctr=ctr,
+            init_fn.Zero(t.shape, t.tile_dtype), ctr=ctr, chunk_factor=chunk_factor,
         )
         out = (scan, 0)
     elif mode in ("tree", "linear"):
@@ -38,7 +39,8 @@ def build(mode):
                                                   return_partial=True) for _ in range(4)]
         out = build_spatial_flashdecode_reduce(g, partials, topology=mode)
     else:
-        out = build_flashdecode_reduce_tail(g, x, load(64), ctr if mode == "count" else None)
+        out = build_flashdecode_reduce_tail(g, x, load(64), ctr if mode == "count" else None,
+                                             chunk_factor=chunk_factor)
         assert tuple(out.stream.shape) == (1, 2)
         assert out.stream.stream_dtype.shape == (16, 64)
     OffChipStore(g, out, 1)
@@ -64,7 +66,7 @@ def test_scoped_body(mode, tmp_path, monkeypatch):
         if mode != "scan":
             assert op.reduce.HasField("ctr_id") == (mode == "count")
             assert op.reduce.associative and op.reduce.commutative
-        assert "chunk_factor" not in op.scan.DESCRIPTOR.fields_by_name
+        assert not (op.scan if mode == "scan" else op.reduce).HasField("chunk_factor")
 
 
 @pytest.mark.parametrize("contexts", [1, 2, 4])
@@ -140,3 +142,28 @@ def test_serialized_graph_to_bsv(mode, tmp_path, monkeypatch):
     assert config.count("emit_final: True") == expected[mode]
     if mode == "static":
         assert "3 complete recurrences reserved" in result.stderr
+
+
+@pytest.mark.skipif("PNR" not in os.environ, reason="set PNR to the compiled pnr binary")
+@pytest.mark.parametrize("mode", ["scan", "static"])
+@pytest.mark.parametrize("factor", [1, 4])
+def test_chunk_override_reaches_bsv(mode, factor, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    serialize(build(mode, chunk_factor=factor), "program.pb", False)
+    result = subprocess.run([os.environ["PNR"], "--pb", "program.pb", "--out-dir", "result"],
+                            env=dict(os.environ, HWSIM_ANNEAL_ITERS="100"),
+                            capture_output=True, text=True, timeout=180)
+    assert result.returncode == 0, result.stdout + result.stderr
+    config = Path("result/graph/PackedConfigs.bsv").read_text()
+    contexts = sorted(int(c) for c in re.findall(r"num_contexts: (\d+)", config))
+    if mode == "scan":
+        assert contexts == [factor]
+        assert f"invocation_count: {2 * factor}, trip_count: {16 // factor}," in config
+    else:
+        assert f"C={factor} " in result.stdout
+        # The numerator spans four physical tiles. The serial epilogue
+        # uses the same tile shapes with one logical context.
+        expected = [factor, factor, 4 * factor]
+        if factor > 1:
+            expected.extend([1, 1, 4])
+        assert contexts == sorted(expected)

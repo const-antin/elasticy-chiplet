@@ -4148,6 +4148,8 @@ pub struct Scan {
     /// assertion that the round drains on network buffering alone (proto
     /// `feedback_buffer`).
     pub feedback_buffer: Option<bool>,
+    /// Independent, strided logical prefixes before physical tile folding.
+    pub chunk_factor: usize,
     /// THIRD output: the per-step index along the scanned axis (GH#3
     /// ragged-padding mask). `None` -- the default -- means the lowered
     /// `Select` creates no such port, so a scan that needs no mask costs
@@ -4183,6 +4185,7 @@ impl Scan {
             output_prior: None,
             loop_init: None,
             feedback_buffer: None,
+            chunk_factor: 1,
             output_index: None,
         }
     }
@@ -4209,6 +4212,7 @@ impl Scan {
             output_prior: None,
             loop_init: None,
             feedback_buffer: None,
+            chunk_factor: 1,
             output_index: None,
         }
     }
@@ -4254,6 +4258,7 @@ impl Scan {
             output_prior: Some(output_prior),
             loop_init,
             feedback_buffer: None,
+            chunk_factor: 1,
             output_index: None,
         }
     }

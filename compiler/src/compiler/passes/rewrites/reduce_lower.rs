@@ -237,6 +237,8 @@ pub fn choose_reduce_chunking(
                     );
                 }
                 let s_max = folds.iter().copied().max().unwrap_or(1);
+                assert!(s_max * c < MAX_SCAN_CONTEXTS,
+                    "Reduce chunk_factor exceeds the physical context limit");
                 let fb = r
                     .feedback_buffer
                     .unwrap_or_else(|| s_max * c > cfg.net_credit_depth);

@@ -2856,7 +2856,19 @@ fn parse_scope(
                 r.invocations = invocations;
                 r.seq_tiles_hint = length;
                 // Runtime counts are unpadded. Interleaving requires equal trip counts.
-                if red.ctr_id.is_some() { r.chunking = ReduceChunking::Static(1); }
+                if let Some(c) = red.chunk_factor {
+                    let c = c as usize;
+                    assert!((1..=255).contains(&c), "invalid Reduce chunk_factor");
+                    if c > 1 {
+                        assert!(red.commutative && red.ctr_id.is_none(),
+                            "chunk_factor > 1 requires a static commutative Reduce");
+                        assert!(length.is_some_and(|n| n > 0 && n % c == 0),
+                            "Reduce chunk_factor must divide the logical length");
+                    }
+                    r.chunking = ReduceChunking::Static(c);
+                } else if red.ctr_id.is_some() {
+                    r.chunking = ReduceChunking::Static(1);
+                }
                 nodes.push(Box::new(r));
             }
             Some(step_perf_ir_proto::operation::OpType::Scan(scan)) => {
@@ -2966,8 +2978,15 @@ fn parse_scope(
                     .product::<usize>()
                     .max(1);
 
+                // Auto Scan preserves the global prefix. Only an explicit
+                // request can opt into C independent strided prefixes.
+                let chunks = scan.chunk_factor.unwrap_or(1) as usize;
+                assert!((1..=255).contains(&chunks), "invalid Scan chunk_factor");
+                assert!(chunks == 1 || static_rank.is_some_and(|n| n > 0 && n % chunks == 0),
+                    "Scan chunk_factor must divide the static scan length");
                 let (ctr, rank) = match static_rank {
                     Some(n) => {
+                        let n = n / chunks;
                         let ctr = ChannelID::new();
                         let ctr_tile_size = tile.clone();
                         nodes.push(Box::new(crate::compiler::graph::nodes::Literal::new_with_count(
@@ -2993,6 +3012,7 @@ fn parse_scope(
                     input1, ctr, output, output_prior, body, Some(loop_init),
                     rank, input2, scan.inclusive, Some(tile),
                 );
+                scan_node.chunk_factor = chunks;
                 scan_node.output_index = output_index;
                 scan_node.feedback_buffer = scan.feedback_buffer;
                 nodes.push(Box::new(scan_node))
@@ -6204,6 +6224,7 @@ chiplet_placement: None,
                         ],
                     }),
                     feedback_buffer: None,
+                    chunk_factor: None,
                 })),
                 store(3, "store_next", 2, 0),
             ];

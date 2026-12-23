@@ -20,10 +20,12 @@ def build_flashdecode_reduce_tail(
     group_id_attn: int = 2,
     group_id_norm: int = 3,
     compute_bw: int = 256,
+    chunk_factor: Optional[int] = None,
 ) -> Union[StreamRef, Tuple[StreamRef, StreamRef, StreamRef]]:
     """Feed-forward per-block `(m_j, l_j, O_j)` followed by one `Reduce`."""
     m_out, l_out, o_out = reduce_blocks(
         graph, scores, values, seq_len_tiles, group_id=group_id_attn, compute_bw=compute_bw,
+        chunk_factor=chunk_factor,
     )
     if return_partial:
         return (m_out, l_out, o_out)

@@ -834,7 +834,10 @@ fn compute_token_channels_with_consumers(
 /// `Select` blocks forever on whichever side runs short, so the number is
 /// computed once, here, and both visitors read this one map.
 ///
-/// Two independent factors multiply into it:
+/// Three independent factors multiply into it:
+///
+/// * **Logical prefixes** — an explicit Scan chunk factor starts one
+///   independent prefix per residue class of the innermost axis.
 ///
 /// * **Declared outer stream axes** — every axis of the `Scan`'s
 ///   `meta.out_shape` except the innermost (scanned) one, e.g. a decode layer
@@ -892,7 +895,7 @@ pub fn compute_scan_invocations(
                     Some([r, c]) => fold(&r) * fold(&c),
                     None => 1,
                 };
-                (outer * tile_fold).max(1)
+                (outer * tile_fold * scan.chunk_factor).max(1)
             }
         };
         m.insert(ctr, invocations);
@@ -3230,14 +3233,14 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         // Same fold arithmetic as `compute_scan_invocations`' tile-fold
         // factor -- the two must agree, since each context consumes one
         // trigger + one `ctr_max` per outer invocation and the totals are
-        // `outer x fold` on both sides.
+        // `outer x fold x logical prefixes` on both sides.
         let fold = |dim: &SymTileDim| -> usize {
             match dim {
                 SymTileDim::Static(v) => (*v + self.physical_tile_size - 1) / self.physical_tile_size,
                 SymTileDim::Dynamic(_) => 1,
             }
         };
-        let num_contexts = (fold(&tile_size[0]) * fold(&tile_size[1])).max(1);
+        let num_contexts = (fold(&tile_size[0]) * fold(&tile_size[1])).max(1) * node.chunk_factor;
         // Strictly `<`, not `<=`: `codegen_config`'s `MetaCfg::SelectMeta` carries
         // `num_contexts` as a `u8`, so exactly MAX_SCAN_CONTEXTS (256) wraps to 0
         // there and `packed_codegen`'s `.max(1)` then silently emits
