@@ -38,8 +38,6 @@ pub struct ChunkingModelConfig {
     pub net_credit_depth: usize,
     /// Per-PMU tile budget for carry/finals storage (`HWSIM_PASSTHROUGH_PHASE_TILES`).
     pub pmu_tile_budget: usize,
-    /// Fixed epilogue latency overhead when `C > 1` (cycles).
-    pub merge_fixed_latency: usize,
     /// Per-chunk-tile epilogue cost factor when `C > 1`.
     pub merge_cycles_per_tile: usize,
 }
@@ -52,7 +50,6 @@ impl Default for ChunkingModelConfig {
             loop_latency_with_buf: 21,
             net_credit_depth: 16,
             pmu_tile_budget: 64,
-            merge_fixed_latency: 17,
             merge_cycles_per_tile: 2,
         }
     }
@@ -68,7 +65,8 @@ pub struct ReduceChunkingDecision {
     pub feedforward_cycles: usize,
     pub max_chunks_ctx: usize,
     pub max_chunks_mem: usize,
-    pub estimated_cycles: Option<f64>,
+    /// Predicted steady-state cycles per logical input step before placement.
+    pub estimated_ii: Option<f64>,
 }
 
 /// Telemetry returned by [`lower_reduces`].
@@ -119,24 +117,30 @@ pub fn choose_chunk_factor(
         }
     };
 
-    let (best_c, best_cost) = if let Some(n_tiles) = seq_tiles_hint {
-        // A static, unpadded stream can only be evenly interleaved by a divisor.
+    let (best_c, best_ii) = if let Some(n) = seq_tiles_hint.filter(|&n| n > 0) {
+        // With consecutive invocations, the serial epilogue can process the
+        // previous C partials while this invocation consumes its N inputs.
+        // Compare stage service intervals in cycles per logical input step.
         let mut best = (1usize, f64::INFINITY);
-        for c in (1..=c_cap).filter(|c| n_tiles % c == 0) {
-            let l = loop_lat(c) as f64;
-            let t_step = (t_ff as f64).max(l / c as f64);
-            let merge = if c > 1 {
-                // The epilogue reuses the body with one logical context.
-                // Successive partials wait on the previous result, even if
-                // the input tiles themselves could arrive much faster.
-                let serial_ii = loop_lat(c).max(cfg.merge_cycles_per_tile * s_max);
-                (cfg.merge_fixed_latency + c * serial_ii) as f64
+        for c in (1..=c_cap).filter(|c| n % c == 0) {
+            let latency = loop_lat(c);
+            let local_ii = latency as f64 / c as f64;
+            let merge_ii = if c > 1 {
+                // Approximate one dependent merge by the body round trip.
+                // Actual routing delays are unknown until placement.
+                let serial_ii = latency.max(cfg.merge_cycles_per_tile * s_max);
+                serial_ii as f64 * c as f64 / n as f64
             } else {
                 0.0
             };
-            let cost = n_tiles as f64 * t_step + merge;
-            if cost + 1e-9 < best.1 {
-                best = (c, cost);
+            let ii = (t_ff as f64).max(local_ii).max(merge_ii);
+            // Divisors are ascending. Keep the smallest C on a tie, and
+            // stop once the feed-forward floor (at least one cycle) is met.
+            if ii < best.1 {
+                best = (c, ii);
+                if ii == t_ff as f64 {
+                    break;
+                }
             }
         }
         (best.0, Some(best.1))
@@ -154,7 +158,7 @@ pub fn choose_chunk_factor(
         feedforward_cycles: t_ff,
         max_chunks_ctx: max_ctx,
         max_chunks_mem: max_mem,
-        estimated_cycles: best_cost,
+        estimated_ii: best_ii,
     };
     (best_c, fb, decision)
 }
@@ -273,7 +277,7 @@ pub fn choose_reduce_chunking(
                     feedforward_cycles: r.feedforward_cycles_hint.unwrap_or(s_max).max(1),
                     max_chunks_ctx: ((MAX_SCAN_CONTEXTS - 1) / s_max).max(1),
                     max_chunks_mem: (cfg.pmu_tile_budget / s_max).max(1),
-                    estimated_cycles: None,
+                    estimated_ii: None,
                 });
             }
         }
@@ -812,7 +816,7 @@ mod tests {
     #[test]
     fn auto_chunking_selects_optimal_c_across_regimes() {
         let cfg = ChunkingModelConfig::default();
-        // Short sequence (N=2): C=1 avoids merge overhead.
+        // Short sequence (N=2): C=1 wins the throughput tie.
         let (c_short, _, _) = choose_chunk_factor(&[1, 1, 4], Some(2), Some(4), None, &cfg);
         assert_eq!(c_short, 1);
 

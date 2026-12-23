@@ -252,7 +252,7 @@ fn bench_lowering_and_verify_pmu_scan_packing() {
         let dec = &last_report.decisions[0];
         if seq_hint.is_none() {
             assert_eq!(dec.chosen_chunks, 1);
-            assert!(dec.estimated_cycles.is_none());
+            assert!(dec.estimated_ii.is_none());
         }
         if dec.feedback_buffer {
             assert_eq!(
@@ -1153,6 +1153,32 @@ fn verify_numerics_and_bench_e2e_cycles() {
 }
 
 #[test]
+fn steady_state_stops_at_the_first_saturating_factor() {
+    let cfg = ChunkingModelConfig::default();
+    let choose = |n, t_ff| choose_chunk_factor(&[1], Some(n), Some(t_ff), Some(true), &cfg);
+
+    // L=21. Both 32 and 64 hide the loop on a long stream. The old
+    // sum of stage latencies preferred C=16 at N=1024.
+    for n in [1024, 4096] {
+        let (c, _, report) = choose(n, 1);
+        assert_eq!(c, 32);
+        assert_eq!(report.estimated_ii, Some(1.0));
+    }
+    // With a slower producer there is no benefit from C > 8.
+    let (c, _, report) = choose(1024, 3);
+    assert_eq!(c, 8);
+    assert_eq!(report.estimated_ii, Some(3.0));
+    // At N=256 the serial merge would limit C=32 to II=2.625.
+    let (c, _, report) = choose(256, 1);
+    assert_eq!(c, 16);
+    assert_eq!(report.estimated_ii, Some(21.0 / 16.0));
+    // Search all divisors, including non-powers of two.
+    assert_eq!(choose(21 * 64, 1).0, 21);
+    assert_eq!(choose(4096, 21).0, 1);
+    assert_eq!(choose(0, 1).2.estimated_ii, None);
+}
+
+#[test]
 fn choose_only_equal_length_contexts() {
     let cfg = ChunkingModelConfig::default();
     // Coupled states use buffered feedback in the production pass.
@@ -1167,7 +1193,7 @@ fn choose_only_equal_length_contexts() {
     assert_eq!(choose(Some(127)).0, 1);
     let (c, _, decision) = choose(None);
     assert_eq!(c, 1);
-    assert!(decision.estimated_cycles.is_none());
+    assert!(decision.estimated_ii.is_none());
 }
 
 // ============================================================================

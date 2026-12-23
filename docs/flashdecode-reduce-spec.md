@@ -93,13 +93,29 @@ then a serial epilogue merges the C partials using the same body. Explicit
 runtime counters and order-sensitive reductions use C = 1. KV padding
 alignment in the attention builder does not select C.
 
-The scheduler scores the recurrence as `N × max(Tff, L/C)`. For C > 1 it adds
-`17 + C × max(L, 2F)` cycles because each serial merge depends on its predecessor.
-F is the largest physical tile count of a state field. Tff estimates the
-feed-forward interval and defaults to F. L estimates the feedback round trip
-at 17 cycles without a carry buffer or 21 with one. Ties favor the smaller C.
-A direct single-tile add or max can use Accum, so Auto keeps C=1 in those cases.
-Explicit factors take precedence.
+Auto minimizes **steady-state initiation interval (II)** in cycles per
+logical input step. For each legal divisor C of the static length N, the
+compiler models three stages that can work on different invocations at once.
+
+| Stage | Cycles per logical step |
+| --- | --- |
+| Feed-forward producer | Tff, defaulting to the largest state tile count F |
+| Local feedback | L / C |
+| Serial merge | 0 at C=1, otherwise C × max(L, 2F) / N |
+
+The score is the **maximum** of these three intervals. The compiler visits
+divisors in ascending order, keeps the smaller C on ties and stops when the
+score reaches Tff. With a one-cycle producer, the first feasible II=1 wins.
+The model uses L=17 cycles without a carry buffer or 21 with one. It uses
+the body round trip as a proxy for the dependent merge and excludes one-time
+fill and drain costs. A direct single-tile add or max can use Accum, so Auto
+keeps C=1 in those cases. Explicit factors take precedence.
+
+PnR prints `estimated_ii_cycles_per_step` for modeled choices. This estimate
+precedes placement. In particular it cannot see contention on the eventual
+physical links. The former additive model preferred C=16 at N=1,024 with
+F=1 and buffered feedback. The new scores at C=16, 32 and 64 are 1.3125,
+1 and 1.3125 cycles per step respectively, so Auto selects C=32.
 
 At C = 1, a static single-field add or single-tile max can lower to Accum.
 The coupled FlashDecode body
@@ -166,7 +182,125 @@ These are control and transport measurements. Numerical checks use the
 traced STeP maps against dense attention and separate Rust dataflow tests.
 The standalone step_perf simulator requires its own parser migration.
 
-### Placed Bluesim execution cycles
+### Steady-state II on long FlashDecode inputs
+
+**Lower II means higher throughput.** A step here consumes a score tile and a
+value tile for one KV block. Each invocation reduces N such blocks and writes
+one normalized result. Timing starts at tensor I/O for precomputed scores and
+V and includes the local reduction, merge and normalization. QK, cache updates,
+other shards and the rest of the model are outside this fixture.
+
+| Blocks N | C | Predicted Auto II | Local loop II range | Output cycles per block | Cycles for the batch |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 256 | 4 | | 5.000 | 5.000 | 11,804 |
+| 256 | 8 | | 2.995–3.000 | 3.000 | 7,805 |
+| 256 | **16 (Auto)** | 1.3125 | 3.000–3.004 | 2.997 | 8,147 |
+| 256 | 32 | | 2.641–7.137 | 5.500 | 13,429 |
+| 1,024 | 8 | | 3.000–3.004 | 2.999 | 13,944 |
+| 1,024 | 16 | | 2.996–3.000 | 2.999 | 14,289 |
+| 1,024 | **32 (Auto)** | 1.000 | 2.996–3.000 | 2.998 | 14,993 |
+| 1,024 | 64 | | 2.994–3.000 | 4.154 | 20,052 |
+
+- **Local loop II** measures the central half of the blocks inside each invocation.
+  For each of the three local Select feedback ports, average the observed
+  cycles per update over the interior invocations. The range spans those three
+  means. Buffering and backpressure can make them differ.
+- **Output cycles per block** divides the mean gap between completed output
+  tiles by N. For N=256 the window spans invocations 3–7 of eight. For N=1,024
+  it spans 2–4 of four. These are finite samples. Differences of a few
+  thousandths around 3 are within the variation of the measured intervals.
+- **Placement limits throughput.** The broadcast at (1,2) sends three data
+  flits per block over the same directed XY link to (2,2). For N=1,024 the
+  trace contains 12,288 such flits for 4,096 blocks. The link carries one flit per
+  cycle. C=8 already reaches approximately three cycles per block here.
+  Increasing C to 32 can hide more loop latency but cannot raise link capacity.
+  The isolated `ReducePMUPipelineBench` reaches II=1 per feedback update without
+  this traffic or the serial merge.
+
+The same trade-off appears at N=256. C=32 produces 32 partials per result.
+Two merge feedback paths accept a partial every 44 cycles. Their 1,408-cycle
+service interval limits output to 5.5 cycles per block. At C=16 the corresponding
+704 cycles fit under the roughly 768 cycles needed to stream 256 blocks.
+
+### Initiation interval for repeated 32-step invocations
+
+Each entry is the measured mean interval in **cycles per invocation**, rounded
+to whole cycles. A start is the cycle when every input stream has injected
+its first tile for that invocation. A completion is the acknowledgement
+at the output I/O port, using the last prefix for Scan. The two rates agree
+to the precision shown in the stated windows.
+
+| Operation | C=1 | C=2 | C=4 | C=8 | C=16 | Auto C | Auto cycles per step |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sum | 35 | 368 | 184 | 172 | 338 | 1 | 1.094 |
+| Max | 32 | 368 | 184 | 172 | 338 | 1 | 1.000 |
+| Product | 672 | 368 | 184 | 172 | 338 | 4 | 5.750 |
+| Sum and max | 640 | 320 | 192 | 352 | 704 | 4 | 6.000 |
+| Local FlashDecode | 640 | 320 | 192 | 352 | 704 | 4 | 6.000 |
+| Add Scan | 672 | 320 | 160 | 80 | 48 | 1 | 21.000 |
+
+The default measurement spans invocations 17–37 of 40. Explicit Scan factors
+above one compute independent strided prefixes. The model ties C=4 and C=8
+for Product. C=8 sustains a higher measured rate on this placement.
+
+**FlashDecode at C=4 needs a longer run.** The 40-invocation trace shows
+160 cycles between starts and 176 between completions. Buffers absorb the
+difference. With 256 invocations, both intervals settle at **192 cycles**
+over invocations 225–245. At that point two serial feedback paths show
+three 44-cycle gaps and a 60-cycle gap per result. Dividing the original
+eight-invocation total of 3,009 by eight would instead include startup and
+drain overhead.
+
+At N=32 and C=32 each local context processes just one block. A single
+context then merges all 32 partials, with a measured output interval of
+**1,408 cycles**. This case illustrates why a one-cycle isolated PMU update
+does not guarantee one completed KV block per cycle in the placed graph.
+
+### Reproducing the interval measurements
+
+Run the static fixtures with real generator metadata and the same Bluesim
+settings as above. The default 30,000-cycle limit covers most cases.
+The commands below increase it for the longer runs.
+
+```sh
+python scripts/benchmark_reductions.py --case flash --steps 256 --batch 8 \
+    --ii-window 3 7 --output /tmp/reduce-256-auto
+python scripts/benchmark_reductions.py --case flash --steps 1024 --batch 4 \
+    --ii-window 2 4 --output /tmp/reduce-1024-auto
+for c in 4 8 16 32; do
+    python scripts/benchmark_reductions.py --case flash --steps 256 --batch 8 \
+        --chunk-factor "$c" --ii-window 3 7 --output "/tmp/reduce-256-$c"
+done
+for c in 8 16 32 64; do
+    python scripts/benchmark_reductions.py --case flash --steps 1024 --batch 4 \
+        --chunk-factor "$c" --ii-window 2 4 --output "/tmp/reduce-1024-$c"
+done
+for c in 1 2 4 8 16; do
+    python scripts/benchmark_reductions.py --batch 40 --ii-window 17 37 \
+        --chunk-factor "$c" --output "/tmp/reduce-ii-$c" \
+        --case sum --case max --case prod --case sum+max --case flash --case scan
+done
+python scripts/benchmark_reductions.py --case flash --batch 128 \
+    --ii-window 97 117 --output /tmp/reduce-ii-auto
+python scripts/benchmark_reductions.py --case flash --batch 256 \
+    --ii-window 225 245 --max-cycles 55000 --output /tmp/reduce-ii-long
+python scripts/benchmark_reductions.py --case flash --batch 40 --chunk-factor 32 \
+    --ii-window 17 37 --max-cycles 68000 --output /tmp/reduce-ii-32
+python -m pytest -q tests/test_reduction_ii.py
+```
+
+The `ii` object in `summary.json` includes all invocation timestamps and the
+mean, minimum and maximum gaps in the selected window. Endpoints are one-based
+and inclusive. For example, 17 through 37 gives 20 differences. Window choice
+is explicit so the trace can be checked for warm-up, buffering and drain.
+
+The parser finds tensor I/O coordinates and port numbers in `PackedConfigs.bsv`.
+It counts only data tiles at the corresponding injection and acknowledgement
+sites in `VCInterconnect.bsv`. It checks tile counts on every tensor port.
+The trace requires `DEBUG_INTERCONNECT` enabled. The variable-length masked
+fixture has no fixed work per invocation and is excluded from this metric.
+
+### Total execution cycles per batch in placed Bluesim
 
 Each static case runs eight invocations of 32 steps with 16×16 tiles on
 `monolithic-n2-1x1`. Auto is a separate run with the field absent.
@@ -182,7 +316,7 @@ The last column reports the compiler's choice and the measured cycles.
 | Add Scan | 5,460 | 3,740 | 2,462 | 1,827 | 1,588 | 1 / 5,460 |
 
 The local FlashDecode case starts with scores and V and ends at normalization.
-The revised model selects C=4, giving a 2.15× speedup over C=1 and 2.37×
+For 32 blocks, Auto selects C=4, giving a 2.15× speedup over C=1 and 2.37×
 over the previous choice of C=16 on the same corrected hardware. The compiler
 reserves three PMU feedback loops. The number of consumed final ports rises
 from two at C=1 to five with the serial merge. Product still benefits from

@@ -18,6 +18,7 @@ sys.path[:0] = [str(ROOT / sub) for sub in
 
 from programs.masked_flash_decode import build_graph as masked_attention
 from programs.reduce_flash_decode import build_flashdecode_reduce_tail
+from reduction_ii import measure_intervals
 from rewrite.broadcast import infer_broadcast
 from run_flow import ChipletConfig, stage_elasticy
 from sim.hwsim_ser import HWSimConfig, serialize
@@ -111,12 +112,16 @@ def measure(case, args):
         runs = directory / "hwsim/dam"
         previous = set(runs.glob("run-*"))
         ok, output = stage_elasticy(directory, chiplets=chip, backend="dam",
-                                    dam_scalar_bits=4, dam_opt_level=0, dam_max_cycles=30000)
+                                    dam_scalar_bits=4, dam_opt_level=0, dam_max_cycles=args.max_cycles)
         if not ok:
             raise RuntimeError(f"Bluesim did not complete, see {output or compiler}")
         run, = set(runs.glob("run-*")) - previous
         hardware = json.loads((run / "report.json").read_text())
         report.update(cycles=hardware["execution_cycles"], quiet=hardware["observed_quiet_cycles"])
+        if args.ii_window and case != "masked":
+            with (run / "chip_0.log").open() as trace:
+                report["ii"] = measure_intervals(config, trace, case, args.batch, args.steps,
+                                                 *args.ii_window, chunks=report["chunks"])
     return report
 
 
@@ -129,10 +134,19 @@ def main():
     parser.add_argument("--batch", type=int, default=8)
     parser.add_argument("--output", type=Path, default=ROOT / "example/out/reductions")
     parser.add_argument("--pnr", type=Path, default=ROOT / "compiler/target/release/pnr")
+    parser.add_argument("--max-cycles", type=int, default=30000,
+                        help="Bluesim cycle limit per case, including long II measurements.")
+    parser.add_argument("--ii-window", type=int, nargs=2, metavar=("FIRST", "LAST"),
+                        help="Measure input and output spacing for static cases over inclusive "
+                             "one-based invocation numbers. The masked case has variable lengths.")
     parser.add_argument("--compile-only", action="store_true")
     args = parser.parse_args()
-    if min(args.steps, args.batch) < 1:
-        parser.error("steps and batch must be positive")
+    if min(args.steps, args.batch, args.max_cycles) < 1:
+        parser.error("steps, batch and max-cycles must be positive")
+    if args.ii_window:
+        first, last = args.ii_window
+        if args.compile_only or not 1 <= first < last <= args.batch or set(args.case or ()) == {"masked"}:
+            parser.error("--ii-window needs a static simulation with 1 <= FIRST < LAST <= batch")
     if args.chunk_factor is not None:
         if not 1 <= args.chunk_factor <= 255 or args.steps % args.chunk_factor:
             parser.error("--chunk-factor must be in [1,255] and divide --steps")
