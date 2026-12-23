@@ -531,7 +531,7 @@ module mkBSV_PMU#(
             rg_bank_init_wait <= rg_bank_init_wait + 1;
         Bool has_replay_mode_in = ooo_ag.fifo_replay_active() && ooo_ag.ch_io_has_beat();
         Bool mode_store_busy = rg_mode_cfg.active && !rg_small_ready
-            && (isValid(w_ext_mode_data_in.wget) || has_replay_mode_in || isValid(rg_open_page));
+            && (cfg_setup_busy || isValid(w_ext_mode_data_in.wget) || has_replay_mode_in || isValid(rg_open_page));
         ooo_ag.set_regular_mode_pressure(mode_store_busy);
         ooo_ag.set_prefetch_reserve_cfg(pack(defaultPrefetchReserveCfg()));
         bank_srv.offchip_read_credit_grant(w_oc_rd_grant);
@@ -1165,6 +1165,29 @@ module mkBSV_PMU#(
                 rg_small_alloc_rem <= rg_small_alloc_rem - 1;
                 if (nxt_leased >= 4)
                     rg_small_ready <= True;
+            end
+        end else begin
+            // If local SRAM was exhausted by concurrent neighbor spill before SmallPool
+            // finished leasing:
+            //  - If rg_small_ready is already True (stream already active with >=4 pages),
+            //    simply stop background leasing without touching wag/rag!
+            //  - If !rg_small_ready (still in config_busy()), abort SmallPool cleanly so
+            //    SynthBSV_PMU.finish_config_apply can never deadlock.
+            VSCIOStatusSnap io_snap = unpack(vsc.portIO.io_status_snap());
+            if (bank_init_done && io_snap.free_sram_sets == 0) begin
+                rg_small_alloc_rem <= 0;
+                if (!rg_small_ready) begin
+                    PMUModeConfig mc = rg_mode_cfg;
+                    mc.small_enabled = False;
+                    rg_mode_cfg <= mc;
+                    wag.reconfigure(pack(mc));
+                    rag.reconfigure(pack(mc));
+                    if (rg_small_leased_cnt != 0) begin
+                        rg_small_release_tgt <= 0;
+                        rg_small_settle_cnt  <= 0;
+                        rg_small_releasing   <= True;
+                    end
+                end
             end
         end
     endrule
