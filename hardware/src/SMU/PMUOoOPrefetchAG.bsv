@@ -225,7 +225,7 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
     Reg#(FrameOffset)          rg_read_off         <- mkConfigReg(0);
     Reg#(Bool)                 rg_read_page_loaded <- mkConfigReg(False);
     Reg#(Bool)                 rg_read_need_next   <- mkConfigReg(False);
-    Reg#(Bool)                 rg_ftr_wait         <- mkConfigReg(False);
+    Reg#(Bool)                 rg_ftr_wait[2]      <- mkCReg(2, False);
     Reg#(Bool)                 rg_chain_inflight   <- mkConfigReg(False);
     Reg#(UInt#(32))            rg_read_issued      <- mkConfigReg(0);
     Reg#(UInt#(32))            rg_read_released[2] <- mkCReg(2, 0);
@@ -330,6 +330,7 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
         end else if (vsc_ftr_rsp_q.notEmpty) begin
             PageFooterRsp frsp = unpack(vsc_ftr_rsp_q.first);
             vsc_ftr_rsp_q.deq;
+            rg_ftr_wait[1] <= False;
             if (frsp.footer.has_link) begin
                 IoTlbIdx fh = ioTlbHash(frsp.page);
                 nxt_fwd_valid = setIoTlbBit(nxt_fwd_valid, fh);
@@ -568,7 +569,7 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                 rg_read_off         <= 0;
                 rg_read_page_loaded <= False;
                 rg_read_need_next   <= False;
-                rg_ftr_wait         <= False;
+                rg_ftr_wait[0]      <= False;
                 rg_chain_inflight   <= False;
                 rg_read_issued      <= 0;
                 rg_read_released[1] <= 0;
@@ -618,14 +619,14 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                         rg_read_page      <= np;
                         rg_read_off       <= 0;
                         rg_read_need_next <= False;
-                        rg_ftr_wait       <= False;
+                        rg_ftr_wait[0]    <= False;
                     end else begin
                         // last_pg was NOT freed on retire by VSC; keep it in rg_read_page
                         // so rg_read_need_next safely resolves its future link or frees it on ctx_closed.
                         rg_read_page      <= last_pg;
                         rg_read_off       <= 7;
                         rg_read_need_next <= True;
-                        rg_ftr_wait       <= False;
+                        rg_ftr_wait[0]    <= False;
                     end
                 end else if (rg_chain_inflight) begin
                     // Waiting for donor-side chained burst final beat
@@ -639,17 +640,17 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                             rg_read_page      <= nxt_pg;
                             rg_read_off       <= 0;
                             rg_read_need_next <= False;
-                            rg_ftr_wait       <= False;
-                        end else if (!tlb_hit && !rg_ftr_wait && vsc_ftr_req_q.notFull) begin
+                            rg_ftr_wait[0]    <= False;
+                        end else if (!tlb_hit && !rg_ftr_wait[0] && vsc_ftr_req_q.notFull) begin
                             vsc_ftr_req_q.enq(cur_pg);
-                            rg_ftr_wait <= True;
+                            rg_ftr_wait[0] <= True;
                         end
                     end else if (ctx_closed[rctx] && page_free_after_rel_q.notFull) begin
                         // Stream ended cleanly on an exact 8-tile page boundary!
                         do_pfrel_enq      = True;
                         pfrel_val         = tuple2(rg_read_issued, cur_pg);
                         rg_read_need_next <= False;
-                        rg_ftr_wait       <= False;
+                        rg_ftr_wait[0]    <= False;
                     end
                 end else if ((rg_read_issued < rctx_tiles)
                              && (rg_read_off == 0)
@@ -682,14 +683,15 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                     rg_read_page_loaded <= True;
                     rg_read_issued      <= rg_read_issued + 1;
 
-                    // Early local footer prefetch: on a local Link-TLB miss at offset 0 (when more pages remain),
+                    // Early local footer prefetch: on a local Link-TLB miss at offset 0 (when next page is already linked),
                     // request cur_pg's footer 7 cycles early so it arrives before offset 7 -> 0-cycle bubble!
-                    if (rg_read_off == 0 && !tlb_hit && !rg_ftr_wait
+                    if (rg_read_off == 0 && !tlb_hit && !rg_ftr_wait[0]
                         && isLocalPageHandle(cur_pg, rg_ox, rg_oy)
-                        && (rg_read_issued + 8 < rctx_tiles)
+                        && (ctx_closed[rctx] ? (rg_read_issued + 8 < rctx_tiles)
+                                             : (rg_read_issued + 16 <= rctx_tiles))
                         && vsc_ftr_req_q.notFull) begin
                         vsc_ftr_req_q.enq(cur_pg);
-                        rg_ftr_wait <= True;
+                        rg_ftr_wait[0] <= True;
                     end
 
                     if (rg_read_off == 7) begin
@@ -701,7 +703,7 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                             rg_read_page      <= nxt_pg;
                             rg_read_off       <= 0;
                             rg_read_need_next <= False;
-                            rg_ftr_wait       <= False;
+                            rg_ftr_wait[0]    <= False;
                         end else begin
                             rg_read_page      <= cur_pg;
                             rg_read_need_next <= True;
