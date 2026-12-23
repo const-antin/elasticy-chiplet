@@ -44,9 +44,9 @@ in a separate scope. Current bodies support unary and binary maps.
 | Property | Scan | Reduce |
 | --- | --- | --- |
 | State | One tile, one or two streamed operands | One state per aligned input |
-| Output | Prefix stream with ordered updates | Final tuple over the innermost rank axes |
+| Output | One ordered prefix stream by default | Final tuple over the innermost rank axes |
 | Count | Explicit counter | Static extent or explicit counter |
-| Reordering | Preserves order | Requires declared associativity and commutativity for interleaving |
+| Reordering | Explicit C>1 requests strided prefixes | Requires declared associativity and commutativity for interleaving |
 
 Both operators use `from_body(graph, inputs, body, init, ...)`. The original
 Scan constructor still translates its fold functions into an iteration.
@@ -93,7 +93,16 @@ then a serial epilogue merges the C partials using the same body. Explicit
 runtime counters and order-sensitive reductions use C = 1. KV padding
 alignment in the attention builder does not select C.
 
-At C = 1, a static single-field add or single-tile max can lower to Accum. The coupled FlashDecode body
+The scheduler scores the recurrence as `N × max(Tff, L/C)`. For C > 1 it adds
+`17 + C × max(L, 2F)` cycles because each serial merge depends on its predecessor.
+F is the largest physical tile count of a state field. Tff estimates the
+feed-forward interval and defaults to F. L estimates the feedback round trip
+at 17 cycles without a carry buffer or 21 with one. Ties favor the smaller C.
+A direct single-tile add or max can use Accum, so Auto keeps C=1 in those cases.
+Explicit factors take precedence.
+
+At C = 1, a static single-field add or single-tile max can lower to Accum.
+The coupled FlashDecode body
 uses Select feedback rings, maps, broadcasts and optional carry buffers.
 A consumed final port uses emit_final. An unused maximum still participates
 in the recurrence. Local final results need no TakeLast filter.
@@ -127,7 +136,7 @@ python scripts/benchmark_reductions.py --compile-only
 export BSC="$(command -v fastbsc)"
 export DAM_BUILD_JOBS=8
 python scripts/benchmark_reductions.py --output /tmp/reduce-auto
-for c in 2 4 8; do
+for c in 2 4 8 16; do
     python scripts/benchmark_reductions.py --chunk-factor "$c" --output "/tmp/reduce-$c" \
         --case sum --case max --case prod --case sum+max --case flash --case scan
 done
@@ -156,3 +165,33 @@ pass by default when the checkout path contains spaces.
 These are control and transport measurements. Numerical checks use the
 traced STeP maps against dense attention and separate Rust dataflow tests.
 The standalone step_perf simulator requires its own parser migration.
+
+### Placed Bluesim execution cycles
+
+Each static case runs eight invocations of 32 steps with 16×16 tiles on
+`monolithic-n2-1x1`. Auto is a separate run with the field absent.
+The last column reports the compiler's choice and the measured cycles.
+
+| Operation | C=1 | C=2 | C=4 | C=8 | C=16 | Auto (C / cycles) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Sum | 1,440 | 3,072 | 1,644 | 1,582 | 2,868 | 1 / 1,440 |
+| Max | 1,422 | 3,072 | 1,644 | 1,582 | 2,868 | 1 / 1,422 |
+| Product | 5,460 | 3,072 | 1,644 | 1,582 | 2,868 | 4 / 1,644 |
+| Sum and max | 6,319 | 3,826 | 2,765 | 4,092 | 6,868 | 4 / 2,765 |
+| Local FlashDecode | 6,477 | 4,035 | 3,009 | 4,336 | 7,134 | 4 / 3,009 |
+| Add Scan | 5,460 | 3,740 | 2,462 | 1,827 | 1,588 | 1 / 5,460 |
+
+The local FlashDecode case starts with scores and V and ends at normalization.
+The revised model selects C=4, giving a 2.15× speedup over C=1 and 2.37×
+over the previous choice of C=16 on the same corrected hardware. The compiler
+reserves three PMU feedback loops. The number of consumed final ports rises
+from two at C=1 to five with the serial merge. Product still benefits from
+an explicit C=8, which saves 62 cycles over Auto.
+
+For Scan, C>1 computes independent strided prefixes and changes the result.
+Only C=1 and Auto compute a single ordered prefix in this table.
+
+The separate masked Q/K/V test on `monolithic-n4-1x1` completed in **2,572
+cycles** with 29 instructions, cache traffic, two heads of width 16 and
+runtime lengths 1, 17 and 33. It kept C=1 and emitted two final streams.
+Its graph, workload and fabric differ from the static table.

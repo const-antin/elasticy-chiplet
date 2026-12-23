@@ -1157,6 +1157,12 @@ fn choose_only_equal_length_contexts() {
     let cfg = ChunkingModelConfig::default();
     // Coupled states use buffered feedback in the production pass.
     let choose = |n| choose_chunk_factor(&[1, 1, 4], n, Some(4), Some(true), &cfg);
+    // The epilogue is a serial feedback loop. With 32 inputs the model
+    // ties C=4 and C=8, so the smaller context count wins.
+    for buffered in [false, true] {
+        let (c, _, _) = choose_chunk_factor(&[1], Some(32), None, Some(buffered), &cfg);
+        assert_eq!(c, 4);
+    }
     assert_eq!(choose(Some(128)).0, 8);
     assert_eq!(choose(Some(127)).0, 1);
     let (c, _, decision) = choose(None);
@@ -1227,6 +1233,42 @@ fn unary_binary_combine(op: fn(BaseOp, BaseOp) -> Operation) -> IterationBody {
     let out = append_map(&mut p, op(var(0), var(1)), vec![a, b]);
     p.outputs = vec![out];
     p
+}
+
+#[test]
+fn automatic_accum_keeps_an_explicit_interleaving_override() {
+    for (body, seed) in [
+        (unary_binary_combine(Operation::Add), 0.0),
+        (unary_binary_combine(Operation::Max), SOFTMAX_MAX_NEUTRAL),
+    ] {
+        for (request, expected) in [(ReduceChunking::Auto, 1), (ReduceChunking::Static(4), 4)] {
+            let ctr = ChannelID::new();
+            let literal = nodes::Literal::new_with_count(
+                IrTile::from_scalar(Scalar::U32(32)),
+                ctr,
+                [SymTileDim::Static(1), SymTileDim::Static(1)],
+                1,
+            );
+            let mut r = nodes::Reduce::new_temporal(
+                vec![ChannelID::new()],
+                vec![ChannelID::new()],
+                Some(ctr),
+                body.clone(),
+                vec![Scalar::FP32(seed)],
+                vec![Some([SymTileDim::Static(16), SymTileDim::Static(16)])],
+                1,
+            );
+            r.seq_tiles_hint = Some(32);
+            r.chunking = request;
+            let (graph, report) = lower_reduces(vec![Box::new(literal), Box::new(r)], 16);
+            assert_eq!(report.decisions[0].chosen_chunks, expected);
+            assert_eq!(graph.iter().any(|n| n.as_any().is::<nodes::Accum>()), expected == 1);
+            assert_eq!(
+                graph.iter().filter(|n| n.as_any().is::<nodes::Select>()).count(),
+                if expected == 1 { 0 } else { 2 },
+            );
+        }
+    }
 }
 
 fn affine_non_commutative_program() -> IterationBody {

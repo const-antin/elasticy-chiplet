@@ -126,7 +126,11 @@ pub fn choose_chunk_factor(
             let l = loop_lat(c) as f64;
             let t_step = (t_ff as f64).max(l / c as f64);
             let merge = if c > 1 {
-                (cfg.merge_fixed_latency + cfg.merge_cycles_per_tile * c * s_max) as f64
+                // The epilogue reuses the body with one logical context.
+                // Successive partials wait on the previous result, even if
+                // the input tiles themselves could arrive much faster.
+                let serial_ii = loop_lat(c).max(cfg.merge_cycles_per_tile * s_max);
+                (cfg.merge_fixed_latency + c * serial_ii) as f64
             } else {
                 0.0
             };
@@ -177,6 +181,21 @@ fn infer_field_tile_sizes(
         .collect()
 }
 
+/// Recognize the direct one-map reductions supported by Accum. Scheduling
+/// and lowering must agree on which bodies can bypass the feedback loop.
+fn supports_accum(r: &nodes::Reduce, single_tile: bool) -> bool {
+    let [map] = r.body.maps.as_slice() else { return false };
+    r.body.arity() == 1
+        && map.inputs == [r.body.states[0], r.body.elements[0]]
+        && r.body.outputs == [map.output]
+        && map.func.operations.len() == 1
+        && match &map.func.operations[0].0 {
+            Operation::Add(..) => true,
+            Operation::Max(..) => single_tile,
+            _ => false,
+        }
+}
+
 /// Pass 1: Resolve all [`ReduceChunking::Auto`] nodes into concrete static
 /// chunk factors and `feedback_buffer` decisions.
 pub fn choose_reduce_chunking(
@@ -207,8 +226,11 @@ pub fn choose_reduce_chunking(
         if r.body.arity() > 1 && r.feedback_buffer.is_none() {
             r.feedback_buffer = Some(true);
         }
+        // A direct single-tile Accum has no Select round trip to hide.
+        // Leave explicit multi-context requests intact for comparisons.
+        let direct = folds == [1] && supports_accum(r, true);
         if matches!(r.chunking, ReduceChunking::Auto)
-            && (!r.body.associative || !r.body.commutative)
+            && (direct || !r.body.associative || !r.body.commutative)
         {
             r.chunking = ReduceChunking::Static(1);
         }
@@ -568,34 +590,21 @@ pub fn lower_temporal_reduces(
         };
         let fb = r.feedback_buffer.unwrap_or(false);
 
-        // Fast path: trivial 1-field Add or single-tile Max with C == 1 -> existing Accum.
-        if chunks == 1 && r.ctr.map_or(true, |c| literal_producers.contains_key(&c)) {
-            if let [map] = r.body.maps.as_slice() {
-                let single_phys = tile_fold_count(&field_tiles[0], physical_tile_size) == 1;
-                if r.body.arity() == 1
-                    && map.inputs == [r.body.states[0], r.body.elements[0]]
-                    && r.body.outputs == [map.output]
-                    && map.func.operations.len() == 1
-                    && match &map.func.operations[0].0 {
-                        Operation::Add(..) => true,
-                        Operation::Max(..) => single_phys,
-                        _ => false,
-                    }
-                {
-                    let func = map.func.clone();
-                    let mut accum = nodes::Accum::new_with_tile_size(
-                        vec![r.inputs[0]],
-                        r.outputs[0],
-                        func,
-                        r.reduce_rank.max(1),
-                        r.neutral[0],
-                        field_tiles[0].clone(),
-                    );
-                    accum.meta = r.meta.clone();
-                    out_graph.push(Box::new(accum));
-                    continue;
-                }
-            }
+        if chunks == 1
+            && r.ctr.map_or(true, |c| literal_producers.contains_key(&c))
+            && supports_accum(r, tile_fold_count(&field_tiles[0], physical_tile_size) == 1)
+        {
+            let mut accum = nodes::Accum::new_with_tile_size(
+                vec![r.inputs[0]],
+                r.outputs[0],
+                r.body.maps[0].func.clone(),
+                r.reduce_rank.max(1),
+                r.neutral[0],
+                field_tiles[0].clone(),
+            );
+            accum.meta = r.meta.clone();
+            out_graph.push(Box::new(accum));
+            continue;
         }
 
         let ctr = r.ctr.unwrap_or_else(|| {
