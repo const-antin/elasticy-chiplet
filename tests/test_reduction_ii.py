@@ -46,13 +46,16 @@ def test_invalid_interval(case, first, last):
         measure_intervals("", [], case, 2, 1, first, last)
 
 
-def test_local_loop_rate_skips_merge_and_invocation_boundaries():
-    def loop(x, contexts):
+@pytest.mark.parametrize("case", ["flash", "flash-tuple", "flash-scan"])
+def test_local_loop_rate_skips_merge_and_invocation_boundaries(case):
+    def loop(x, contexts, trips):
         return ("tagged Tag_Select SelectConfig { feedback_input_idx: 1, "
-                + f"num_contexts: {contexts}" + " }, placement: tagged Valid Location{ "
+                + f"trip_count: {trips}, num_contexts: {contexts}" + " }, placement: tagged Valid Location{ "
                 + f"x: fromInteger({x}), y: fromInteger(0)" + " }, order_index: 0")
 
-    cfg = io(1) + io(2) + io(3, True) + loop(3, 1) + "".join(loop(x, 2) for x in (4, 5, 6))
+    cfg = io(1) + io(2) + io(3, True) + "order_index: 0"
+    cfg += "".join(loop(x, 4, 2) for x in (4, 5, 6))
+    cfg += "".join(loop(x, 1, 4) for x in (7, 8, 9))
     log = []
     for i, stride in enumerate((5, 2, 4)):
         start = i * 100
@@ -61,9 +64,16 @@ def test_local_loop_rate_skips_merge_and_invocation_boundaries():
                 log.append(tile(start + j, x))
             for x in (4, 5, 6):
                 log.append(tile(start + stride * j, x, True, 1))
-        log.append(tile(start + 50, 3, True, 1))
+        for j in range(4):
+            for x in (7, 8, 9):
+                log.append(tile(start + 40 + 5 * j, x, True, 1))
         log.append(tile(start + 60, 3, True))
-    result = measure_intervals(cfg, log, "flash", 3, 8, 1, 3, chunks=2)
+    result = measure_intervals(cfg, log, case, 3, 8, 1, 3, chunks=4)
+    assert result["output_cycles_per_step"] == 12.5
+    assert len(result["combine_cycles_per_partial"]) == 3
+    assert all(rate["mean"] == 5 for rate in result["combine_cycles_per_partial"].values())
+    with pytest.raises(ValueError, match="expected 12 data tiles, saw 11"):
+        measure_intervals(cfg, log[:-2] + log[-1:], case, 3, 8, 1, 3, chunks=4)
     assert result["input_cycles_per_step"]["mean"] == 1
     assert result["output_cycles"]["mean"] == 100
     assert len(result["feedback_cycles_per_step"]) == 3

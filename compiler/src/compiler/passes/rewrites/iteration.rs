@@ -15,7 +15,9 @@ pub(crate) fn emit_body(
     states: &[ChannelID],
     elements: &[ChannelID],
     outputs: &[ChannelID],
-    tiles: &[[SymTileDim; 2]],
+    state_tiles: &[[SymTileDim; 2]],
+    element_tiles: &[[SymTileDim; 2]],
+    buffer_shortcuts: bool,
     meta: &NodeMeta,
     emitted: &mut NodeVec,
 ) {
@@ -59,13 +61,12 @@ pub(crate) fn emit_body(
     let mut sizes = HashMap::new();
     let mut streamed = std::collections::HashSet::new();
     let mut sources = HashMap::new();
-    for (args, external) in [(&body.states, states), (&body.elements, elements)] {
-        for (i, (&edge, &src)) in args.iter().zip(external).enumerate() {
-            let size = if tiles.len() == 1 {
-                &tiles[0]
-            } else {
-                &tiles[i]
-            };
+    for (args, external, tiles) in [
+        (&body.states, states, state_tiles),
+        (&body.elements, elements, element_tiles),
+    ] {
+        assert_eq!(args.len(), tiles.len());
+        for ((&edge, &src), size) in args.iter().zip(external).zip(tiles) {
             sizes.insert(edge, size.clone());
             if taps[&edge].len() == 1 && !body.outputs.contains(&edge) {
                 sources.insert(edge, vec![src]);
@@ -77,12 +78,80 @@ pub(crate) fn emit_body(
     streamed.extend(body.elements.iter().copied());
     let mut ports = taps.clone();
     ports.extend(sources);
+    let mut paths = HashMap::<(ChannelID, ChannelID), usize>::new();
+    let mut early = std::collections::HashSet::new();
+    if buffer_shortcuts {
+        use crate::compiler::graph::function::Operation;
+        // A matrix branch has a separate MMU and a downstream Accum.
+        // Decouple the external side operand feeding the shorter state
+        // update, keeping the FIFO outside the feedback cycle.
+        let mut matrix = std::collections::HashSet::new();
+        for m in &body.maps {
+            if m.func
+                .operations
+                .iter()
+                .any(|(op, _)| matches!(op, Operation::Matmul(..) | Operation::MatmulT(..)))
+            {
+                matrix.insert(m.output);
+            }
+            if m.inputs.iter().any(|x| matrix.contains(x)) {
+                for arm in body.maps.iter().filter(|a| {
+                    m.inputs.contains(&a.output) && a.inputs.iter().any(|x| body.states.contains(x))
+                }) {
+                    early.insert(arm.output);
+                }
+            }
+        }
+        for &arg in &body.elements {
+            paths.insert((arg, arg), 0);
+            for m in &body.maps {
+                if let Some(depth) = m
+                    .inputs
+                    .iter()
+                    .filter_map(|&e| paths.get(&(arg, e)))
+                    .max()
+                    .copied()
+                {
+                    paths.insert((arg, m.output), depth + 1);
+                }
+            }
+        }
+    }
     for m in &body.maps {
-        let inputs = m
+        let mut inputs: Vec<_> = m
             .inputs
             .iter()
             .map(|e| ports.get_mut(e).unwrap().remove(0))
             .collect();
+        // An operand used both directly and via a longer path can exhaust
+        // the fork's credits before its partner reaches the reconvergence.
+        for (&arg, input) in m.inputs.iter().zip(&mut inputs) {
+            if paths.get(&(arg, m.output)).copied().unwrap_or(0) >= 3
+                || (early.contains(&m.output)
+                    && !body.states.contains(&arg)
+                    && taps[&arg].len() > 1)
+            {
+                let read = ChannelID::new();
+                let token = ChannelID::new();
+                let mut fifo = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+                    vec![*input],
+                    vec![token],
+                    vec![token],
+                    vec![read],
+                    1,
+                    vec![],
+                    false,
+                    None,
+                    nodes::next_id(),
+                    sizes[&arg].clone(),
+                );
+                fifo.passthrough = true;
+                fifo.storage_limit = Some(0x8000_0000 | 64);
+                fifo.meta = meta.clone();
+                emitted.push(Box::new(fifo));
+                *input = read;
+            }
+        }
         let size = m.tile_size.clone().unwrap_or_else(|| {
             let mut size = sizes[&m.inputs[0]].clone();
             for e in &m.inputs[1..] {

@@ -5703,8 +5703,12 @@ pub struct Reduce {
     pub outputs: Vec<EdgeID>,
     /// Optional per-invocation trip-count stream (un-chunked logical length).
     pub ctr: Option<EdgeID>,
-    /// Generic combine graph `(a, b) -> c`.
+    /// Local fold over possibly heterogeneous input streams.
     pub body: IterationBody,
+    /// Optional closed reduction over partial states. Defaults to the fold.
+    pub combine: Option<IterationBody>,
+    /// Fold input shapes. Empty for closed reductions constructed directly in Rust.
+    pub input_tile_sizes: Vec<[SymTileDim; 2]>,
     /// Scalar neutral initializer per state field (`len == arity`).
     pub neutral: Vec<Scalar>,
     /// Optional per-field logical tile sizes (inferred from producers when absent).
@@ -5712,7 +5716,7 @@ pub struct Reduce {
     /// Number of innermost stream axes reduced away (default 1).
     pub reduce_rank: usize,
     pub chunking: ReduceChunking,
-    /// Optional expected logical KV-tile count hint for auto-chunking cost model.
+    /// Static logical step count used by the chunking model.
     pub seq_tiles_hint: Option<usize>,
     /// Optional feed-forward interval hint (cycles per logical step).
     pub feedforward_cycles_hint: Option<usize>,
@@ -5736,7 +5740,7 @@ impl Reduce {
         field_tile_sizes: Vec<Option<[SymTileDim; 2]>>,
         reduce_rank: usize,
     ) -> Self {
-        assert_eq!(inputs.len(), body.arity());
+        assert_eq!(inputs.len(), body.elements.len());
         assert_eq!(outputs.len(), body.arity());
         assert_eq!(neutral.len(), body.arity());
         assert_eq!(field_tile_sizes.len(), body.arity());
@@ -5746,6 +5750,8 @@ impl Reduce {
             outputs,
             ctr,
             body,
+            combine: None,
+            input_tile_sizes: Vec::new(),
             neutral,
             field_tile_sizes,
             reduce_rank,

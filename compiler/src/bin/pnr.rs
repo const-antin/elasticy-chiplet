@@ -123,9 +123,10 @@ fn run_pipeline(
         }
         for decision in &reduce_report.decisions {
             println!(
-                "Reduce {}: C={} max_field_tiles={} feedback_buffer={} estimated_ii_cycles_per_step={:?}",
+                "Reduce {}: C={} max_field_tiles={} feedback_buffer={} estimated_ii_cycles_per_step={:?} fold_cycles={} combine_cycles={} feedforward_ii={}",
                 decision.node_id, decision.chosen_chunks, decision.max_state_tiles,
-                decision.feedback_buffer, decision.estimated_ii,
+                decision.feedback_buffer, decision.estimated_ii, decision.fold_cycles,
+                decision.combine_cycles, decision.feedforward_cycles,
             );
         }
         nodes = lowered_nodes;

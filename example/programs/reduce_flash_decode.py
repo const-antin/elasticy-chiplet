@@ -7,7 +7,9 @@ from networkx import MultiDiGraph
 from step_py.functions import map_fn
 from step_py.ops import BinaryMap, Reduce, Scan, StreamRef, TakeLast, UnaryMap
 
-from step_py.kernels.online_softmax import SOFTMAX_INIT, merge_partials, reduce_blocks, softmax_merge
+from step_py.kernels.online_softmax import (
+    SOFTMAX_INIT, merge_partials, reduce_block_partials, reduce_blocks, softmax_merge,
+)
 
 
 def build_flashdecode_reduce_tail(
@@ -21,9 +23,11 @@ def build_flashdecode_reduce_tail(
     group_id_norm: int = 3,
     compute_bw: int = 256,
     chunk_factor: Optional[int] = None,
+    tuple_baseline: bool = False,
 ) -> Union[StreamRef, Tuple[StreamRef, StreamRef, StreamRef]]:
-    """Feed-forward per-block `(m_j, l_j, O_j)` followed by one `Reduce`."""
-    m_out, l_out, o_out = reduce_blocks(
+    """Fold scores and V directly, or benchmark precomputed block summaries."""
+    reduce = reduce_block_partials if tuple_baseline else reduce_blocks
+    m_out, l_out, o_out = reduce(
         graph, scores, values, seq_len_tiles, group_id=group_id_attn, compute_bw=compute_bw,
         chunk_factor=chunk_factor,
     )

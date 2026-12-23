@@ -416,9 +416,32 @@ fn parse_to_nodes_graph_inner(
 use crate::compiler::graph::nodes::{IterationBody, Reduce, ReduceChunking};
 use std::collections::HashMap;
 
+type BodyTypes = Vec<Option<step_perf_ir_proto::DataType>>;
+
+fn reduction_types(it: &step_perf_ir_proto::Iteration) -> (BodyTypes, BodyTypes) {
+    use step_perf_ir_proto::operation::OpType;
+    let dtype = |id| {
+        let op = it.body_ops.iter().find(|op| op.id == id).expect("missing body value");
+        let ty = match op.op_type.as_ref().unwrap() {
+            OpType::IterationBodyArg(arg) => &arg.dtype,
+            OpType::Unarymap(map) => &map.dtype_b,
+            OpType::Binarymap(map) => &map.dtype_out,
+            _ => panic!("unsupported Reduce body value"),
+        };
+        assert!(ty.is_some(), "untyped Reduce body value");
+        ty.clone()
+    };
+    let states = it.states.iter().map(|state| {
+        let ty = dtype(state.body_state_in_id);
+        assert_eq!(ty, dtype(state.body_state_out_id), "fold must preserve state types");
+        ty
+    }).collect();
+    let elements = it.inputs.iter().map(|x| dtype(x.body_arg_id)).collect();
+    (states, elements)
+}
+
 fn parse_iteration(
     it: &step_perf_ir_proto::Iteration,
-    input_count: usize,
     associative: bool,
     commutative: bool,
 ) -> IterationBody {
@@ -450,7 +473,6 @@ fn parse_iteration(
     let elements: Vec<_> = it
         .inputs
         .iter()
-        .take(input_count)
         .map(|x| {
             assert!(args.remove(&x.body_arg_id), "invalid element binding");
             edges[&(x.body_arg_id, 0)]
@@ -2805,23 +2827,31 @@ fn parse_scope(
             Some(step_perf_ir_proto::operation::OpType::IterationBodyArg(_)) =>
                 panic!("iteration argument outside a body"),
             Some(step_perf_ir_proto::operation::OpType::Reduce(red)) => {
-                let it = red.iteration.as_ref().expect("missing Reduce body");
+                let it = red.fold.as_ref().expect("missing Reduce fold");
                 assert!(red.associative);
-                let body = parse_iteration(it, it.states.len(), red.associative, red.commutative);
+                let body = parse_iteration(it, red.associative, red.commutative);
                 let n = body.arity();
-                assert_eq!(body.elements.len(), n);
-                assert_eq!(it.inputs.len(), n);
-                let mut inputs = Vec::with_capacity(n);
+                let (state_types, element_types) = reduction_types(it);
+                let combine = if let Some(merge) = &red.combine {
+                    let parsed = parse_iteration(merge, true, red.commutative);
+                    let (left, right) = reduction_types(merge);
+                    assert_eq!(left, state_types, "combine state type mismatch");
+                    assert_eq!(right, state_types, "combine element type mismatch");
+                    for (a, b) in it.states.iter().zip(&merge.states) {
+                        assert_eq!(a.init_func, b.init_func, "combine must use the fold identity");
+                    }
+                    Some(parsed)
+                } else {
+                    assert_eq!(element_types, state_types, "heterogeneous Reduce requires combine");
+                    None
+                };
+                let mut inputs = Vec::with_capacity(it.inputs.len());
                 for x in &it.inputs {
                     inputs.push(get_or_create_input!(x.outer_id, x.outer_stream_idx.unwrap_or(0)));
                 }
                 let outputs = (0..n).map(|i| get_or_create_output!(operation.id, i as u32)).collect();
                 let neutral = it.states.iter().map(|x| seed(&x.init_func)).collect();
-                let tiles = it.states.iter().map(|x| {
-                    let op = it.body_ops.iter().find(|op| op.id == x.body_state_in_id).unwrap();
-                    let Some(step_perf_ir_proto::operation::OpType::IterationBodyArg(arg)) = &op.op_type else { unreachable!() };
-                    Some(to_symbolic(&arg.dtype))
-                }).collect();
+                let tiles = state_types.iter().map(|t| Some(to_symbolic(t))).collect();
                 let shape = dim_shapes_to_sym(&it.body_ops.iter()
                     .find(|op| op.id == it.inputs[0].body_arg_id).unwrap().out_stream_shape);
                 let rank = red.rank as usize;
@@ -2847,6 +2877,8 @@ fn parse_scope(
                     ch
                 };
                 let mut r = Reduce::new_temporal(inputs, outputs, Some(ctr), body, neutral, tiles, rank);
+                r.combine = combine;
+                r.input_tile_sizes = element_types.iter().map(to_symbolic).collect();
                 r.invocations = invocations;
                 r.seq_tiles_hint = length;
                 // Runtime counts are unpadded. Interleaving requires equal trip counts.
@@ -2869,7 +2901,7 @@ fn parse_scope(
                 let it = scan.iteration.as_ref().expect("Regenerate Scan protobuf with the iteration frontend");
                 assert_eq!(it.states.len(), 1);
                 assert!((1..=2).contains(&it.inputs.len()));
-                let body = parse_iteration(it, it.inputs.len(), false, false);
+                let body = parse_iteration(it, false, false);
                 assert_eq!(body.elements.len(), it.inputs.len());
                 let state = &it.states[0];
                 let arg = it.body_ops.iter().find(|op| op.id == state.body_state_in_id).unwrap();
@@ -4328,7 +4360,7 @@ op_type: Some(op_type),
                 | Some(OpType::StaticReassemble(_)) => {}
                 Some(OpType::IterationBodyArg(_)) => {}
                 Some(OpType::Reduce(r)) => {
-                    for x in &r.iteration.as_ref().unwrap().inputs { add(x.outer_id); }
+                    for x in &r.fold.as_ref().unwrap().inputs { add(x.outer_id); }
                     if let Some(id) = r.ctr_id { add(id); }
                 }
                 Some(OpType::Scan(s)) => {

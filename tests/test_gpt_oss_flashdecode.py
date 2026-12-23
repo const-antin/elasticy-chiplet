@@ -128,7 +128,7 @@ def test_full_grid_structure_and_independent_chunk_parameter():
     s=result.graph.graph['flashdecode']
     assert len(s['engines'])==64 and s['local_chunks']==3
     reduces=[n for n in result.graph if isinstance(n,Reduce)]
-    assert len(reduces)==64 and all(len(n.iteration.states)==3 for n in reduces)
+    assert len(reduces)==64 and all(len(n.fold.states)==3 for n in reduces)
     assert all(n.chiplet_placement is not None for n in reduces)
     assert len(s['global_routes'])==63
     assert sum(e['current_token'] for e in s['engines'])==1
@@ -283,7 +283,7 @@ def test_c8_feedback_and_balanced_projection_structure():
             balanced_output_reduction=balanced,tensor_parallel=64,expert_parallel=1)
         reduces=[n for n in layer.graph if isinstance(n,Reduce)]
         assert len(reduces)==64
-        assert all(n.commutative and len(n.iteration.states)==3 for n in reduces)
+        assert all(n.commutative and len(n.fold.states)==3 for n in reduces)
         assert layer.graph.graph['flashdecode']['feedback_buffer'] is True
         tree=layer.graph.graph['output_projection_reduction']
         depths={i:0 for i in tree['leaves']}

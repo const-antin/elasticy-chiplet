@@ -1114,6 +1114,36 @@ impl<'a> Problem<'a> {
                     }
                 }
             }
+            // Splitting a movable fanout can break two saturated pairs at
+            // once. Only use spare sites and keep the recurrence cores intact.
+            if std::env::var_os("HWSIM_SCAN_TRAFFIC").is_none() {
+                let target = replacement.as_ref().map_or(bad.len(), |trial| self.scan_collisions(trial).len());
+                'split: for src in [a, b] {
+                    if groups[src].nodes.len() < 2 || groups[src].nodes.iter().any(|n| reserved.contains(n)) {
+                        continue;
+                    }
+                    for &n in &groups[src].nodes {
+                        if !self.can_extract_node(n) { continue; }
+                        owner[n] = groups.len();
+                        let remaining = self.scan_collisions_for_owner(&owner).len();
+                        owner[n] = src;
+                        if remaining >= target { continue; }
+                        let left = self.layouts(groups[src].nodes.iter().copied().filter(|&i| i != n).collect());
+                        let right = self.layouts(vec![n]);
+                        for l in &left {
+                            for r in &right {
+                                let mut trial = groups.clone();
+                                trial[src] = l.clone();
+                                trial.push(r.clone());
+                                if self.score(&trial).overflow > capacity { continue; }
+                                eprintln!("Reduce packing: split node {n}, duplicate full-rate pairs {} -> {remaining}", bad.len());
+                                replacement = Some(trial);
+                                break 'split;
+                            }
+                        }
+                    }
+                }
+            }
             *groups=replacement.ok_or_else(||format!("cannot eliminate full-rate scan pair {a}->{b} without capacity/port violation"))?;
         }
         Err("scan packing repair exceeded bounded budget".into())
@@ -2504,6 +2534,54 @@ pub fn pack(
         }
         eprintln!("Scan PMU: {} complete recurrences reserved",groups.iter().filter(|g|p.templates[g.template].name=="PMU_SCAN").count());
     }
+    // Keep a full-rate fork, its producing map chain and the FIFO on
+    // the short arm together. Otherwise it costs two additional routes
+    // to send a value to the fork and then back to the FIFO.
+    let demand = crate::compiler::passes::placer::scan_traffic::static_reduce_loads(nodes);
+    if let Some(&peak) = demand.values().max() {
+        use crate::compiler::graph::nodes::{AddressReader, Broadcast, Bufferize, Map, Promote};
+        let before = groups.len();
+        for (i, node) in nodes.iter().enumerate() {
+            let Some(buf) = node.as_any().downcast_ref::<Bufferize>() else { continue };
+            if !buf.passthrough || comm_used.contains(&i) || buf.data_inputs.len() != 1
+                || demand.get(&buf.data_inputs[0]) != Some(&peak) { continue; }
+            let Some(&fork) = p.ctx.channel_producers.get(&buf.data_inputs[0]) else { continue };
+            if !nodes[fork].as_any().is::<Broadcast>() || comm_used.contains(&fork) { continue; }
+            let mut ids = vec![i, fork];
+            let mut cursor = fork;
+            let mut candidate = None;
+            while let [ch] = nodes[cursor].get_inputs().as_slice() {
+                let Some(&producer) = p.ctx.channel_producers.get(ch) else { break };
+                if !nodes[producer].as_any().is::<Map>() || comm_used.contains(&producer)
+                    || ids.contains(&producer) { break; }
+                ids.push(producer);
+                let Some(group) = p.layouts(ids.clone()).into_iter()
+                    .find(|g| p.templates[g.template].name == "PMU_SCAN") else { break };
+                candidate = Some(group);
+                cursor = producer;
+            }
+            if let Some(group) = candidate {
+                comm_used.extend(group.nodes.iter().copied());
+                groups.push(group);
+            }
+        }
+        // Do not turn another stream's IO tile into a detour for a
+        // full-rate metadata adapter. Keep it at the originating reader.
+        if groups.len() > before {
+            for (i, node) in nodes.iter().enumerate() {
+                let Some(reader) = node.as_any().downcast_ref::<AddressReader>() else { continue };
+                if comm_used.contains(&i) || demand.get(&reader.output) != Some(&peak) { continue; }
+                let Some(&j) = p.ctx.channel_consumers.get(&reader.output) else { continue };
+                if comm_used.contains(&j) || !(nodes[j].as_any().is::<Promote>()
+                    || nodes[j].as_any().is::<Broadcast>()) { continue; }
+                if let Some(group) = p.layouts(vec![i, j]).into_iter()
+                    .find(|g| node_type_to_tile_type(&p.templates[g.template].types) == TileType::IO) {
+                    comm_used.extend(group.nodes.iter().copied());
+                    groups.push(group);
+                }
+            }
+        }
+    }
     for anchor in 0..nodes.len() {
         if p.ctx.node_types[anchor]!=NodeType::Collective || comm_used.contains(&anchor) {continue;}
         let mut group=p.layouts(vec![anchor]).into_iter().find(|g|p.templates[g.template].name=="COMM")
@@ -2717,8 +2795,18 @@ pub fn pack(
         }
     }
     p.repair_scan_contention(&mut best,&reserved)?;
-    best_score=p.score(&best);
     assert!(p.scan_collisions(&best).is_empty(),"packing may not emit duplicated full-rate scan streams");
+    // A predicted collision is a performance hint. Keep a legal packing
+    // even if the remaining full-rate streams cannot be separated.
+    if replay.is_none() {
+        if let Some(&peak) = demand.values().max() {
+            p.scan_hot_channels = demand.into_iter().filter_map(|(ch, v)| (v == peak).then_some(ch)).collect();
+            if let Err(reason) = p.repair_scan_contention(&mut best, &reserved) {
+                eprintln!("Reduce packing: {reason}");
+            }
+        }
+    }
+    best_score=p.score(&best);
     if let Ok(path)=std::env::var("HWSIM_PACK_SNAPSHOT_OUT") {
         if std::env::var_os("HWSIM_SCAN_TRAFFIC").is_some(){save_snapshot(&p,&atomic,&best,&format!("{path}.traffic-repaired.json"),config)?;}
     }

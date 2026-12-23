@@ -1755,3 +1755,61 @@ fn four_field_reduce_reuses_each_field_in_the_serial_merge() {
     assert_eq!(widths, [1, 1, 1, 1, 4, 4, 4, 4]);
     assert!(!graph.iter().any(|n| n.as_any().is::<nodes::TakeLast>()));
 }
+
+#[test]
+fn separate_fold_and_combine_costs_choose_the_smallest_steady_factor() {
+    // At N=1024, a slow independent epilogue makes C=16 preferable to 32.
+    let mut cfg = ChunkingModelConfig {
+        fold_extra_cycles: 8,
+        combine_cycles: Some(64),
+        ..Default::default()
+    };
+    let choose = |cfg: &ChunkingModelConfig| choose_chunk_factor(&[1], Some(1024), Some(1), Some(true), cfg);
+    let (c, _, report) = choose(&cfg);
+    assert_eq!(c, 16);
+    assert_eq!(report.fold_cycles, 29);
+    assert_eq!(report.combine_cycles, 64);
+    assert_eq!(report.estimated_ii, Some(29.0 / 16.0));
+    cfg.combine_cycles = Some(12);
+    let (c, _, report) = choose(&cfg);
+    assert_eq!(c, 32);
+    assert_eq!(report.estimated_ii, Some(1.0));
+}
+
+#[test]
+fn one_element_two_states_fold_is_distinct_from_merge() {
+    // One x stream updates (sum, sum of squares). The merge only adds.
+    let mut fold = IterationBody {
+        states: vec![ChannelID::new(), ChannelID::new()],
+        elements: vec![ChannelID::new()],
+        maps: vec![],
+        outputs: vec![],
+        associative: true,
+        commutative: true,
+    };
+    let x = fold.elements[0];
+    let square = append_map(&mut fold, Operation::Mul(var(0), var(1)), vec![x, x]);
+    for (i, operand) in [x, square].into_iter().enumerate() {
+        let state = fold.states[i];
+        let next = append_map(&mut fold, Operation::Add(var(0), var(1)), vec![state, operand]);
+        fold.outputs.push(next);
+    }
+    let ctrl = ChannelID::new();
+    let tile = [SymTileDim::Static(16), SymTileDim::Static(16)];
+    let mut r = nodes::Reduce::new_temporal(
+        vec![ChannelID::new()], vec![ChannelID::new(), ChannelID::new()],
+        Some(ctrl), fold, vec![Scalar::FP32(0.0); 2], vec![Some(tile.clone()); 2], 1,
+    );
+    r.input_tile_sizes = vec![tile];
+    r.combine = Some(sum_sumsq_body());
+    r.seq_tiles_hint = Some(1024);
+    let count = nodes::Literal::new_with_count(
+        IrTile::from_scalar(Scalar::U32(1024)), ctrl,
+        [SymTileDim::Static(1), SymTileDim::Static(1)], 1,
+    );
+    let (graph, report) = lower_reduces(vec![Box::new(count), Box::new(r)], 16);
+    assert_eq!(report.decisions[0].chosen_chunks, 32);
+    let maps: Vec<_> = graph.iter().filter_map(|n| n.as_any().downcast_ref::<nodes::Map>()).collect();
+    assert_eq!(maps.len(), 5);
+    assert_eq!(maps.iter().filter(|m| matches!(m.func.operations[0].0, Operation::Mul(..))).count(), 1);
+}

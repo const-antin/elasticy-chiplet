@@ -1,7 +1,7 @@
 //! Canonical lowering passes for [`nodes::Reduce`]:
 //!
 //! 1. [`choose_reduce_chunking`] — static analytical selection of `C*` and
-//!    `feedback_buffer` from `(L_loop, S_i, T_ff, B_PMU, N_hint)`.
+//!    `feedback_buffer` from fold and combine costs, tile counts, storage and step count.
 //! 2. [`lower_temporal_reduces`] — lowers temporal reductions (both `C = 1` and
 //!    strided-interleaved `C > 1` with serial monoid epilogue) to `Accum`
 //!    (trivial 1-field `Add`/`Max`) or `t_st`-free `Select(emit_final = true)`
@@ -38,8 +38,12 @@ pub struct ChunkingModelConfig {
     pub net_credit_depth: usize,
     /// Per-PMU tile budget for carry/finals storage (`HWSIM_PASSTHROUGH_PHASE_TILES`).
     pub pmu_tile_budget: usize,
-    /// Per-chunk-tile epilogue cost factor when `C > 1`.
+    /// Minimum latency per physical tile in the serial epilogue.
     pub merge_cycles_per_tile: usize,
+    /// Extra map stages on the fold path, beyond the one-map calibration.
+    pub fold_extra_cycles: usize,
+    /// Separate serial state-merge latency when a combine graph is supplied.
+    pub combine_cycles: Option<usize>,
 }
 
 impl Default for ChunkingModelConfig {
@@ -51,6 +55,8 @@ impl Default for ChunkingModelConfig {
             net_credit_depth: 16,
             pmu_tile_budget: 64,
             merge_cycles_per_tile: 2,
+            fold_extra_cycles: 0,
+            combine_cycles: None,
         }
     }
 }
@@ -63,6 +69,8 @@ pub struct ReduceChunkingDecision {
     pub feedback_buffer: bool,
     pub max_state_tiles: usize,
     pub feedforward_cycles: usize,
+    pub fold_cycles: usize,
+    pub combine_cycles: usize,
     pub max_chunks_ctx: usize,
     pub max_chunks_mem: usize,
     /// Predicted steady-state cycles per logical input step before placement.
@@ -123,12 +131,11 @@ pub fn choose_chunk_factor(
         // Compare stage service intervals in cycles per logical input step.
         let mut best = (1usize, f64::INFINITY);
         for c in (1..=c_cap).filter(|c| n % c == 0) {
-            let latency = loop_lat(c);
+            let latency = loop_lat(c) + cfg.fold_extra_cycles;
             let local_ii = latency as f64 / c as f64;
             let merge_ii = if c > 1 {
-                // Approximate one dependent merge by the body round trip.
-                // Actual routing delays are unknown until placement.
-                let serial_ii = latency.max(cfg.merge_cycles_per_tile * s_max);
+                let serial_ii = cfg.combine_cycles.unwrap_or(latency)
+                    .max(cfg.merge_cycles_per_tile * s_max);
                 serial_ii as f64 * c as f64 / n as f64
             } else {
                 0.0
@@ -156,6 +163,9 @@ pub fn choose_chunk_factor(
         feedback_buffer: fb,
         max_state_tiles: s_max,
         feedforward_cycles: t_ff,
+        fold_cycles: loop_lat(best_c) + cfg.fold_extra_cycles,
+        combine_cycles: cfg.combine_cycles.unwrap_or(loop_lat(best_c) + cfg.fold_extra_cycles)
+            .max(cfg.merge_cycles_per_tile * s_max),
         max_chunks_ctx: max_ctx,
         max_chunks_mem: max_mem,
         estimated_ii: best_ii,
@@ -189,7 +199,7 @@ fn infer_field_tile_sizes(
 /// and lowering must agree on which bodies can bypass the feedback loop.
 fn supports_accum(r: &nodes::Reduce, single_tile: bool) -> bool {
     let [map] = r.body.maps.as_slice() else { return false };
-    r.body.arity() == 1
+    r.combine.is_none() && r.body.arity() == 1
         && map.inputs == [r.body.states[0], r.body.elements[0]]
         && r.body.outputs == [map.output]
         && map.func.operations.len() == 1
@@ -198,6 +208,19 @@ fn supports_accum(r: &nodes::Reduce, single_tile: bool) -> bool {
             Operation::Max(..) => single_tile,
             _ => false,
         }
+}
+
+/// Count state-dependent map stages. Pure input preprocessing is pipelined
+/// before the recurrence. Routing and contention are unknown until placement.
+fn extra_stages(body: &IterationBody) -> usize {
+    let mut depths: HashMap<_, usize> = body.states.iter().map(|&id| (id, 0)).collect();
+    for map in &body.maps {
+        if let Some(depth) = map.inputs.iter().filter_map(|id| depths.get(id)).max().copied() {
+            depths.insert(map.output, depth + 1);
+        }
+    }
+    body.outputs.iter().filter_map(|id| depths.get(id)).copied().max().unwrap_or(0)
+        .saturating_sub(1)
 }
 
 /// Pass 1: Resolve all [`ReduceChunking::Auto`] nodes into concrete static
@@ -225,6 +248,17 @@ pub fn choose_reduce_chunking(
             .iter()
             .map(|t| tile_fold_count(t, cfg.physical_tile_size))
             .collect();
+        let mut model = *cfg;
+        if let Some(combine) = &r.combine {
+            // The serial epilogue uses a single context without a carry PMU.
+            model.fold_extra_cycles = extra_stages(&r.body) * cfg.merge_cycles_per_tile;
+            model.combine_cycles = Some(cfg.loop_latency_no_buf
+                + extra_stages(combine) * cfg.merge_cycles_per_tile);
+            let input_cycles = r.input_tile_sizes.iter()
+                .map(|t| tile_fold_count(t, cfg.physical_tile_size)).max().unwrap_or(1);
+            let state_cycles = folds.iter().copied().max().unwrap_or(1);
+            r.feedforward_cycles_hint.get_or_insert(input_cycles.max(state_cycles));
+        }
         // Coupled states benefit from co-location on the four-lane
         // PMU_SCAN template. Keep the explicit override for comparisons.
         if r.body.arity() > 1 && r.feedback_buffer.is_none() {
@@ -245,7 +279,7 @@ pub fn choose_reduce_chunking(
                     r.seq_tiles_hint,
                     r.feedforward_cycles_hint,
                     r.feedback_buffer,
-                    cfg,
+                    &model,
                 );
                 dec.node_id = r.id;
                 r.chunking = ReduceChunking::Static(c);
@@ -269,9 +303,17 @@ pub fn choose_reduce_chunking(
                     .feedback_buffer
                     .unwrap_or_else(|| s_max * c > cfg.net_credit_depth);
                 r.feedback_buffer = Some(fb);
+                let fold_cycles = model.fold_extra_cycles + if fb {
+                    cfg.loop_latency_with_buf
+                } else {
+                    cfg.loop_latency_no_buf
+                };
                 decisions.push(ReduceChunkingDecision {
                     node_id: r.id,
                     chosen_chunks: c,
+                    fold_cycles,
+                    combine_cycles: model.combine_cycles.unwrap_or(fold_cycles)
+                        .max(cfg.merge_cycles_per_tile * s_max),
                     feedback_buffer: fb,
                     max_state_tiles: s_max,
                     feedforward_cycles: r.feedforward_cycles_hint.unwrap_or(s_max).max(1),
@@ -285,18 +327,19 @@ pub fn choose_reduce_chunking(
     (graph, decisions)
 }
 
-/// Emit one temporal strided-dealing recurrence over `inputs` -> `finals`
+/// Emit one temporal recurrence over `inputs` -> `finals`
 /// using `Select(emit_final = true)` + `IterationBody` DAG + optional carry
 /// `Bufferize` (zero `TakeLast`, zero `t_st`).
 #[allow(clippy::too_many_arguments)]
 fn emit_select_reduce_ring(
-    combine: &IterationBody,
+    body: &IterationBody,
     inputs: &[ChannelID],
     finals: &[ChannelID],
     ctr: ChannelID,
     ctr_literal: Option<&nodes::Literal>,
     neutral: &[Scalar],
     field_tiles: &[[SymTileDim; 2]],
+    element_tiles: &[[SymTileDim; 2]],
     chunk_factor: usize,
     feedback_buffer: bool,
     invocations: usize,
@@ -304,7 +347,7 @@ fn emit_select_reduce_ring(
     meta: &NodeMeta,
     emitted: &mut NodeVec,
 ) {
-    let arity = combine.arity();
+    let arity = body.arity();
     // Clone a private Literal per Select when `ctr` is a static Literal so
     // `scan_pmu::fold_controls` can fold `(Counter, Literal)` into autonomous
     // `Select.static_scan` (saving 2 external input lanes per PMU_SCAN group).
@@ -436,11 +479,15 @@ fn emit_select_reduce_ring(
 
     // Emit the generic IterationBody DAG feeding back into every Select.
     super::iteration::emit_body(
-        combine,
+        body,
         &acc_edges,
         inputs,
         &fb_write_edges,
         field_tiles,
+        element_tiles,
+        chunk_factor > 1
+            && field_tiles.iter().chain(element_tiles).all(|t| tile_fold_count(t, physical_tile_size) == 1)
+            && std::env::var("HWSIM_REDUCE_FORK_FIFO").as_deref() != Ok("0"),
         meta,
         emitted,
     );
@@ -480,6 +527,11 @@ pub fn lower_temporal_reduces(
         retired_counts.extend(r.ctr);
 
         let field_tiles = infer_field_tile_sizes(r, &producer_tiles, physical_tile_size);
+        let element_tiles = if r.input_tile_sizes.is_empty() {
+            &field_tiles
+        } else {
+            &r.input_tile_sizes
+        };
         let chunks = match r.chunking {
             ReduceChunking::Static(c) => c.max(1),
             ReduceChunking::Auto => 1,
@@ -520,6 +572,7 @@ pub fn lower_temporal_reduces(
                 ctr_lit,
                 &r.neutral,
                 &field_tiles,
+                element_tiles,
                 1,
                 fb,
                 r.invocations,
@@ -561,6 +614,7 @@ pub fn lower_temporal_reduces(
                 per_chunk_lit.as_ref(),
                 &r.neutral,
                 &field_tiles,
+                element_tiles,
                 chunks,
                 fb,
                 r.invocations,
@@ -569,9 +623,7 @@ pub fn lower_temporal_reduces(
                 &mut out_graph,
             );
 
-            // Stage 2: generic serial C-to-1 monoid epilogue using the EXACT SAME
-            // IterationBody with `C = 1` and `ctr = Literal(chunks)` — zero
-            // reconvergent diamond, zero fast-path bufferizes, zero `t_st`.
+            // The serial epilogue receives partial states, never raw elements.
             let epilogue_ctr = ChannelID::new();
             let ep_lit = nodes::Literal::new_with_count(
                 Tile::from_scalar(Scalar::U32(chunks as u32)),
@@ -580,12 +632,13 @@ pub fn lower_temporal_reduces(
                 r.invocations.max(1),
             );
             emit_select_reduce_ring(
-                &r.body,
+                r.combine.as_ref().unwrap_or(&r.body),
                 &chunk_finals,
                 &r.outputs,
                 epilogue_ctr,
                 Some(&ep_lit),
                 &r.neutral,
+                &field_tiles,
                 &field_tiles,
                 1,
                 false,

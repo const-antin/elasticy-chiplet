@@ -1,4 +1,4 @@
-//! Measured per-channel service demand; never normalize by a congested runtime.
+//! Per-channel demand from measured traffic or static trip counts.
 use super::*;
 use crate::compiler::graph::nodes as N;
 #[derive(Deserialize)]
@@ -30,6 +30,61 @@ pub fn resolve_contexts(
 pub fn contexts(nodes: &[Box<dyn Node>]) -> HashSet<usize> {
     resolve_contexts(nodes, std::env::var("HWSIM_SCAN_CONTEXTS").ok().as_deref())
         .expect("HWSIM_SCAN_CONTEXTS must be comma-separated context IDs")
+}
+
+/// Relative demand for a statically interleaved reduction. A local Select
+/// consumes one update per step but emits only one final per invocation.
+/// Follow only edges whose physical token counts are known to agree.
+pub(crate) fn static_reduce_loads(nodes: &[Box<dyn Node>]) -> HashMap<ChannelID, u64> {
+    let mut loads = HashMap::new();
+    if std::env::var_os("HWSIM_SCAN_TRAFFIC").is_some()
+        || std::env::var_os("HWSIM_PLACER_TRACE_VOLUMES").is_some()
+        || std::env::var("HWSIM_REDUCE_TRAFFIC").as_deref() == Ok("0")
+    {
+        return loads;
+    }
+    for node in nodes {
+        let Some(s) = node.as_any().downcast_ref::<N::Select>() else { continue };
+        let Some((count, trips)) = s.static_scan else { continue };
+        if !s.emit_final || s.num_contexts <= 1 || trips <= 1 { continue; }
+        let updates = u64::from(count) * u64::from(trips);
+        loads.insert(s.output, updates);
+        loads.insert(s.feedback_input, updates);
+        if let Some(ch) = s.index_output {
+            loads.insert(ch, u64::from(count));
+        }
+    }
+    if loads.is_empty() { return loads; }
+    let mut neighbors = HashMap::<ChannelID, Vec<ChannelID>>::new();
+    for node in nodes {
+        let op = node.as_any();
+        let channels = if let Some(b) = op.downcast_ref::<N::Bufferize>() {
+            if !b.passthrough { continue; }
+            b.data_inputs.iter().chain(&b.data_outputs).copied().collect::<Vec<_>>()
+        } else if op.is::<N::Map>() || op.is::<N::Broadcast>() || op.is::<N::Flatten>()
+            || op.is::<N::Promote>() || op.is::<N::PromoteOuter>()
+            || op.downcast_ref::<N::RepeatStatic>().is_some_and(|r| r.count == 1)
+        {
+            node.get_inputs().into_iter().chain(node.get_outputs()).collect()
+        } else {
+            continue;
+        };
+        for pair in channels.windows(2) {
+            neighbors.entry(pair[0]).or_default().push(pair[1]);
+            neighbors.entry(pair[1]).or_default().push(pair[0]);
+        }
+    }
+    let mut queue: std::collections::VecDeque<_> = loads.keys().copied().collect();
+    while let Some(edge) = queue.pop_front() {
+        let volume = loads[&edge];
+        for &next in neighbors.get(&edge).into_iter().flatten() {
+            if let std::collections::hash_map::Entry::Vacant(slot) = loads.entry(next) {
+                slot.insert(volume);
+                queue.push_back(next);
+            }
+        }
+    }
+    loads
 }
 
 pub fn volumes(nodes:&[Box<dyn Node>], flits:bool) -> Option<HashMap<ChannelID,u64>> {

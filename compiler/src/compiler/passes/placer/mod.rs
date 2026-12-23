@@ -717,6 +717,8 @@ pub fn extract_problem(
         }
     }
 
+    let predicted = scan_traffic::static_reduce_loads(nodes);
+    let peak = predicted.values().copied().max().unwrap_or(1);
     let scan_volumes = scan_traffic::volumes(nodes,true);
     let scan_contexts = scan_traffic::contexts(nodes);
     let trace_volumes = read_trace_volumes();
@@ -749,7 +751,9 @@ pub fn extract_problem(
                     })
                 }).unwrap_or(1) };
                 let entry = edges.entry((pg, cg)).or_insert((0, 0));
-                entry.0 += 1;
+                // Keep one unit for control and unknown channels. Quantize
+                // full-rate streams to 32 to avoid trace-length-dependent costs.
+                entry.0 += predicted.get(ch).map_or(1, |v| (32 * v).div_ceil(peak).max(1) as u32);
                 entry.1 = entry.1.saturating_add(volume);
             }
         }
@@ -2523,8 +2527,32 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
         result.congested_links = metrics.congested_links;
         return result;
     }
-    let start_time = std::time::Instant::now();
+    let budget = iteration_budget(config);
     let mut rng = placer_std_rng();
+    // Disjoint full-rate routes often require several coordinated moves.
+    // Split the same proposal budget across independent starts for small,
+    // high-demand graphs. Keep trace-driven placement reproducible.
+    let starts = if problem.groups.len() <= 64
+        && problem.connections.iter().any(|e| e.weight >= 32)
+        && std::env::var_os("HWSIM_PLACER_TRACE_VOLUMES").is_none()
+    {
+        (budget / 2000).clamp(1, 8)
+    } else {
+        1
+    };
+    (0..starts).map(|i| {
+        let iters = budget / starts + usize::from(i < budget % starts);
+        anneal_monolithic(problem, config, iters, &mut rng)
+    }).min_by(|a, b| a.cost.total_cmp(&b.cost)).unwrap()
+}
+
+fn anneal_monolithic(
+    problem: &PlacementProblem,
+    config: &AnnealConfig,
+    iter_budget: usize,
+    mut rng: &mut rand::rngs::StdRng,
+) -> PlacementResult {
+    let start_time = std::time::Instant::now();
     let mut fabric = problem.fabric.clone();
     let mut local_problem = problem.clone();
     let mut state = initial_placement(&local_problem);
@@ -2910,7 +2938,6 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
         println!("Initial cost: {:.1} (WL={}, MaxCong={}, TotalCong={}, CongLinks={})",
             current_cost, init_wl, init_max_c, init_tot_c, init_clinks);
     }
-    let iter_budget = iteration_budget(config);
     println!("T_init={:.2}, T_min={:.4}, inner_iters={}, max_proposals={}",
         t_init, config.t_min, inner_iters, iter_budget);
     let mut outer = 0;

@@ -55,7 +55,7 @@ def test_scoped_body(mode, tmp_path, monkeypatch):
     ops = [op for op in graph.operators if op.HasField("reduce") or op.HasField("scan")]
     assert len(ops) == (4 if mode in ("tree", "linear") else 1)
     for op in ops:
-        it = op.scan.iteration if mode == "scan" else op.reduce.iteration
+        it = op.scan.iteration if mode == "scan" else op.reduce.fold
         ids = {x.id for x in it.body_ops}
         args = {x.id for x in it.body_ops if x.HasField("iteration_body_arg")}
         assert args == ({x.body_arg_id for x in it.inputs} |
@@ -64,6 +64,12 @@ def test_scoped_body(mode, tmp_path, monkeypatch):
         assert len(it.states) == (1 if mode == "scan" else 3)
         assert len(it.body_ops) == (3 if mode == "scan" else 17)
         if mode != "scan":
+            assert len(it.inputs) == 2
+            assert op.reduce.HasField("combine")
+            combine = op.reduce.combine
+            assert len(combine.inputs) == len(combine.states) == 3
+            assert all(not x.HasField("outer_stream_idx") and not x.outer_id for x in combine.inputs)
+            assert all(x.body_arg_id in {n.id for n in combine.body_ops} for x in combine.inputs)
             assert op.reduce.HasField("ctr_id") == (mode == "count")
             assert op.reduce.associative and op.reduce.commutative
         assert not (op.scan if mode == "scan" else op.reduce).HasField("chunk_factor")
@@ -73,7 +79,7 @@ def test_scoped_body(mode, tmp_path, monkeypatch):
 def test_native_maps_match_dense_attention(contexts):
     # Evaluate the actual frontend body, including a neutral padding tile.
     g = build("static")
-    it = next(n.iteration for n in g if isinstance(n, Reduce))
+    it = next(n.combine for n in g if isinstance(n, Reduce))
     generator = torch.Generator().manual_seed(7)
     scores = torch.randn(3, 35, generator=generator, dtype=torch.float64) - 25
     values = torch.randn(35, 13, generator=generator, dtype=torch.float64)
@@ -167,3 +173,36 @@ def test_chunk_override_reaches_bsv(mode, factor, tmp_path, monkeypatch):
         if factor > 1:
             expected.extend([1, 1, 4])
         assert contexts == sorted(expected)
+
+
+@pytest.mark.skipif("PNR" not in os.environ, reason="set PNR to the compiled pnr binary")
+def test_online_fold_schedule_and_bad_partial_type(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    graph = MultiDiGraph()
+    output = build_flashdecode_reduce_tail(graph, load(), load(), None,
+                                            group_id_attn=0, group_id_norm=0)
+    OffChipStore(graph, output, 1)
+    pb = serialize(infer_broadcast(graph), None, False)
+    Path("graph.pb").write_bytes(pb.SerializeToString())
+    red, = (op.reduce for op in pb.operators if op.HasField("reduce"))
+    assert not red.HasField("chunk_factor")
+
+    def compile_graph(directory):
+        return subprocess.run([os.environ["PNR"], "--pb", "graph.pb", "--out-dir", directory],
+                              env=dict(os.environ, HWSIM_ANNEAL_ITERS="500"),
+                              capture_output=True, text=True, timeout=180)
+
+    result = compile_graph("scheduled")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "fold_cycles=29 combine_cycles=25 feedforward_ii=1" in result.stdout
+    config = Path("scheduled/graph/PackedConfigs.bsv").read_text()
+    assert config.count("opc: EXP_BF16") == 4
+    assert "Tag_TakeLast" not in config
+    assert config.count("emit_final: True") == 5
+    # Binding a numerator as a scalar must fail before lowering, even if the
+    # topology is well formed and the number of fields happens to match.
+    a, b = red.combine.inputs[0], red.combine.inputs[2]
+    a.body_arg_id, b.body_arg_id = b.body_arg_id, a.body_arg_id
+    Path("graph.pb").write_bytes(pb.SerializeToString())
+    result = compile_graph("invalid")
+    assert result.returncode != 0 and "combine element type mismatch" in result.stderr

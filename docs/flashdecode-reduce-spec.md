@@ -1,28 +1,37 @@
-# FlashDecode with a local tuple reduction
+# FlashDecode with a local fold and partial-state merge
 
-Each KV shard summarizes its blocks with one temporal `Reduce`. The output is
-a triple of streams, one record per invocation. A separate STeP graph merges
-shards and divides the numerator by the mass once at the root.
+Each KV shard uses one temporal `Reduce` on score and value streams. It
+emits three streams, one record per invocation. A separate STeP graph
+merges shards and divides the numerator by the mass once at the root.
 
 ## Local block and iteration body
 
-For scores S and values V, the feed-forward maps compute row maxima m,
-weights W = exp(S − m), mass l = rowsum(W), and numerator O = WV. Masking
-happens before the fold. A fully masked block uses a finite FP32 minimum
-for m so that the exponential weights are zero even for empty shards.
+Block i enters context i mod C **before** the fold computes its maximum.
+For scores S [R,K] and values V (stored as [D,K]), the local state is
+(m, l, O) with shapes [R,1], [R,1], [R,D]. Its typed seeds are two column
+tiles and a numerator tile. The kernel derives their types from rowmax
+and matmul. The following call is inside `online_softmax.reduce_blocks`.
 
 ```python
-from step_py.ops import Reduce
-from step_py.kernels.online_softmax import SOFTMAX_INIT, softmax_merge
-
-m, mass, numerator = Reduce.from_body(
-    graph, (block_max, block_mass, block_numerator),
-    softmax_merge, SOFTMAX_INIT, ctr=block_count, commutative=True,
-)
+return tuple(Reduce(
+    g, (scores, values), fold=fold, init=seeds, combine=combine, ctr=ctr,
+    commutative=True, group_id=group_id, chunk_factor=chunk_factor,
+))
 ```
 
-The callback receives a graph and two tuples of local stream arguments.
-For partials a and b it builds ordinary unary and binary maps.
+Within each context the fold runs in order.
+
+- m′ = max(m, rowmax(S))
+- r = exp(m − m′), P = exp(S − m′)
+- l′ = r l + rowsum(P)
+- O′ = r O + P Vᵀ
+
+Both updates share r and P. The finite seed keeps a fully masked block
+with scores −∞ at zero weight. A fully masked context contributes zero
+mass and numerator. Normalizing a row requires positive total mass.
+
+Only the final C summaries enter `combine` for C > 1. Its callback
+uses `softmax_merge` to build ordinary STeP maps for partials a and b.
 
 - M = max(a.m, b.m)
 - A = exp(a.m − M) and B = exp(b.m − M)
@@ -36,19 +45,26 @@ the order of evaluation. Spatial tree and linear merges use the same
 ## Scan and Reduce in step_perf_ir
 
 Both operators embed an `Iteration`. Its `body_ops` are ordinary `Operation`
-messages with locally scoped IDs. Each input binds an outer operation and port
-to an `IterationBodyArg`. Each state binds an initializer and two local IDs
+messages with locally scoped IDs. Scan and Reduce.fold (field 1) bind outer streams
+to local `IterationBodyArg` nodes. Reduce.combine (field 9) binds its
+right state by position with no enclosing stream dependencies. Each state binds an initializer and two local IDs
 for the previous and next value. The Rust importer resolves these references
 in a separate scope. Current bodies support unary and binary maps.
 
 | Property | Scan | Reduce |
 | --- | --- | --- |
-| State | One tile, one or two streamed operands | One state per aligned input |
+| State | One tile, one or two streamed operands | Independent input and state tuples |
 | Output | One ordered prefix stream by default | Final tuple over the innermost rank axes |
 | Count | Explicit counter | Static extent or explicit counter |
 | Reordering | Explicit C>1 requests strided prefixes | Requires declared associativity and commutativity for interleaving |
 
-Both operators use `from_body(graph, inputs, body, init, ...)`. The original
+Both operators support `from_body(graph, inputs, body, init, ...)`.
+Numeric seeds inherit the matching input type. Use typed initializers if
+counts or tile types differ. The fold must preserve every state type.
+Both operands and the result of combine must match the state tuple.
+Omitting combine requires matching input and state types. The algebraic
+contract covers partitioning followed by merging, including equivalent
+results under striding when commutativity is declared. The original
 Scan constructor still translates its fold functions into an iteration.
 Regenerate old protobufs using the pinned schema and frontend. Scan field
 17 remains reserved. The new optional `chunk_factor` uses Scan field 20 and
@@ -99,8 +115,8 @@ padding or equal-trip-count guarantee.
 
 The compiler selects a divisor of the static block count subject to context
 and feedback storage limits. With C > 1, block i updates context i mod C,
-then a serial epilogue merges the C partials using the same body. Explicit
-runtime counters and order-sensitive reductions use C = 1. KV padding
+then a serial epilogue merges the C partials using combine, or fold if
+combine is absent. Explicit runtime counters and order-sensitive reductions use C = 1. KV padding
 alignment in the attention builder does not select C.
 
 Auto minimizes **steady-state initiation interval (II)** in cycles per
@@ -109,29 +125,36 @@ compiler models three stages that can work on different invocations at once.
 
 | Stage | Cycles per logical step |
 | --- | --- |
-| Feed-forward producer | Tff, defaulting to the largest state tile count F |
-| Local feedback | L / C |
-| Serial merge | 0 at C=1, otherwise C × max(L, 2F) / N |
+| Feed-forward producer | Tff, largest input or state tile count for explicit combine |
+| Local feedback | Lfold / C |
+| Serial merge | 0 at C=1, otherwise C × max(Lcombine, 2F) / N |
 
-The score is the **maximum** of these three intervals. The compiler visits
-divisors in ascending order, keeps the smaller C on ties and stops when the
-score reaches Tff. With a one-cycle producer, the first feasible II=1 wins.
-The model uses L=17 cycles without a carry buffer or 21 with one. It uses
-the body round trip as a proxy for the dependent merge and excludes one-time
-fill and drain costs. A direct single-tile add or max can use Accum, so Auto
-keeps C=1 in those cases. Explicit factors take precedence.
+F is the maximum physical tile count per state field. The compiler takes
+the maximum interval, keeps the smallest C on ties and stops at Tff.
+With an explicit combine, count state-dependent map stages separately in
+each graph. Charge 17 cycles for the first stage (21 with a carry buffer)
+and two per extra stage. The serial merge has no carry buffer. With no
+combine, use the original 17/21 round trip for both and default Tff to F.
 
-PnR prints `estimated_ii_cycles_per_step` for modeled choices. This estimate
-precedes placement. In particular it cannot see contention on the eventual
-physical links. The former additive model preferred C=16 at N=1,024 with
-F=1 and buffered feedback. The new scores at C=16, 32 and 64 are 1.3125,
-1 and 1.3125 cycles per step respectively, so Auto selects C=32.
+PnR reports `estimated_ii_cycles_per_step` before placement. For the
+16×16 online fold, Lfold=29 with a carry buffer and Lcombine=25. At
+N=1,024 the estimated intervals at C=16, 32, 64 are 1.8125, 1, 1.5625.
+Auto picks 32. For the earlier closed tuple the corresponding estimates
+were 1.3125, 1, 1.3125. The former additive model picked 16. These
+estimates exclude fill, drain, actual routing and credit stalls.
 
 At C = 1, a static single-field add or single-tile max can lower to Accum.
-The coupled FlashDecode body
-uses Select feedback rings, maps, broadcasts and optional carry buffers.
+The coupled FlashDecode body uses Select feedback rings, maps, broadcasts and optional carry buffers.
 A consumed final port uses emit_final. An unused maximum still participates
 in the recurrence. Local final results need no TakeLast filter.
+
+Packing estimates channel demand from static trips and context counts,
+splits competing full-rate streams and groups adapters with their producers.
+Placement weights the busiest streams up to 32 and divides the proposal
+budget among up to eight starts for small high-demand graphs. Two 64-tile
+passthrough FIFOs decouple reconvergent paths in this fold. The rules use
+graph structure. Set `HWSIM_REDUCE_TRAFFIC=0` or
+`HWSIM_REDUCE_FORK_FIFO=0` to disable the corresponding heuristic.
 
 ## Spatial composition
 
@@ -152,6 +175,7 @@ export PYTHONPATH="$PWD/step_tl/src:$PWD/step_tl/src/proto:$PWD/step_tl:$PWD/exa
 (cd compiler && cargo build --release --bin pnr && cargo test --release --test flashdecode_reduce_bench --test scan_feedback)
 export PNR="$PWD/compiler/target/release/pnr"
 python -m pytest -q --import-mode=importlib step_tl/tests/test_iteration_body.py tests/test_reduce_flash_decode.py
+python -m pytest -q tests/test_flash_scan.py tests/test_reduction_ii.py
 python -m pytest -q tests/test_gpt_oss_flashdecode.py -k only_local_blocks
 python scripts/benchmark_reductions.py --compile-only
 ```
@@ -172,7 +196,7 @@ for c in 2 4 8 16; do
 done
 ```
 
-Each case exports a fresh STeP protobuf, runs PnR with 500 annealing iterations,
+Each case exports a fresh STeP protobuf, runs PnR (500 iterations by default),
 encodes `PackedConfigs.bsv` and runs the DAM Bluesim backend. The output has
 a `summary.json` plus per-case PnR logs and hardware reports. A timeout is a
 failure. The runner requires hardware completion and a quiet suffix before
@@ -197,6 +221,102 @@ pass by default when the checkout path contains spaces.
 These are control and transport measurements. Numerical checks use the
 traced STeP maps against dense attention and separate Rust dataflow tests.
 The standalone step_perf simulator requires its own parser migration.
+
+### Online fold with Auto-C
+
+**II=1 is still open.** At 1,024 blocks Auto chooses the best output
+interval in the sweep. The fold sustains 0.675 blocks per cycle, 48.7%
+more throughput than the best Scan and 76.5% more than the best tuple
+configuration. C=64 slightly improves the local loop but increases the
+serial merge work and almost doubles the output interval.
+
+| Path | Blocks | C | Local II | Cycles/output | Output II/block | Peak flits/block |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fold | 1024 | 8 | 2.500 | 2560.5 | 2.5005 | 1.016 |
+| Fold | 1024 | 16 | 1.500 | 1571.5 | 1.5347 | 1.031 |
+| **Fold** | **1024** | **Auto 32** | **1.457–1.464** | **1517** | **1.4814** | **1.063** |
+| Fold | 1024 | 64 | 1.444–1.445 | 2818 | 2.7520 | 1.126 |
+| Fold | 2048 | Auto 32 | 1.457–1.458 | 3007 | 1.4683 | 1.031 |
+| Scan + TakeLast | 1024 | 8 | 3.000 | 3072 | 3.0000 | 2 |
+| Scan + TakeLast | 1024 | 16 | 2.000 | 2256 | 2.2031 | 2 |
+| Scan + TakeLast | 1024 | 32 | 2.000 | 2540 | 2.4805 | 2 |
+| Scan + TakeLast | 1024 | 64 | 2.000 | 3116 | 3.0430 | 2 |
+| Tuple | 1024 | 8 | 3.000 | 3073 | 3.0010 | 2 |
+| Tuple | 1024 | 16 | 2.618–2.620 | 2677.5 | 2.6147 | 2 |
+| Tuple | 1024 | 32 | 2.622–2.624 | 2679.5 | 2.6167 | 2 |
+| Tuple | 1024 | 64 | 2.562–2.563 | 3800 | 3.7109 | 2 |
+
+All paths use 16×16 scores and V through normalization, native Exp,
+`monolithic-n2-1x1`, 20,000 placement proposals and the default seed.
+Placed fastbsc Bluesim uses ordinary links and four-bit mock tensor I/O.
+Local II spans the three feedback means over the central half of calls
+2 and 3. Output II divides the mean gap between outputs 2–4 by N.
+Peak load counts data flits per block on the busiest directed XY hop.
+
+For a longer check, repeat the best schedule of each path at N=1,024
+for 16 calls. The table uses 11 output gaps (outputs 4 through 15).
+Local feedback means cover the central half of calls 2 through 15.
+Total execution cycles also include pipeline fill and drain.
+
+| Path | C | Local II | Mean gap (range) | Output II/block | Total cycles |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Fold | Auto 32 | 1.463–1.466 | 1517.09 (1516–1519) | 1.4815 | 27020 |
+| Scan + TakeLast | 16 | 2.000 | 2256 (2256–2256) | 2.2031 | 37526 |
+| Tuple | 16 | 2.614 | 2680.27 (2676–2686) | 2.6175 | 44933 |
+
+The trace reader checks N local updates and C serial updates per field
+per call across the batch. At N=1,024 and C=32 the three serial feedback
+ports averaged 44, 31.8125 and 44 cycles per partial in their middle windows.
+The pre-placement model estimates 25. At C=64, a 44-cycle merge would
+require 64 × 44 / 1,024 = 2.75 cycles per block, close to the observed 2.752.
+At C=32 the same calculation gives 1.375, below the measured local II.
+At N=2,048 this drops to 0.6875 while local II stays around 1.46.
+Improving only the serial merge cannot reach the target.
+
+The 1,024-block Auto run finished in 8,814 cycles for four calls.
+The two measured output gaps were 1,512 and 1,522. An earlier placement
+at the same budget before fork buffering and producer grouping averaged
+2,609.5 cycles per output. A third FIFO on the prior-state path gave
+1,566.5 cycles, so the final version keeps two. These experiments include
+placement changes.
+
+At (1,5) → (1,4), 4,096 full-rate flits share the hop with two streams of
+128 flits each. At one flit per cycle, demand alone requires 1.0625 cycles
+per block over repeated batches. The same calculation gives 1.03125 at
+2,048 blocks. This explains only part of the gap. On (1,0) → (1,1),
+all 663 injection gaps longer than one cycle for zero-based indices
+256–2,999 ended three cycles after receipt of flit i−14, consistent with
+credit backpressure. The next placement objective should consider round-trip
+credit latency and the separation of full-rate routes from merge traffic.
+The earlier isolated PMU II=1 covers a smaller path.
+
+Numerical validation evaluates traced STeP maps separately. All 54 cases
+across three graphs, FP32 and FP64 and nine (N,C) pairs matched dense
+double-precision attention. These include masked contexts with valid blocks
+elsewhere. The selected suites passed 172 Python tests (48 deselected) and
+12 Rust integration tests. The standalone step_perf parser still needs
+migration.
+
+```sh
+export HWSIM_ANNEAL_ITERS=20000
+for n in 1024 2048; do
+    python scripts/benchmark_reductions.py --case flash --steps "$n" --batch 4 \
+        --ii-window 2 4 --output "/tmp/fold-auto-$n"
+done
+for variant in flash flash-scan flash-tuple; do
+    for c in 8 16 32 64; do
+        python scripts/benchmark_reductions.py --case "$variant" --steps 1024 --batch 4 \
+            --chunk-factor "$c" --ii-window 2 4 --output "/tmp/$variant-$c"
+    done
+done
+python scripts/benchmark_reductions.py --case flash --steps 1024 --batch 16 \
+    --ii-window 4 15 --max-cycles 65000 --output /tmp/long-auto
+for variant in flash-scan flash-tuple; do
+    python scripts/benchmark_reductions.py --case "$variant" --steps 1024 --batch 16 \
+        --chunk-factor 16 --ii-window 4 15 --max-cycles 65000 --output "/tmp/long-$variant"
+done
+unset HWSIM_ANNEAL_ITERS
+```
 
 ### Four-field reduction without attention
 
@@ -236,7 +356,12 @@ and checked both stop levels and the stream ID. The shared ALU also compiled
 to Verilog with `RTL_FREEZE`. This combinational implementation has no
 measured area or post-synthesis clock frequency.
 
-### FlashDecode with native EXP_BF16
+### Earlier tuple FlashDecode with native EXP_BF16
+
+The next two sections preserve measurements from [0fb3db723](https://github.com/const-antin/elasticy-chiplet/commit/0fb3db723567ee87caa7cebf7952f255b3651fa8).
+Use that revision, its pinned submodules and 500 placement iterations to
+reproduce them. In that version `flash` referred to the precomputed tuple.
+The current comparison uses `flash-tuple` for this path.
 
 The local fixture consumes precomputed scores and V, reduces KV blocks,
 merges partials and normalizes one output tile. Each interleaved configuration
@@ -277,7 +402,7 @@ the sustained output rate over many invocations.
 
 Timing uses the cached four-bit Bluesim transport model with mock tensor
 I/O and real generator metadata. Its generated ALU Verilog matches the
-current four-bit build apart from the generation date. The separate 16-bit
+then-current four-bit build apart from the generation date. The separate 16-bit
 test above checks arithmetic. These results do not measure a full decoder
 or physical clock speed.
 
@@ -319,7 +444,7 @@ average across each batch. The timing model uses mock tensors.
 The opt-in `flash-scan` fixture uses the recurrence from step_tl `82e7fb3`.
 Block j enters context `j % C` before the maximum Scan. Within each context,
 `m' = max(m, rowmax(S))`, `r = exp(m − m')` and `P = exp(S − m')`.
-Two further Scans compute `l' = r·l + rowsum(P)` and `O' = r·O + P@V`.
+Two further Scans compute `l' = r·l + rowsum(P)` and `O' = r·O + P@Vᵀ`.
 The scale stays paired with its block. Three `TakeLast` operators feed the
 C final tuples into the same associative softmax Reduce at width one.
 A single division normalizes the result. This uses four native Exp maps
@@ -330,7 +455,7 @@ The inputs are 16×16 score and value tiles. Both runs use the same
 share one metadata stream of logical lengths. The tuple path uses
 the static length inferred from the shape. The fixture requires a
 static length divisible by C. An omitted factor means one context
-for `flash-scan`. The default FlashDecode path remains tuple Reduce.
+for `flash-scan`. Tuple Reduce was the default in that revision.
 
 Run the paired test at C=32 as follows. For the other rows use the same
 factors, batch sizes and windows shown above.
@@ -342,7 +467,7 @@ for variant in flash flash-scan; do
 done
 ```
 
-### Reproducing the interval measurements
+### Reproducing the earlier interval measurements at 0fb3db723
 
 Run the static fixtures with real generator metadata and the same Bluesim
 settings as above. The default 30,000-cycle limit covers most cases.
@@ -389,7 +514,7 @@ fixture has no fixed work per invocation and is excluded from this metric.
 
 ### Earlier measurements with the Taylor expansion
 
-The following FlashDecode and masked results are retained from [revision 17fc4ec4b](https://github.com/const-antin/elasticy-chiplet/commit/17fc4ec4b14aec29afe4ec2b443ff0a9ed2c4815). Use the native exponential table above for the current branch.
+The following FlashDecode and masked results are retained from [revision 17fc4ec4b](https://github.com/const-antin/elasticy-chiplet/commit/17fc4ec4b14aec29afe4ec2b443ff0a9ed2c4815). See the online fold table for current measurements.
 
 ### Steady-state II on long FlashDecode inputs
 

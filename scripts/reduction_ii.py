@@ -92,10 +92,10 @@ def measure_intervals(config, trace, case, batch, steps, first, last, *, chunks=
     ports = _tensor_ports(config)
     feedback = []
     merge = []
-    if chunks and case.removesuffix("-ordered") in ("flash", "flash-scan") and steps >= 4:
+    if chunks and case.removesuffix("-ordered") in ("flash", "flash-scan", "flash-tuple") and steps >= 4:
         trips = steps if case == "flash-scan" and chunks == 1 else None
         feedback = _feedback_ports(config, chunks, trip_count=trips)
-        if case == "flash-scan":
+        if chunks > 1 or case == "flash-scan":
             merge = _feedback_ports(config, 1, trip_count=chunks)
         ports.update({key: [] for key in feedback + merge})
     routes = Counter()
@@ -116,7 +116,7 @@ def measure_intervals(config, trace, case, batch, steps, first, last, *, chunks=
     reads = [times for key, times in ports.items() if key[0] == "Read"]
     writes = [times for key, times in ports.items() if key[0] == "Write"]
     name = case.removesuffix("-ordered")
-    expected_inputs = 2 if name in ("flash", "flash-scan") else len(name.split("+"))
+    expected_inputs = 2 if name in ("flash", "flash-scan", "flash-tuple") else len(name.split("+"))
     if len(reads) != expected_inputs or len(writes) != 1:
         raise ValueError(f"Unexpected tensor ports for {case}: {list(ports)}")
     output_tiles = steps if case == "scan" else 1
@@ -132,13 +132,16 @@ def measure_intervals(config, trace, case, batch, steps, first, last, *, chunks=
     report = dict(first=first, last=last, intervals=last - first,
                   input_cycles=_spacing(starts, first, last),
                   output_cycles=_spacing(finishes, first, last))
+    report["output_cycles_per_step"] = report["output_cycles"]["mean"] / steps
     report["busiest_xy_link"] = _busiest_link(routes, batch * steps)
     if steps >= 4:
         aligned = [max(group) for group in zip(*reads)]
         report["input_cycles_per_step"] = _block_interval(aligned, batch, steps)
-        if feedback:
-            report["feedback_cycles_per_step"] = {
-                f"({key[1]},{key[2]}) port {key[3]}": _block_interval(ports[key], batch, steps)
-                for key in feedback
-            }
+        for label, keys, length in (("feedback_cycles_per_step", feedback, steps),
+                                    ("combine_cycles_per_partial", merge, chunks)):
+            if keys and length >= 4:
+                report[label] = {
+                    f"({key[1]},{key[2]}) port {key[3]}": _block_interval(ports[key], batch, length)
+                    for key in keys
+                }
     return report

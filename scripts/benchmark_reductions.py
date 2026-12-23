@@ -51,10 +51,10 @@ def build(case, steps, batch, factor):
         out = build_flashdecode_scan_tail(
             graph, load(), load(), counts, group_id_attn=0, group_id_norm=0,
             chunk_factor=factor or 1)
-    elif case in ("flash", "flash-ordered"):
+    elif case in ("flash", "flash-ordered", "flash-tuple"):
         out = build_flashdecode_reduce_tail(
             graph, load(), load(), None, group_id_attn=0, group_id_norm=0,
-            chunk_factor=factor)
+            chunk_factor=factor, tuple_baseline=case == "flash-tuple")
     else:
         ops = {"sum": (map_fn.Add, 0.), "max": (map_fn.Max, -3.3895313892515355e38),
                "prod": (map_fn.Mul, 1.)}
@@ -90,7 +90,7 @@ def measure(case, args):
     log = directory / "pnr.log"
     with log.open("w") as stream:
         subprocess.run([args.pnr.resolve(), "--pb", step / "program.pb", "--out-dir", compiler],
-                       cwd=step, env=dict(os.environ, HWSIM_ANNEAL_ITERS="500", **chip.environment()),
+                       cwd=step, env={"HWSIM_ANNEAL_ITERS": "500", **os.environ, **chip.environment()},
                        stdout=stream, stderr=subprocess.STDOUT, check=True)
     text = log.read_text()
     config = (compiler / "graph/PackedConfigs.bsv").read_text()
@@ -114,11 +114,11 @@ def measure(case, args):
     report = dict(case=case, design=design, requested=factor, chunks=int(decisions[0]),
                   final_ports=config.count("emit_final: True"),
                   pmu_rings=int(reservations[1]))
-    if case.removesuffix("-ordered") == "flash":
-        # One block weight, two local merge weights and two epilogue weights
-        # when interleaved. Check the emitted opcode, not just the input IR.
+    if case.removesuffix("-ordered") in ("flash", "flash-tuple"):
+        # The local fold shares one scale. Only the tuple baseline forms
+        # block weights and then rescales both of the summaries.
         report["exp_maps"] = config.count("opc: EXP_BF16")
-        expected = 5 if report["chunks"] > 1 else 3
+        expected = (3 if case == "flash-tuple" else 2) + 2 * (report["chunks"] > 1)
         if report["exp_maps"] != expected:
             raise ValueError(f"Expected {expected} EXP_BF16 maps, saw {report['exp_maps']}")
     if case == "flash-scan":
@@ -150,7 +150,7 @@ def measure(case, args):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--case", action="append", choices=CASES + ("sum+max+max+sum", "flash-scan"))
+    parser.add_argument("--case", action="append", choices=CASES + ("sum+max+max+sum", "flash-scan", "flash-tuple"))
     parser.add_argument("--chunk-factor", type=int,
                         help="Override automatic static cases. Ordered controls always use 1.")
     parser.add_argument("--steps", type=int, default=32)
