@@ -266,8 +266,8 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
     FIFOF#(PageHandle)                   vsc_ftr_req_q   <- mkUGSizedFIFOF(4);
     FIFOF#(PageFooterRspBits)            vsc_ftr_rsp_q   <- mkUGSizedFIFOF(4);
     FIFOF#(Tuple2#(PageSlotId, Bool))                 vsc_rd_req_q       <- mkUGSizedFIFOF(4);
-    FIFOF#(Tuple3#(PageHandle, UInt#(2), Bool))       vsc_chain_rd_req_q <- mkUGSizedFIFOF(2);
-    FIFOF#(Tuple3#(UInt#(6), PageHandle, Maybe#(PageHandle))) vsc_chain_done_q <- mkUGSizedFIFOF(2);
+    FIFOF#(Tuple3#(PageHandle, UInt#(3), Bool))       vsc_chain_rd_req_q <- mkUGSizedFIFOF(2);
+    FIFOF#(Tuple3#(UInt#(7), PageHandle, Maybe#(PageHandle))) vsc_chain_done_q <- mkUGSizedFIFOF(2);
     FIFOF#(PMUTaggedTileBits)                         vsc_ord_rsp_q      <- mkUGSizedFIFOF(4);
 
     // ------------------------------------------------------------------------
@@ -658,29 +658,39 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                              && (ctx_closed[rctx] ? ((rctx_tiles - rg_read_issued) >= 8)
                                                   : (rctx_tiles >= rg_read_issued + 16))) begin
                     // Donor-side chained burst read on remote Link-TLB miss:
-                    // issue 1 request for up to 32 tiles (4 pages) so the donor chases local links at 1.0 tile/cc.
+                    // issue 1 request for up to 64 tiles (8 pages) so the donor chases local links at 1.0 tile/cc.
                     // For still-open live streams, keep 1 page of headroom so every burst page is already linked.
                     UInt#(32) safe_rem = ctx_closed[rctx]
                                        ? (rctx_tiles - rg_read_issued)
                                        : (rctx_tiles - rg_read_issued - 8);
                     UInt#(32) in_fl    = rg_read_issued - rg_read_released[1];
-                    UInt#(32) free_rob = (in_fl < 32) ? (32 - in_fl) : 0;
+                    UInt#(32) free_rob = (in_fl < 64) ? (64 - in_fl) : 0;
                     if (vsc_chain_rd_req_q.notFull
                         && !vsc_rd_req_q.notEmpty
-                        && (free_rob >= 24 || (free_rob >= 16 && safe_rem < 24) || (free_rob >= 8 && safe_rem < 16))) begin
-                        UInt#(32) pages_n = min(4, min(safe_rem >> 3, free_rob >> 3));
-                        UInt#(2)  pm1     = truncate(pages_n - 1);
+                        && (free_rob >= 32 || (free_rob >= 16 && safe_rem < 32) || (free_rob >= 8 && safe_rem < 16))) begin
+                        UInt#(32) pages_n = min(8, min(safe_rem >> 3, free_rob >> 3));
+                        UInt#(3)  pm1     = truncate(pages_n - 1);
                         vsc_chain_rd_req_q.enq(tuple3(cur_pg, pm1, !rg_fifo_replay));
                         rg_read_page        <= cur_pg;
                         rg_read_page_loaded <= True;
                         rg_chain_inflight   <= True;
                     end
                 end else if ((rg_read_issued < rctx_tiles)
-                             && ((rg_read_issued - rg_read_released[1]) < 32)
+                             && ((rg_read_issued - rg_read_released[1]) < 64)
                              && vsc_rd_req_q.notFull) begin
                     vsc_rd_req_q.enq(tuple2(PageSlotId { page: cur_pg, offset: rg_read_off }, False));
                     rg_read_page_loaded <= True;
                     rg_read_issued      <= rg_read_issued + 1;
+
+                    // Early local footer prefetch: on a local Link-TLB miss at offset 0 (when more pages remain),
+                    // request cur_pg's footer 7 cycles early so it arrives before offset 7 -> 0-cycle bubble!
+                    if (rg_read_off == 0 && !tlb_hit && !rg_ftr_wait
+                        && isLocalPageHandle(cur_pg, rg_ox, rg_oy)
+                        && (rg_read_issued + 8 < rctx_tiles)
+                        && vsc_ftr_req_q.notFull) begin
+                        vsc_ftr_req_q.enq(cur_pg);
+                        rg_ftr_wait <= True;
+                    end
 
                     if (rg_read_off == 7) begin
                         if ((rg_read_issued + 1 < rctx_tiles) && tlb_hit && page_free_after_rel_q.notFull) begin
@@ -695,7 +705,6 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                         end else begin
                             rg_read_page      <= cur_pg;
                             rg_read_need_next <= True;
-                            rg_ftr_wait       <= False;
                         end
                     end else begin
                         rg_read_page <= cur_pg;
@@ -959,13 +968,13 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
         endmethod
 
         method Bool has_io_chain_rd_req() = vsc_chain_rd_req_q.notEmpty;
-        method Tuple3#(PageHandle, UInt#(2), Bool) peek_io_chain_rd_req() = vsc_chain_rd_req_q.first;
+        method Tuple3#(PageHandle, UInt#(3), Bool) peek_io_chain_rd_req() = vsc_chain_rd_req_q.first;
         method Action ack_io_chain_rd_req() if (vsc_chain_rd_req_q.notEmpty);
             vsc_chain_rd_req_q.deq;
         endmethod
 
         method Bool can_put_io_chain_done() = vsc_chain_done_q.notFull;
-        method Action put_io_chain_done(Tuple3#(UInt#(6), PageHandle, Maybe#(PageHandle)) done_info) if (vsc_chain_done_q.notFull);
+        method Action put_io_chain_done(Tuple3#(UInt#(7), PageHandle, Maybe#(PageHandle)) done_info) if (vsc_chain_done_q.notFull);
             vsc_chain_done_q.enq(done_info);
         endmethod
 

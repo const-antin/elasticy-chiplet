@@ -296,8 +296,8 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
     // ------------------------------------------------------------------------
     FIFOF#(Tuple2#(PageSlotId, RobTag)) mode_rd_q      <- mkUGSizedFIFOF(8);
     FIFOF#(Tuple2#(PageSlotId, RobTag)) io_rd_q        <- mkUGSizedFIFOF(4);
-    FIFOF#(Tuple3#(PageHandle, UInt#(5), UInt#(2))) io_chain_rd_q <- mkUGSizedFIFOF(2);
-    FIFOF#(Tuple3#(UInt#(6), PageHandle, Maybe#(PageHandle))) io_chain_done_q <- mkUGSizedFIFOF(2);
+    FIFOF#(Tuple3#(PageHandle, UInt#(6), UInt#(3))) io_chain_rd_q <- mkUGSizedFIFOF(2);
+    FIFOF#(Tuple3#(UInt#(7), PageHandle, Maybe#(PageHandle))) io_chain_done_q <- mkUGSizedFIFOF(2);
     FIFOF#(PageHandle)                  mode_ftr_req_q <- mkUGSizedFIFOF(8);
     FIFOF#(PageHandle)                  io_ftr_req_q   <- mkUGSizedFIFOF(4);
     FIFOF#(PageFooterRspBits)           mode_ftr_rsp_q <- mkUGSizedFIFOF(8);
@@ -318,17 +318,19 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
     Reg#(UInt#(2))              rg_chunk_refunds[2]     <- mkCReg(2, 0);
     Reg#(UInt#(2))              rg_tile_refunds[2]      <- mkCReg(2, 0);
 
-    // CH_IO ROB slots 32..63 (ordered 32-slot ring + donor-side chained burst tracker)
-    Reg#(Bit#(32))              rg_io_rob_rdy[2]        <- mkCReg(2, 0);
-    Reg#(UInt#(5))              rg_io_rob_head          <- mkReg(0);
-    Reg#(UInt#(5))              rg_io_rob_tail[2]       <- mkCReg(2, 0);
-    Reg#(UInt#(6))              rg_io_rob_occ[3]        <- mkCReg(3, 0);
-    Vector#(32, Reg#(PageHandle)) io_rob_page           <- replicateM(mkConfigRegU);
-    Vector#(32, Reg#(Bool))     io_rob_free_on_ret      <- replicateM(mkConfigReg(False));
+    // CH_IO ROB slots 64..127 (ordered 64-slot ring + donor-side chained burst tracker, O(1) RegFile meta)
+    Reg#(Bit#(64))              rg_io_rob_rdy[2]        <- mkCReg(2, 0);
+    Reg#(UInt#(6))              rg_io_rob_head          <- mkReg(0);
+    Reg#(UInt#(6))              rg_io_rob_tail[2]       <- mkCReg(2, 0);
+    Reg#(UInt#(7))              rg_io_rob_occ[3]        <- mkCReg(3, 0);
+    RegFile#(UInt#(6), PageHandle) io_rob_page_rf       <- mkRegFileFull;
+    Reg#(Bit#(64))              rg_io_rob_free[2]       <- mkCReg(2, 0);
     Reg#(Bool)                  rg_io_ch_inflight[2]    <- mkCReg(2, False);
-    Reg#(UInt#(5))              rg_io_ch_base           <- mkConfigReg(0);
-    Reg#(UInt#(6))              rg_io_ch_resv           <- mkConfigReg(0);
+    Reg#(UInt#(6))              rg_io_ch_base           <- mkConfigReg(0);
+    Reg#(UInt#(7))              rg_io_ch_resv           <- mkConfigReg(0);
     Reg#(Bool)                  rg_io_ch_free_ret       <- mkConfigReg(False);
+    // Sticky preferred remote donor for CH_IO leasing (prevents 8-tile donor ping-ponging)
+    Reg#(Maybe#(Tuple2#(PMUCoord, PMUCoord))) rg_io_pref_donor <- mkConfigReg(tagged Invalid);
 
     // Sideband Mode active demand encoded by mkOoOPrefetchAG in bit 0 of reserve_k_tiles
     Bool sideband_mode_demand = ((rg_io_ctrl.reserve_cfg.reserve_k_tiles & 16'd1) != 0);
@@ -624,7 +626,11 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
                     UInt#(8) mdist = vscManhattanDist(sp.loc.x, sp.loc.y, px, py);
                     if (rg_mesh_best_yes matches tagged Valid .cur_best) begin
                         PageHandle extra_pg = sp.loc;
-                        if (mdist < rg_mesh_best_dist) begin
+                        Bool cur_is_pref = rg_lease_for_io && (rg_io_pref_donor == tagged Valid tuple2(cur_best.x, cur_best.y));
+                        Bool sp_is_pref  = rg_lease_for_io && (rg_io_pref_donor == tagged Valid tuple2(sp.loc.x, sp.loc.y));
+                        Bool take_sp = (mdist < rg_mesh_best_dist && !cur_is_pref)
+                                    || (sp_is_pref && !cur_is_pref && mdist <= rg_mesh_best_dist);
+                        if (take_sp) begin
                             extra_pg          = cur_best;
                             rg_mesh_best_yes  <= tagged Valid sp.loc;
                             rg_mesh_best_dist <= mdist;
@@ -650,6 +656,7 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
                     if (rg_lease_for_io) begin
                         if (io_ready_q.notFull) begin
                             io_ready_q.enq(tuple2(best_pg, False));
+                            rg_io_pref_donor         <= tagged Valid tuple2(best_pg.x, best_pg.y);
                             rg_io_live_pages[2]      <= rg_io_live_pages[2] + 1;
                             rg_borrowed_remote_pages <= rg_borrowed_remote_pages + 1;
                             rg_mesh_best_yes         <= tagged Invalid;
@@ -1107,7 +1114,7 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
                 Bool is_last = isRemoteChainLoadLast(nm);
                 if (!is_last || io_chain_done_q.notFull) begin
                     mesh_load_rsp_q.deq;
-                    UInt#(5) cslot = decodeRemoteChainRspSlot(nm);
+                    UInt#(6) cslot = decodeRemoteChainRspSlot(nm);
                     PageHandle bpg = decodeRemoteChainRspPage(nm);
                     FrameOffset boff = decodeRemoteChainRspOff(nm);
                     Maybe#(PageHandle) m_nxt = tagged Invalid;
@@ -1121,15 +1128,12 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
                     has_rob_wr  = True;
                     rob_wr_tag  = { 1'b1, pack(cslot) };
                     rob_wr_tile = pack(nm.body.data);
-                    for (Integer i = 0; i < 32; i = i + 1) begin
-                        if (cslot == fromInteger(i)) begin
-                            io_rob_page[i]        <= bpg;
-                            io_rob_free_on_ret[i] <= free_this_pg;
-                        end
-                    end
+                    io_rob_page_rf.upd(cslot, bpg);
+                    Bit#(64) fbit = 64'd1 << pack(cslot);
+                    rg_io_rob_free[0] <= free_this_pg ? (rg_io_rob_free[0] | fbit) : (rg_io_rob_free[0] & ~fbit);
                     if (is_last) begin
-                        UInt#(6) served = zeroExtend(cslot - rg_io_ch_base) + 1;
-                        UInt#(6) unused = rg_io_ch_resv - served;
+                        UInt#(7) served = zeroExtend(cslot - rg_io_ch_base) + 1;
+                        UInt#(7) unused = rg_io_ch_resv - served;
                         rg_io_rob_tail[0] <= rg_io_ch_base + truncate(served);
                         rg_io_rob_occ[1]  <= rg_io_rob_occ[1] - unused;
                         io_chain_done_q.enq(tuple3(served, bpg, m_nxt));
@@ -1165,7 +1169,7 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
         // 3. Commit single ROB write & GH #75 non-SRAM completion refunds
         if (has_rob_wr) begin
             rob_data_rf.upd(rob_wr_tag, rob_wr_tile);
-            if (rob_wr_tag[5] == 1'b0) begin
+            if (rob_wr_tag[6] == 1'b0) begin
                 Bit#(5) slot5 = rob_wr_tag[4:0];
                 rg_mode_rob_rdy[1] <= rg_mode_rob_rdy[1] | (32'd1 << slot5);
                 if (mode_rob_need_chunk_ref[slot5])
@@ -1173,8 +1177,8 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
                 if (mode_rob_need_tile_ref[slot5])
                     rg_tile_refunds[1] <= rg_tile_refunds[1] + 1;
             end else begin
-                Bit#(5) slot5 = rob_wr_tag[4:0];
-                rg_io_rob_rdy[1] <= rg_io_rob_rdy[1] | (32'd1 << slot5);
+                Bit#(6) slot6 = rob_wr_tag[5:0];
+                rg_io_rob_rdy[1] <= rg_io_rob_rdy[1] | (64'd1 << slot6);
             end
         end
 
@@ -1383,7 +1387,7 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
                                       Bool is_final_par_tile_refund);
             if (mode_rd_q.notFull) begin
                 Bool on_sram = isPageOnchipSram(slot.page);
-                RobTag rtag = { 1'b0, mode_tag };
+                RobTag rtag = { 2'b00, mode_tag };
                 rg_mode_rob_busy[1] <= rg_mode_rob_busy[1] | (32'd1 << mode_tag);
                 for (Integer i = 0; i < 32; i = i + 1) begin
                     if (mode_tag == fromInteger(i)) begin
@@ -1398,7 +1402,7 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
         endmethod
 
         method Bool mode_resp_valid(ChRobSlot head_tag) = (rg_mode_rob_rdy[0][head_tag] == 1'b1);
-        method PMUTaggedTileBits mode_resp_peek(ChRobSlot head_tag) = rob_data_rf.sub({ 1'b0, head_tag });
+        method PMUTaggedTileBits mode_resp_peek(ChRobSlot head_tag) = rob_data_rf.sub({ 2'b00, head_tag });
         method Action mode_resp_ack(ChRobSlot head_tag) if (mode_retire_free_q.notFull);
             Bit#(32) clr = ~(32'd1 << head_tag);
             rg_mode_rob_rdy[0]  <= rg_mode_rob_rdy[0]  & clr;
@@ -1511,40 +1515,35 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
             io_ftr_rsp_q.deq;
         endmethod
 
-        method Bool can_issue_io_read(PageHandle page) = rg_inited && !rg_io_ch_inflight[1] && (rg_io_rob_occ[2] < 32) && io_rd_q.notFull;
+        method Bool can_issue_io_read(PageHandle page) = rg_inited && !rg_io_ch_inflight[1] && (rg_io_rob_occ[2] < 64) && io_rd_q.notFull;
         method Action issue_io_read(PageSlotId slot, Bool free_page_on_retire)
-                if (!rg_io_ch_inflight[1] && (rg_io_rob_occ[2] < 32) && io_rd_q.notFull);
-            UInt#(5) idx5 = rg_io_rob_tail[1];
-            RobTag rtag   = { 1'b1, pack(idx5) };
-            for (Integer i = 0; i < 32; i = i + 1) begin
-                if (idx5 == fromInteger(i)) begin
-                    io_rob_page[i]        <= slot.page;
-                    io_rob_free_on_ret[i] <= free_page_on_retire;
-                end
-            end
-            rg_io_rob_tail[1] <= idx5 + 1;
+                if (!rg_io_ch_inflight[1] && (rg_io_rob_occ[2] < 64) && io_rd_q.notFull);
+            UInt#(6) idx6 = rg_io_rob_tail[1];
+            RobTag rtag   = { 1'b1, pack(idx6) };
+            rg_io_rob_free[1] <= rg_io_rob_free[1] & ~(64'd1 << pack(idx6));
+            rg_io_rob_tail[1] <= idx6 + 1;
             rg_io_rob_occ[2]  <= rg_io_rob_occ[2] + 1;
             io_rd_q.enq(tuple2(slot, rtag));
         endmethod
 
-        method Bool can_issue_io_chain_read(UInt#(2) pages_m1);
-            UInt#(6) max_tiles = (zeroExtend(pages_m1) + 1) << 3;
-            return rg_inited && !rg_io_ch_inflight[1] && (rg_io_rob_occ[2] + max_tiles <= 32) && io_chain_rd_q.notFull;
+        method Bool can_issue_io_chain_read(UInt#(3) pages_m1);
+            UInt#(7) max_tiles = (zeroExtend(pages_m1) + 1) << 3;
+            return rg_inited && !rg_io_ch_inflight[1] && (rg_io_rob_occ[2] + max_tiles <= 64) && io_chain_rd_q.notFull;
         endmethod
-        method Action issue_io_chain_read(PageHandle start_pg, UInt#(2) pages_m1, Bool free_pages_on_retire)
+        method Action issue_io_chain_read(PageHandle start_pg, UInt#(3) pages_m1, Bool free_pages_on_retire)
                 if (!rg_io_ch_inflight[1] && io_chain_rd_q.notFull);
-            UInt#(6) max_tiles = (zeroExtend(pages_m1) + 1) << 3;
-            UInt#(5) base5     = rg_io_rob_tail[1];
+            UInt#(7) max_tiles = (zeroExtend(pages_m1) + 1) << 3;
+            UInt#(6) base6     = rg_io_rob_tail[1];
             rg_io_ch_inflight[1] <= True;
-            rg_io_ch_base     <= base5;
+            rg_io_ch_base     <= base6;
             rg_io_ch_resv     <= max_tiles;
             rg_io_ch_free_ret <= free_pages_on_retire;
-            rg_io_rob_tail[1] <= base5 + truncate(max_tiles);
+            rg_io_rob_tail[1] <= base6 + truncate(max_tiles);
             rg_io_rob_occ[2]  <= rg_io_rob_occ[2] + max_tiles;
-            io_chain_rd_q.enq(tuple3(start_pg, base5, pages_m1));
+            io_chain_rd_q.enq(tuple3(start_pg, base6, pages_m1));
         endmethod
         method Bool has_io_chain_done() = io_chain_done_q.notEmpty;
-        method Tuple3#(UInt#(6), PageHandle, Maybe#(PageHandle)) peek_io_chain_done() = io_chain_done_q.first;
+        method Tuple3#(UInt#(7), PageHandle, Maybe#(PageHandle)) peek_io_chain_done() = io_chain_done_q.first;
         method Action ack_io_chain_done() if (io_chain_done_q.notEmpty);
             io_chain_done_q.deq;
         endmethod
@@ -1559,13 +1558,14 @@ module mkVirtualSpillClient#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
 
         method Action io_resp_ack()
                 if ((rg_io_rob_occ[0] > 0) && (rg_io_rob_rdy[0][pack(rg_io_rob_head)] == 1'b1)
-                    && (!io_rob_free_on_ret[rg_io_rob_head] || io_retire_free_q.notFull));
-            Bit#(5) h = pack(rg_io_rob_head);
-            rg_io_rob_rdy[0] <= rg_io_rob_rdy[0] & ~(32'd1 << h);
+                    && io_retire_free_q.notFull);
+            Bit#(6) h = pack(rg_io_rob_head);
+            Bool rfree = (rg_io_rob_free[0][h] == 1'b1);
+            rg_io_rob_rdy[0] <= rg_io_rob_rdy[0] & ~(64'd1 << h);
             rg_io_rob_head   <= rg_io_rob_head + 1;
             rg_io_rob_occ[0] <= rg_io_rob_occ[0] - 1;
-            if (io_rob_free_on_ret[rg_io_rob_head])
-                io_retire_free_q.enq(io_rob_page[rg_io_rob_head]);
+            if (rfree)
+                io_retire_free_q.enq(io_rob_page_rf.sub(rg_io_rob_head));
         endmethod
     endinterface
 

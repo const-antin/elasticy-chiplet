@@ -321,12 +321,12 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
     Reg#(Bool)                                         rg_leg_active     <- mkReg(False);
     Reg#(FrameOffset)                                  rg_leg_idx        <- mkReg(0);
     Reg#(UInt#(8))                                     rg_leg_left       <- mkReg(0);
-    // Donor-side chained CH_IO stream-read FSM (autonomously chases local next_ref)
+    // Donor-side chained CH_IO stream-read FSM (autonomously chases local next_ref, up to 64 tiles)
     Reg#(Bool)                                         rg_ch_active      <- mkReg(False);
     Reg#(BankHandle)                                   rg_ch_handle      <- mkReg(0);
     Reg#(FrameOffset)                                  rg_ch_off         <- mkReg(0);
-    Reg#(UInt#(6))                                     rg_ch_left        <- mkReg(0);
-    Reg#(UInt#(5))                                     rg_ch_slot        <- mkReg(0);
+    Reg#(UInt#(7))                                     rg_ch_left        <- mkReg(0);
+    Reg#(UInt#(6))                                     rg_ch_slot        <- mkReg(0);
 
     // Deferred terminal_none seal queue for standalone close updates (0 tile write)
     FIFOF#(Tuple2#(BankHandle, FrameOffset))           prog_seal_q       <- mkUGSizedFIFOF(8);
@@ -1032,7 +1032,7 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
                         ? encodeRemoteChainLoadRsp(
                               px, py, sm.cli_x, sm.cli_y,
                               unpack(truncate(sm.handle)), sm.offset,
-                              unpack(sm.rob_tag[4:0]), sm.chain_is_last, rtt, ftr
+                              unpack(sm.rob_tag[5:0]), sm.chain_is_last, rtt, ftr
                           )
                         : (sm.is_legacy_burst
                             ? msgLoad(px, py,
@@ -1097,7 +1097,7 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
                                 ? encodeRemoteChainLoadRsp(
                                       px, py, om.cli_x, om.cli_y,
                                       unpack(truncate(om.handle)), om.offset,
-                                      unpack(om.rob_tag[4:0]), om.chain_is_last, ott, ftr
+                                      unpack(om.rob_tag[5:0]), om.chain_is_last, ott, ftr
                                   )
                                 : (om.is_legacy_burst
                                     ? msgLoad(px, py,
@@ -1277,8 +1277,8 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
                 if (is_ch_req) begin
                     // Donor-side chained CH_IO stream-read: chase local next_ref links at 1.0 tile/cycle!
                     FrameOffset coff = rg_ch_active ? rg_ch_off  : 0;
-                    UInt#(6)   cleft = rg_ch_active ? rg_ch_left : decodeRemoteChainMaxTiles(dmsg.body);
-                    UInt#(5)   cslot = rg_ch_active ? rg_ch_slot : decodeRemoteChainStartSlot(dmsg.body);
+                    UInt#(7)   cleft = rg_ch_active ? rg_ch_left : decodeRemoteChainMaxTiles(dmsg.body);
+                    UInt#(6)   cslot = rg_ch_active ? rg_ch_slot : decodeRemoteChainStartSlot(dmsg.body);
                     Bool at_pg_end   = (coff == 7);
                     Bool ftr_ready   = !at_pg_end || (cleft == 1) || ftr.has_link || ftr.terminal_none;
                     Bool can_loc_nxt = at_pg_end && (cleft > 1) && ftr.has_link

@@ -54,7 +54,7 @@ typedef Bit#(11)    BankHandle;    // Local 0..1151 physical page index in BankS
 typedef Bit#(9)     LinkTlbIdx;    // 0..511 Active Link-TLB index
 typedef Bit#(3)     FrameOffset;   // 0..7 (FRAMES_PER_SET = 8)
 typedef Bit#(3)     EvictPri;      // 0..7 (7 = pinned / non-evictable)
-typedef Bit#(6)     RobTag;        // [5] = 0: CH_MODE (0..31), [5:4] = 2'b10: CH_IO (32..47)
+typedef Bit#(7)     RobTag;        // [6] = 0: CH_MODE (0..31), [6] = 1: CH_IO (64..127)
 typedef Bit#(5)     ChRobSlot;     // CH_MODE 32-slot ROB index (0..31)
 
 typedef struct {
@@ -147,7 +147,7 @@ typedef enum {
 
 function PMUReqDataMsg encodeRemoteDataReq(PMUCoord ox, PMUCoord oy,
                                            PageSlotId slot, RobTag tag);
-    Bit#(8) fl = { 1'b1, 1'b0, tag };
+    Bit#(8) fl = { 1'b1, tag };
     VPStorageLoc loc = VPStorageLoc {
         x: slot.page.x, y: slot.page.y, vp: slot.page.vp, idx: unpack(slot.offset)
     };
@@ -168,19 +168,18 @@ function PMUReqDataMsg encodeRemoteFooterPrefetchReq(PMUCoord ox, PMUCoord oy,
     };
 endfunction
 
-// Donor-side chained burst read for CH_IO (slots 32..63):
-//   frame_limit = { 2'b11, pages_m1[1], start_slot[4:0] },
-//   loc.idx     = { 2'b00, pages_m1[0] }, discard_successor = True.
-// Donor streams up to (pages_m1 + 1) * 8 tiles (8..32), autonomously chasing
+// Donor-side chained burst read for CH_IO (64-slot ROB, slots 64..127):
+//   frame_limit = { 2'b11, start_slot[5:0] },
+//   loc.idx     = pages_m1[2:0], discard_successor = True.
+// Donor streams up to (pages_m1 + 1) * 8 tiles (8..64), autonomously chasing
 // local BankPageFooter.next_ref links on the same donor at 1.0 tile/cycle.
 function PMUReqDataMsg encodeRemoteChainReadReq(PMUCoord ox, PMUCoord oy,
                                                 PageHandle start_pg,
-                                                UInt#(5) start_slot,
-                                                UInt#(2) pages_m1);
-    Bit#(2) pm1_b = pack(pages_m1);
-    Bit#(8) fl = { 2'b11, pm1_b[1], pack(start_slot) };
+                                                UInt#(6) start_slot,
+                                                UInt#(3) pages_m1);
+    Bit#(8) fl = { 2'b11, pack(start_slot) };
     VPStorageLoc loc = VPStorageLoc {
-        x: start_pg.x, y: start_pg.y, vp: start_pg.vp, idx: unpack({ 2'b00, pm1_b[0] })
+        x: start_pg.x, y: start_pg.y, vp: start_pg.vp, idx: pages_m1
     };
     return PMUReqDataMsg {
         hdr: mkHdr(ox, oy, start_pg.x, start_pg.y),
@@ -192,13 +191,12 @@ function Bool isRemoteChainReadReq(MsgReqLoad req);
     return (pack(req.frame_limit)[7:6] == 2'b11) && req.discard_successor;
 endfunction
 
-function UInt#(5) decodeRemoteChainStartSlot(MsgReqLoad req);
-    return unpack(pack(req.frame_limit)[4:0]);
+function UInt#(6) decodeRemoteChainStartSlot(MsgReqLoad req);
+    return unpack(pack(req.frame_limit)[5:0]);
 endfunction
 
-function UInt#(6) decodeRemoteChainMaxTiles(MsgReqLoad req);
-    Bit#(2) pm1_b = { pack(req.frame_limit)[5], pack(req.loc.idx)[0] };
-    UInt#(6) pages = zeroExtend(unpack(pm1_b)) + 1;
+function UInt#(7) decodeRemoteChainMaxTiles(MsgReqLoad req);
+    UInt#(7) pages = zeroExtend(req.loc.idx) + 1;
     return pages << 3;
 endfunction
 
@@ -211,7 +209,7 @@ function Bool decodeRemoteFooterReqIsIO(MsgReqLoad req);
 endfunction
 
 function RobTag decodeRemoteReqRobTag(MsgReqLoad req);
-    return pack(req.frame_limit)[5:0];
+    return pack(req.frame_limit)[6:0];
 endfunction
 
 function PMUNocMsg encodeRemoteLoadRsp(PMUCoord donor_x, PMUCoord donor_y,
@@ -228,14 +226,14 @@ function PMUNocMsg encodeRemoteLoadRsp(PMUCoord donor_x, PMUCoord donor_y,
     };
     return PMUNocMsg {
         hdr: mkHdr(donor_x, donor_y, cli_x, cli_y),
-        operation: (tag[5] == 1'b1) ? NocAccumUpdate : NocData,
+        operation: (tag[6] == 1'b1) ? NocAccumUpdate : NocData,
         needs_successor: (tag[4] == 1'b1),
         is_load: True,
         body: MsgStoreLoad {
             data: tile,
             loc: loc,
             next: nxt,
-            eos: ftr.terminal_none,
+            eos: (tag[5] == 1'b1),
             store_rank: unpack(tag[3:0])
         }
     };
@@ -280,7 +278,7 @@ function PMUNocMsg encodeRemoteChainLoadRsp(PMUCoord donor_x, PMUCoord donor_y,
                                             PMUCoord cli_x, PMUCoord cli_y,
                                             VirtualPointer donor_vp,
                                             FrameOffset beat_off,
-                                            UInt#(5) rob_slot,
+                                            UInt#(6) rob_slot,
                                             Bool is_last,
                                             PMUTaggedTile tile,
                                             BankPageFooter ftr);
@@ -292,7 +290,7 @@ function PMUNocMsg encodeRemoteChainLoadRsp(PMUCoord donor_x, PMUCoord donor_y,
     VPStorageLoc loc = VPStorageLoc {
         x: donor_x, y: donor_y, vp: donor_vp, idx: unpack(beat_off)
     };
-    Bit#(5) sb = pack(rob_slot);
+    Bit#(6) sb = pack(rob_slot);
     return PMUNocMsg {
         hdr: mkHdr(donor_x, donor_y, cli_x, cli_y),
         operation: is_last ? NocAccumForce : NocAccumDrain,
@@ -302,7 +300,7 @@ function PMUNocMsg encodeRemoteChainLoadRsp(PMUCoord donor_x, PMUCoord donor_y,
             data: tile,
             loc: loc,
             next: nxt,
-            eos: ftr.terminal_none,
+            eos: (sb[5] == 1'b1),
             store_rank: unpack(sb[3:0])
         }
     };
@@ -316,8 +314,8 @@ function Bool isRemoteChainLoadLast(PMUNocMsg msg);
     return msg.is_load && (msg.operation == NocAccumForce);
 endfunction
 
-function UInt#(5) decodeRemoteChainRspSlot(PMUNocMsg msg);
-    return unpack({ pack(msg.needs_successor), pack(msg.body.store_rank)[3:0] });
+function UInt#(6) decodeRemoteChainRspSlot(PMUNocMsg msg);
+    return unpack({ pack(msg.body.eos), pack(msg.needs_successor), pack(msg.body.store_rank)[3:0] });
 endfunction
 
 function PageHandle decodeRemoteChainRspPage(PMUNocMsg msg);
@@ -333,8 +331,8 @@ function Bool decodeRemoteFooterRspIsIO(PMUNocMsg msg);
 endfunction
 
 function RobTag decodeRemoteRspRobTag(PMUNocMsg msg);
-    Bit#(1) b5 = (msg.operation == NocAccumUpdate) ? 1'b1 : 1'b0;
-    return { b5, pack(msg.needs_successor), pack(msg.body.store_rank)[3:0] };
+    Bit#(1) b6 = (msg.operation == NocAccumUpdate) ? 1'b1 : 1'b0;
+    return { b6, pack(msg.body.eos), pack(msg.needs_successor), pack(msg.body.store_rank)[3:0] };
 endfunction
 
 function PageFooterRsp decodeRemoteRspFooter(PMUNocMsg msg);
@@ -877,13 +875,13 @@ interface VSCIOServerPortIfc;
     (* always_ready *) method Bool has_io_footer_rsp();
     (* always_ready *) method PageFooterRspBits peek_io_footer_rsp();
     method Action ack_io_footer_rsp();
-    // Ordered CH_IO ROB (slots 32..63) read issue, donor-chained bursts & in-order head retirement
+    // Ordered CH_IO ROB (64 slots: 64..127) read issue, donor-chained bursts & in-order head retirement
     (* always_ready *) method Bool can_issue_io_read(PageHandle page);
     method Action issue_io_read(PageSlotId slot, Bool free_page_on_retire);
-    (* always_ready *) method Bool can_issue_io_chain_read(UInt#(2) pages_m1);
-    method Action issue_io_chain_read(PageHandle start_pg, UInt#(2) pages_m1, Bool free_pages_on_retire);
+    (* always_ready *) method Bool can_issue_io_chain_read(UInt#(3) pages_m1);
+    method Action issue_io_chain_read(PageHandle start_pg, UInt#(3) pages_m1, Bool free_pages_on_retire);
     (* always_ready *) method Bool has_io_chain_done();
-    (* always_ready *) method Tuple3#(UInt#(6), PageHandle, Maybe#(PageHandle)) peek_io_chain_done();
+    (* always_ready *) method Tuple3#(UInt#(7), PageHandle, Maybe#(PageHandle)) peek_io_chain_done();
     method Action ack_io_chain_done();
     (* always_ready *) method Bool io_resp_valid();
     (* always_ready *) method PMUTaggedTileBits io_resp_peek();
@@ -912,10 +910,10 @@ interface VSCIOClientPortIfc;
     (* always_ready *) method Tuple2#(PageSlotId, Bool) peek_io_rd_req();
     method Action ack_io_rd_req();
     (* always_ready *) method Bool has_io_chain_rd_req();
-    (* always_ready *) method Tuple3#(PageHandle, UInt#(2), Bool) peek_io_chain_rd_req();
+    (* always_ready *) method Tuple3#(PageHandle, UInt#(3), Bool) peek_io_chain_rd_req();
     method Action ack_io_chain_rd_req();
     (* always_ready *) method Bool can_put_io_chain_done();
-    method Action put_io_chain_done(Tuple3#(UInt#(6), PageHandle, Maybe#(PageHandle)) done_info);
+    method Action put_io_chain_done(Tuple3#(UInt#(7), PageHandle, Maybe#(PageHandle)) done_info);
     (* always_ready *) method Bool can_put_ordered_io_resp();
     method Action put_ordered_io_resp(PMUTaggedTileBits tile_bits);
 endinterface
