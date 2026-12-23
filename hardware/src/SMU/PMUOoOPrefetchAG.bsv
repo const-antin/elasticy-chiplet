@@ -196,8 +196,9 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
     Bool rg_tlb_inited = True;
 
     // 4-tuple link event: { prev_page, prev_is_sram, new_page, new_is_sram }
-    RWire#(Tuple4#(PageHandle, Bool, PageHandle, Bool)) rw_tlb_link_ins <- mkRWire;
-    RWire#(IoTlbIdx)                                    rw_tlb_fwd_inval <- mkRWire;
+    RWire#(Tuple4#(PageHandle, Bool, PageHandle, Bool)) rw_tlb_link_ins    <- mkRWire;
+    RWire#(IoTlbIdx)                                    rw_tlb_fwd_inval   <- mkRWire;
+    RWire#(PageHandle)                                  rw_tlb_alloc_inval <- mkRWire;
 
     // ------------------------------------------------------------------------
     // 16 Persistent OoO Contexts
@@ -297,15 +298,22 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
     // ========================================================================
     // Rule 1: Link-TLB Init, In-Band Link Insert, Invalidate-on-Read & Refill
     // ========================================================================
-    rule step_tlb_and_footers (isValid(rw_tlb_link_ins.wget) || vsc_ftr_rsp_q.notEmpty || isValid(rw_tlb_fwd_inval.wget));
+    rule step_tlb_and_footers (isValid(rw_tlb_link_ins.wget) || vsc_ftr_rsp_q.notEmpty
+                               || isValid(rw_tlb_fwd_inval.wget) || isValid(rw_tlb_alloc_inval.wget));
         Bit#(512) nxt_fwd_valid = rg_tlb_fwd_valid;
         if (rw_tlb_fwd_inval.wget matches tagged Valid .ih)
             nxt_fwd_valid = clrIoTlbBit(nxt_fwd_valid, ih);
+        if (rw_tlb_alloc_inval.wget matches tagged Valid .apg) begin
+            IoTlbIdx ah = ioTlbHash(apg);
+            if (testIoTlbBit(nxt_fwd_valid, ah) && (tlb_fwd_tag_rf.sub(ah) == apg))
+                nxt_fwd_valid = clrIoTlbBit(nxt_fwd_valid, ah);
+        end
 
         if (rw_tlb_link_ins.wget matches tagged Valid {.prev_pg, .prev_sram, .new_pg, .new_sram}) begin
             IoTlbIdx fh = ioTlbHash(prev_pg);
-            // Keep-Earliest policy: never evict an existing early page link due to later OOO writes.
-            if (!testIoTlbBit(nxt_fwd_valid, fh)) begin
+            // Keep-Earliest policy: never evict a different live page's link,
+            // but ALWAYS overwrite if empty or holding a stale link for the same reallocated handle!
+            if (!testIoTlbBit(nxt_fwd_valid, fh) || (tlb_fwd_tag_rf.sub(fh) == prev_pg)) begin
                 nxt_fwd_valid = setIoTlbBit(nxt_fwd_valid, fh);
                 tlb_fwd_tag_rf.upd(fh, prev_pg);
                 tlb_fwd_next_rf.upd(fh, new_pg);
@@ -425,6 +433,7 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                     if (need_new_pg) begin
                         rg_ready_head   <= rg_ready_head + 1;
                         rg_ready_cnt[0] <= rg_ready_cnt[0] - 1;
+                        rw_tlb_alloc_inval.wset(wpage);
                         if (need_link) begin
                             PageHandle prev_pg = prev_tail_pg;
                             Bool prev_sram     = ctx_tail_is_sram[wctx];
