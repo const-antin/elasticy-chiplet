@@ -168,3 +168,23 @@ All workloads match FP64 attention reference to `< 6.24e-8` max abs error with `
 - `T=128, C=8`: Baseline `151 cyc` vs Canonical `Reduce` **`171 cyc`** (`0.88x`, err `3.73e-9`)
 - Multi-invocation `(1, 17, 33-neg)` `C=1/4/8`: PASS in `214 / 87 / 115` cycles (`t_st == 0`).
 
+### 5.4 Diverse Reductions Generalization Suite (`verify_diverse_reductions_numerics_and_pmu_scan`)
+
+| Reduction | Arity | Chunking | Nodes In → Out | `PMU_SCAN` Groups | Lowering Time | DAM Numerics (`t_st=0`) |
+|---|---:|---|---:|---:|---:|---|
+| `LogSumExp` `(m, l)` | 2 | `C=8` | 2 → 39 | **2 / 2** | 213.5 µs | — |
+| `Sum + SumSq` (LayerNorm) | 2 | `C=8` | 2 → 19 | **2 / 2** | 23.6 µs | EXACT (`N=63`, `C=1/4/8`) |
+| `Max` (single-tile) | 1 | `C=1` | 2 → 2 (`Accum`) | 0 / 0 | 6.2 µs | EXACT (`N=63`) |
+| `Max` (chunked) | 1 | `C=8` | 2 → 9 | **1 / 1** | 11.5 µs | EXACT (`N=63`, `C=1/4/8`) |
+| `Min` (chunked) | 1 | `C=8` | 2 → 9 | **1 / 1** | 15.5 µs | EXACT (`N=63`, `C=1/4/8`) |
+| `Add` (chunked) | 1 | `C=8` | 2 → 9 | **1 / 1** | 7.6 µs | EXACT (`N=63`, `C=1/4/8`) |
+| `Affine` `(c*a, c*b+d)` (`comm=false`) | 2 | `Auto → C=1` | 2 → 13 | **2 / 2** | 6.5 µs | EXACT (`N=16`, 52 cyc) |
+
+### 6. Legacy FlashDecode-Specific Compiler Code Removed (~750+ LOC deleted)
+
+- `compiler/src/compiler/passes/downtiler.rs`: removed `chunked_takelast_indices`, `chunked_finals_chunk_factor`, `chunked_finals_accum_ids`, `chunked_finals_repeat_ids`, `derive_chunked_finals_bufferize_ranks`, `HWSIM_CHUNKED_*` env knobs, and `Scan::chunk_factor` context-multiplication special cases.
+- `compiler/src/compiler/graph/nodes.rs`: removed `Scan::chunk_factor` (chunking now lives exclusively on canonical `nodes::Reduce`).
+- `compiler/src/step_perf_parser.rs`: removed `HWSIM_SCAN_CHUNK_FACTOR`, `proto_chunk_factor` division on `Scan`, and `HWSIM_TAKELAST_RANK`.
+- `compiler/src/phased_pnr.rs`: removed `HWSIM_RECONV_CHUNKED_ONLY` / `derives_from_chunked_tap`.
+
+

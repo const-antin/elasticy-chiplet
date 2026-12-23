@@ -4143,21 +4143,6 @@ pub struct Scan {
     /// not an edge (see `SelectInit`). Distinct from the legacy `init`
     /// field above, which is unrelated to this lowering path.
     pub loop_init: Option<SelectInit>,
-    /// Flash-decoding chunk count `C` (default 1 = today's sequential
-    /// scan). The scanned axis is split into `C` independent recurrences
-    /// via STRIDED DEALING — chunk `c` owns stream elements `j ≡ c (mod
-    /// C)` — so the input stream's order is UNCHANGED and each chunk
-    /// becomes an extra `Select` context (multiplying the state's own
-    /// physical tile fold contexts). Contract: when `chunk_factor > 1`, the
-    /// `ctr` edge must already carry the PER-CHUNK trip count
-    /// (`ceil(total/C)`; whoever sets this field divides — see
-    /// `step_perf_parser`'s `HWSIM_SCAN_CHUNK_FACTOR` handling) and
-    /// the scanned stream must supply exactly `C x per-chunk-count` tiles
-    /// per invocation (pad with the fold's neutral elements if ragged).
-    /// Each chunk computes an independent partial; a merge epilogue
-    /// (rescale-and-sum, see FLASH_DECODING_FEASIBILITY.md) combines the
-    /// `C` finals that `TakeLast` now emits per invocation.
-    pub chunk_factor: usize,
     /// Whether the lowered loop gets a carry PMU on its feedback path.
     /// `Select` emits one initial state per context before it consumes
     /// feedback, so the loop must hold a full round. `None` (the default)
@@ -4200,7 +4185,6 @@ impl Scan {
             inclusive: false,
             output_prior: None,
             loop_init: None,
-            chunk_factor: 1,
             feedback_buffer: None,
             output_index: None,
         }
@@ -4228,7 +4212,6 @@ impl Scan {
             inclusive: false,
             output_prior: None,
             loop_init: None,
-            chunk_factor: 1,
             feedback_buffer: None,
             output_index: None,
         }
@@ -4268,7 +4251,6 @@ impl Scan {
             inclusive,
             output_prior: Some(output_prior),
             loop_init,
-            chunk_factor: 1,
             feedback_buffer: None,
             output_index: None,
         }

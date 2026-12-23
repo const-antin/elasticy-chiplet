@@ -2822,101 +2822,19 @@ fn parse_to_nodes_graph_inner(
                     .product::<usize>()
                     .max(1);
 
-                // Flash-decoding experiment knob (`HWSIM_SCAN_CHUNK_FACTOR=C`):
-                // split every static-trip-count Scan into C independent
-                // chunk recurrences (strided dealing; see
-                // `nodes::Scan::chunk_factor`'s contract). The per-chunk
-                // trip count is `n / C` — the division happens HERE because
-                // this is where the static count is known and the ctr
-                // `Literal` is synthesized. Requires divisibility (neutral-
-                // element padding of the scanned stream isn't synthesized
-                // yet); dynamic-ctr scans are left unchunked with a loud
-                // warning. NOTE: with C > 1 each Scan's `TakeLast` tap
-                // emits C context-finals per invocation instead of 1, so
-                // the epilogue is only numerically meaningful once the
-                // frontend adds the merge (FLASH_DECODING_FEASIBILITY.md) —
-                // this knob exists for ring-throughput measurements.
-                let chunk_factor: usize = std::env::var("HWSIM_SCAN_CHUNK_FACTOR")
-                    .ok()
-                    .and_then(|v| v.parse().ok())
-                    .filter(|&cf| cf > 1)
-                    .unwrap_or(1);
-
-                // Frontend-declared chunking (proto `chunk_factor`,
-                // flash-decoding): the frontend already divided the ctr
-                // metadata (ceil(tiles/C)) and padded every DynN walk to a
-                // multiple of C, so NO division happens here -- works for
-                // dynamic ctrs, which the env knob above cannot handle.
-                // Declared per-Scan in the graph, it takes precedence over
-                // the whole-graph env experiment knob.
-                let proto_chunk_factor = scan.chunk_factor.unwrap_or(0).max(1) as usize;
-                if proto_chunk_factor > 1 {
-                    if chunk_factor > 1 {
-                        eprintln!(
-                            "WARNING: HWSIM_SCAN_CHUNK_FACTOR={chunk_factor} ignored for \
-                             Scan (op {}) -- the graph declares chunk_factor={} itself \
-                             (ctr already divided by the frontend)",
-                            operation.id, proto_chunk_factor
-                        );
-                    }
-                    println!(
-                        "flash-decoding: Scan (op {}) runs {proto_chunk_factor} \
-                         chunk contexts (per-chunk ctr supplied by the frontend)",
-                        operation.id
-                    );
-                }
-
-                // For a STATIC ctr the parser synthesizes the ctr Literal
-                // from the declared (already padded, full-length) axis, so
-                // the per-chunk division happens here whichever mechanism
-                // requested the chunking. For a DYNAMIC ctr the frontend's
-                // divided metadata stream is used as-is.
-                let effective_chunk_factor = if proto_chunk_factor > 1 {
-                    proto_chunk_factor
-                } else {
-                    chunk_factor
-                };
                 let (ctr, rank) = match static_rank {
                     Some(n) => {
-                        let per_chunk = if effective_chunk_factor > 1 {
-                            assert!(
-                                n % effective_chunk_factor == 0,
-                                "chunk factor {effective_chunk_factor} must divide the \
-                                 scanned axis length {n} (stream padding is not \
-                                 synthesized yet; pick a divisible C or pad the model)"
-                            );
-                            println!(
-                                "chunking Scan (op {}) into \
-                                 {effective_chunk_factor} contexts x {} steps (was 1 x {n})",
-                                operation.id,
-                                n / effective_chunk_factor
-                            );
-                            n / effective_chunk_factor
-                        } else {
-                            n
-                        };
                         let ctr = ChannelID::new();
                         let ctr_tile_size = to_symbolic(&scan.dtype_b);
                         nodes.push(Box::new(crate::compiler::graph::nodes::Literal::new_with_count(
-                            crate::compiler::graph::tile::Tile::from_scalar(Scalar::U32(per_chunk as u32)),
+                            crate::compiler::graph::tile::Tile::from_scalar(Scalar::U32(n as u32)),
                             ctr,
                             ctr_tile_size,
                             invocations,
                         )));
-                        (ctr, per_chunk)
+                        (ctr, n)
                     }
-                    None => {
-                        if chunk_factor > 1 && proto_chunk_factor <= 1 {
-                            eprintln!(
-                                "WARNING: HWSIM_SCAN_CHUNK_FACTOR={chunk_factor} ignored for \
-                                 Scan (op {}) with a dynamic ctr — per-chunk trip-count \
-                                 division needs a static count (frontend must divide for \
-                                 ragged lengths, see proto Scan.chunk_factor)",
-                                operation.id
-                            );
-                        }
-                        (real_ctr_source_edge, 0)
-                    }
+                    None => (real_ctr_source_edge, 0),
                 };
 
                 // Preserve the frontend's uniform seed through Select codegen.
@@ -2944,17 +2862,6 @@ fn parse_to_nodes_graph_inner(
                     scan.inclusive,
                     Some(to_symbolic(&scan.dtype_b)),
                 );
-                // The node field's contract is "ctr already carries the
-                // per-chunk count", which holds for: proto-declared chunking
-                // (frontend divided the dynamic metadata / parser divided
-                // the static Literal above), or the env knob on a static
-                // ctr (divided above). The env knob on a DYNAMIC ctr never
-                // divided anything, so it must not set the field.
-                if proto_chunk_factor > 1 {
-                    scan_node.chunk_factor = proto_chunk_factor;
-                } else if chunk_factor > 1 && static_rank.is_some() {
-                    scan_node.chunk_factor = chunk_factor;
-                }
                 scan_node.output_index = output_index;
                 scan_node.feedback_buffer = scan.feedback_buffer;
                 nodes.push(Box::new(scan_node))
@@ -3040,24 +2947,7 @@ fn parse_to_nodes_graph_inner(
                     }
                     found
                 };
-                let derived_rank = if taps_scan { 1 } else { 2 };
-                let take_last_rank: usize = std::env::var("HWSIM_TAKELAST_RANK")
-                    .ok()
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(derived_rank);
-                if take_last_rank != 2 || taps_scan {
-                    println!(
-                        "TakeLast (op {}): rank {} ({}, taps {})",
-                        operation.id,
-                        take_last_rank,
-                        if std::env::var("HWSIM_TAKELAST_RANK").is_ok() {
-                            "env override"
-                        } else {
-                            "derived"
-                        },
-                        if taps_scan { "a Scan" } else { "no Scan" },
-                    );
-                }
+                let take_last_rank = if taps_scan { 1 } else { 2 };
                 nodes.push(Box::new(crate::compiler::graph::nodes::TakeLast::new_with_rank(
                     input,
                     output,

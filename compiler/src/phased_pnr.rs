@@ -1453,47 +1453,6 @@ pub fn buffer_reconvergent_fast_paths(nodes: &mut Vec<Box<dyn Node>>) -> usize {
         for ich in n.get_inputs() { ch_to_cons.entry(ich).or_default().push(idx); }
     }
 
-    // `HWSIM_RECONV_CHUNKED_ONLY=1`: keep only sites whose FAST-PATH input
-    // derives from a CHUNKED scan's `TakeLast` tap -- i.e. the flash-decoding
-    // merge, and nothing else.
-    //
-    // Why: the merge's re-expansion is `RepeatStatic(count = chunk_factor = 2)`,
-    // so it only passes the selector at `HWSIM_RECONV_MIN_REPEAT=1` -- and at
-    // that threshold EIGHT other count>=2 sites qualify too. Measured: 9 sites
-    // inserted and the phase plan regressed from
-    // `color_8_color_12_color_9_color_10` to `color_8_color_12` (the extra
-    // Bufferizes cost the tiles that were holding the co-phasing together), so
-    // the T1 buffer could not be judged on its own merits. This predicate gets
-    // the merge edge without paying for the other eight.
-    let chunked_only = std::env::var("HWSIM_RECONV_CHUNKED_ONLY").is_ok();
-    let derives_from_chunked_tap = |start: ChannelID, nodes: &Vec<Box<dyn Node>>| -> bool {
-        use crate::compiler::graph::nodes as N;
-        let mut cur = Some(start);
-        let mut hops = 0;
-        while hops < 12 {
-            hops += 1;
-            let Some(ch) = cur else { return false };
-            let Some(&p) = ch_to_prod.get(&ch) else { return false };
-            if let Some(tl) = nodes[p].as_any().downcast_ref::<N::TakeLast>() {
-                let mut e = tl.input;
-                loop {
-                    let Some(&q) = ch_to_prod.get(&e) else { return false };
-                    if let Some(bc) = nodes[q].as_any().downcast_ref::<N::Broadcast>() {
-                        e = bc.input; continue;
-                    }
-                    if let Some(sc) = nodes[q].as_any().downcast_ref::<N::Scan>() {
-                        return sc.chunk_factor > 1;
-                    }
-                    return false;
-                }
-            }
-            let ins = nodes[p].get_inputs();
-            if ins.len() != 1 { return false; }
-            cur = Some(ins[0]);
-        }
-        false
-    };
-
     // HWSIM_RECONV_REPEATREF=1: treat a `RepeatRef` as a re-expansion too.
     //
     // The selector above keys on `RepeatStatic.count`, which is a STATIC
@@ -1552,9 +1511,7 @@ pub fn buffer_reconvergent_fast_paths(nodes: &mut Vec<Box<dyn Node>>) -> usize {
                                 let fp = ch_to_prod.get(&ins[i]).copied();
                                 let already = fp.map(|p| nodes[p].as_any()
                                     .downcast_ref::<Bufferize>().is_some()).unwrap_or(false);
-                                let chunked_ok = !chunked_only
-                                    || derives_from_chunked_tap(ins[i], nodes);
-                                if !already && chunked_ok {
+                                if !already {
                                     if std::env::var("HWSIM_RECONV_REPORT").is_ok() {
                                         eprintln!("[T1 reconv] RepeatStatic x{factor} -> Map {c}: buffering its other input");
                                     }

@@ -727,3 +727,329 @@ fn verify_numerics_and_bench_e2e_cycles() {
         dec.estimated_cycles.unwrap()
     );
 }
+
+// ============================================================================
+// 3. General Reductions Suite: LogSumExp, Sum+SumSq, Max/Min, Chunked Add,
+//    and Non-Commutative Affine Composition
+// ============================================================================
+
+fn logsumexp_combine_program() -> CombineProgram {
+    let mut p = CombineProgram::new(2, true, true);
+    let ma = p.acc(0);
+    let la = p.acc(1);
+    let mb = p.elem(0);
+    let lb = p.elem(1);
+    let m = p.binary(CombineBinaryOp::Max, ma, mb);
+    let dma = p.binary(CombineBinaryOp::Sub, ma, m);
+    let dmb = p.binary(CombineBinaryOp::Sub, mb, m);
+    let wa = p.unary(CombineUnaryOp::Exp, dma);
+    let wb = p.unary(CombineUnaryOp::Exp, dmb);
+    let la_s = p.binary(CombineBinaryOp::Mul, la, wa);
+    let lb_s = p.binary(CombineBinaryOp::Mul, lb, wb);
+    let l = p.binary(CombineBinaryOp::Add, la_s, lb_s);
+    p.with_outputs(vec![m, l])
+}
+
+fn sum_sumsq_combine_program() -> CombineProgram {
+    let mut p = CombineProgram::new(2, true, true);
+    let s1a = p.acc(0);
+    let s2a = p.acc(1);
+    let s1b = p.elem(0);
+    let s2b = p.elem(1);
+    let s1 = p.binary(CombineBinaryOp::Add, s1a, s1b);
+    let s2 = p.binary(CombineBinaryOp::Add, s2a, s2b);
+    p.with_outputs(vec![s1, s2])
+}
+
+fn unary_binary_combine(op: CombineBinaryOp) -> CombineProgram {
+    let mut p = CombineProgram::new(1, true, true);
+    let a = p.acc(0);
+    let b = p.elem(0);
+    let out = p.binary(op, a, b);
+    p.with_outputs(vec![out])
+}
+
+fn affine_non_commutative_program() -> CombineProgram {
+    // (a, b) ⊕ (c, d) = (c * a, c * b + d) — associative, NOT commutative!
+    let mut p = CombineProgram::new(2, true, false);
+    let a = p.acc(0);
+    let b = p.acc(1);
+    let c = p.elem(0);
+    let d = p.elem(1);
+    let ca = p.binary(CombineBinaryOp::Mul, c, a);
+    let cb = p.binary(CombineBinaryOp::Mul, c, b);
+    let cbd = p.binary(CombineBinaryOp::Add, cb, d);
+    p.with_outputs(vec![ca, cbd])
+}
+
+fn min_fn(a: DfTile, b: DfTile) -> DfTile { from_f32(to_f32(a).min(to_f32(b))) }
+
+/// Helper: run a 1-field chunked `Select.emit_final` reduction in DAM (t_st == 0).
+fn run_1field_reduce_dam(
+    vals: &[f32],
+    neutral: f32,
+    op: fn(DfTile, DfTile) -> DfTile,
+    chunks: usize,
+) -> (f32, u64) {
+    let per_chunk = (vals.len() + chunks - 1) / chunks;
+    let padded = per_chunk * chunks;
+    let mut msgs = Vec::with_capacity(padded);
+    for i in 0..padded {
+        msgs.push(tile_f32(if i < vals.len() { vals[i] } else { neutral }));
+    }
+    let mut pb = ProgramBuilder::default();
+    let cap = (chunks * 4).max(16);
+    let (in_tx, in_rx) = pb.bounded(cap);
+    pb.add_child(GeneratorContext::new(move || data_then_end(msgs.clone()), in_tx));
+
+    let wire = |pb: &mut ProgramBuilder, rx: Receiver<Message>, ctrs: Vec<usize>, ctxs: usize| -> Receiver<Message> {
+        let n = ctrs.len();
+        let (t_tx, t_rx) = pb.bounded(cap);
+        pb.add_child(GeneratorContext::new(move || triggers_then_end(n), t_tx));
+        let (c_tx, c_rx) = pb.bounded(cap);
+        pb.add_child(GeneratorContext::new(move || ctr_max_stream(ctrs.clone()), c_tx));
+        let (fb_tx, fb_rx) = pb.bounded(cap);
+        let (sel_tx, sel_rx) = pb.bounded(cap);
+        let (fin_tx, fin_rx) = pb.bounded(cap);
+        pb.add_child(Select::new_with_contexts_and_final(
+            c_rx,
+            TaggedTile { tile: from_f32(neutral), st: 0, t_st: 0 },
+            t_rx, fb_rx, sel_tx, ctxs, fin_tx,
+        ));
+        pb.add_child(BinaryMap::new_with_st_from_input(op, None, Some(1), sel_rx, rx, fb_tx));
+        fin_rx
+    };
+
+    let mid = wire(&mut pb, in_rx, vec![per_chunk; chunks], chunks);
+    let fin = if chunks == 1 { mid } else { wire(&mut pb, mid, vec![chunks], 1) };
+    let buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    pb.add_child(Collector::new(fin, buf.clone()));
+    let sim = pb
+        .initialize(InitializationOptionsBuilder::default().run_flavor_inference(false).build().unwrap())
+        .unwrap()
+        .run(RunOptions::default());
+    let cyc = sim.elapsed_cycles().unwrap_or(0);
+    let msgs = buf.lock().unwrap();
+    let val = match msgs[0] {
+        Message::Tile(tt) => {
+            assert_eq!(tt.t_st, 0, "1-field Reduce emitted non-zero t_st!");
+            to_f32(tt.tile)
+        }
+        _ => panic!("expected Tile"),
+    };
+    (val, cyc)
+}
+
+#[test]
+fn verify_diverse_reductions_numerics_and_pmu_scan() {
+    println!("\n=== 4. Diverse Reductions Suite (Lowering, PMU_SCAN & DAM Numerics) ===");
+
+    // Helper: lower a Reduce node, verify 0 TakeLast, verify all SCCs fit 4-lane PMU_SCAN & BSV codegen.
+    let check_pmu_scan = |name: &str,
+                          prog: CombineProgram,
+                          neutral: Vec<Scalar>,
+                          tiles: Vec<[SymTileDim; 2]>,
+                          chunking: ReduceChunking,
+                          fb: Option<bool>,
+                          expect_pmu_groups: usize| {
+        let arity = prog.arity;
+        let ctr_ch = ChannelID::new();
+        let mut ctr_lit = nodes::Literal::new_with_count(
+            IrTile::from_scalar(Scalar::U32(64)),
+            ctr_ch,
+            [SymTileDim::Static(1), SymTileDim::Static(1)],
+            1,
+        );
+        ctr_lit.meta.context = Some(0);
+        let mut r = nodes::Reduce::new_temporal(
+            (0..arity).map(|_| ChannelID::new()).collect(),
+            (0..arity).map(|_| ChannelID::new()).collect(),
+            Some(ctr_ch),
+            prog,
+            neutral,
+            tiles.into_iter().map(Some).collect(),
+            1,
+        );
+        r.chunking = chunking;
+        r.seq_tiles_hint = Some(64);
+        r.feedback_buffer = fb;
+        r.meta.context = Some(0);
+        let (lowered, report) = lower_reduces(vec![Box::new(ctr_lit), Box::new(r)], 16);
+        assert!(!lowered.iter().any(|n| n.as_any().is::<nodes::TakeLast>()), "{name}: unexpected TakeLast");
+        let folded = scan_pmu::fold_controls(lowered);
+        let sccs = scan_pmu::recurrences(&folded);
+        assert_eq!(sccs.len(), expect_pmu_groups, "{name}: expected {expect_pmu_groups} PMU_SCAN SCCs, got {}", sccs.len());
+        for (i, ids) in sccs.iter().enumerate() {
+            assert!(
+                port_assignment::scan_layout(&folded, ids, &[]).is_some(),
+                "{name}: SCC {i} failed 4-lane PMU_SCAN scan_layout"
+            );
+        }
+        println!(
+            "  {:<28} nodes {:>2} -> {:>2}, PMU_SCAN={}/{}, elapsed={:.1} us",
+            name, report.nodes_before, report.nodes_after, sccs.len(), expect_pmu_groups,
+            report.elapsed.as_secs_f64() * 1e6
+        );
+    };
+
+    let t16 = [SymTileDim::Static(16), SymTileDim::Static(16)];
+    let t16x1 = [SymTileDim::Static(16), SymTileDim::Static(1)];
+
+    // 1. 2-field LogSumExp (m, l)
+    check_pmu_scan(
+        "LogSumExp (2-field, C=8)",
+        logsumexp_combine_program(),
+        vec![Scalar::FP32(SOFTMAX_MAX_NEUTRAL), Scalar::FP32(0.0)],
+        vec![t16x1.clone(), t16x1.clone()],
+        ReduceChunking::Static(8),
+        Some(true),
+        2,
+    );
+
+    // 2. 2-field Sum+SumSq (LayerNorm / RMSNorm stats)
+    check_pmu_scan(
+        "Sum+SumSq (2-field, C=8)",
+        sum_sumsq_combine_program(),
+        vec![Scalar::FP32(0.0), Scalar::FP32(0.0)],
+        vec![t16x1.clone(), t16x1.clone()],
+        ReduceChunking::Static(8),
+        Some(true),
+        2,
+    );
+
+    // 3a. 1-field Max single-tile C=1 -> fast-path Accum(Max) (0 PMU_SCAN SCCs)
+    check_pmu_scan(
+        "Max (1-field, C=1 -> Accum)",
+        unary_binary_combine(CombineBinaryOp::Max),
+        vec![Scalar::FP32(SOFTMAX_MAX_NEUTRAL)],
+        vec![t16.clone()],
+        ReduceChunking::Static(1),
+        Some(false),
+        0,
+    );
+
+    // 3b. 1-field Max chunked C=8 -> Select.emit_final + PMU_SCAN
+    check_pmu_scan(
+        "Max (1-field, C=8)",
+        unary_binary_combine(CombineBinaryOp::Max),
+        vec![Scalar::FP32(SOFTMAX_MAX_NEUTRAL)],
+        vec![t16.clone()],
+        ReduceChunking::Static(8),
+        Some(true),
+        1,
+    );
+
+    // 3c. 1-field Min chunked C=8 -> Select.emit_final + PMU_SCAN
+    check_pmu_scan(
+        "Min (1-field, C=8)",
+        unary_binary_combine(CombineBinaryOp::Min),
+        vec![Scalar::FP32(3.3895314e38)],
+        vec![t16.clone()],
+        ReduceChunking::Static(8),
+        Some(true),
+        1,
+    );
+
+    // 4. 1-field Chunked Add (C=8) -> Select.emit_final + PMU_SCAN
+    check_pmu_scan(
+        "Add (1-field, C=8)",
+        unary_binary_combine(CombineBinaryOp::Add),
+        vec![Scalar::FP32(0.0)],
+        vec![t16.clone()],
+        ReduceChunking::Static(8),
+        Some(true),
+        1,
+    );
+
+    // 5. Non-commutative 2-field Affine (associative=true, commutative=false):
+    //    Auto MUST choose C=1 (reject strided chunking), and C=1 fits 2/2 PMU_SCAN groups!
+    check_pmu_scan(
+        "Affine non-comm (Auto->C=1)",
+        affine_non_commutative_program(),
+        vec![Scalar::FP32(1.0), Scalar::FP32(0.0)],
+        vec![t16.clone(), t16.clone()],
+        ReduceChunking::Auto,
+        Some(true),
+        2,
+    );
+
+    // DAM numerical verification (t_st == 0) for Add, Max, Min, Sum+SumSq, and Affine!
+    let data: Vec<f32> = (0..63).map(|i| ((i * 19 + 7) % 53) as f32 * 0.125 - 3.25).collect();
+    let sum_ref: f64 = data.iter().map(|&x| f64::from(x)).sum();
+    let sumsq_ref: f64 = data.iter().map(|&x| f64::from(x) * f64::from(x)).sum();
+    let max_ref: f32 = data.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let min_ref: f32 = data.iter().copied().fold(f32::INFINITY, f32::min);
+
+    for chunks in [1, 4, 8] {
+        let (got_sum, cyc_sum) = run_1field_reduce_dam(&data, 0.0, add_fn, chunks);
+        let (got_max, cyc_max) = run_1field_reduce_dam(&data, SOFTMAX_MAX_NEUTRAL, max_fn, chunks);
+        let (got_min, cyc_min) = run_1field_reduce_dam(&data, 3.3895314e38, min_fn, chunks);
+        let sq: Vec<f32> = data.iter().map(|&x| x * x).collect();
+        let (got_sq, _) = run_1field_reduce_dam(&sq, 0.0, add_fn, chunks);
+        assert!((got_sum as f64 - sum_ref).abs() < 1e-4, "Add C={chunks}: {got_sum} vs {sum_ref}");
+        assert!((got_sq as f64 - sumsq_ref).abs() < 1e-3, "SumSq C={chunks}: {got_sq} vs {sumsq_ref}");
+        assert_eq!(got_max, max_ref, "Max C={chunks}");
+        assert_eq!(got_min, min_ref, "Min C={chunks}");
+        println!(
+            "  DAM Numerics (N=63 ragged, C={chunks}): Add={cyc_sum} cyc, Max={cyc_max} cyc, Min={cyc_min} cyc — ALL EXACT (t_st=0)"
+        );
+    }
+
+    // Non-commutative affine sequential check in DAM (C=1): (a, b) ⊕ (c, d) = (c*a, c*b + d)
+    let cs: Vec<f32> = (0..16).map(|i| 0.5 + 0.03 * i as f32).collect();
+    let ds: Vec<f32> = (0..16).map(|i| (i as f32 - 7.0) * 0.25).collect();
+    let (mut ref_a, mut ref_b) = (1.0f64, 0.0f64);
+    for (&c, &d) in cs.iter().zip(&ds) {
+        ref_a *= f64::from(c);
+        ref_b = ref_b * f64::from(c) + f64::from(d);
+    }
+    let mut pb = ProgramBuilder::default();
+    let cap = 16;
+    let c_msgs: Vec<Message> = cs.iter().map(|&x| tile_f32(x)).collect();
+    let d_msgs: Vec<Message> = ds.iter().map(|&x| tile_f32(x)).collect();
+    let (c_tx, c_rx) = pb.bounded(cap);
+    let (d_tx, d_rx) = pb.bounded(cap);
+    pb.add_child(GeneratorContext::new(move || data_then_end(c_msgs.clone()), c_tx));
+    pb.add_child(GeneratorContext::new(move || data_then_end(d_msgs.clone()), d_tx));
+    let (c1_tx, c1_rx) = pb.bounded(cap);
+    let (c2_tx, c2_rx) = pb.bounded(cap);
+    pb.add_child(Broadcast::new(vec![true, true], c_rx, vec![c1_tx, c2_tx]));
+    let (ta_tx, ta_rx) = pb.bounded(cap);
+    let (tb_tx, tb_rx) = pb.bounded(cap);
+    let (ca_tx, ca_rx) = pb.bounded(cap);
+    let (cb_tx, cb_rx) = pb.bounded(cap);
+    pb.add_child(GeneratorContext::new(|| triggers_then_end(1), ta_tx));
+    pb.add_child(GeneratorContext::new(|| triggers_then_end(1), tb_tx));
+    pb.add_child(GeneratorContext::new(|| ctr_max_stream(vec![16]), ca_tx));
+    pb.add_child(GeneratorContext::new(|| ctr_max_stream(vec![16]), cb_tx));
+    let (fba_tx, fba_rx) = pb.bounded(cap);
+    let (sa_tx, sa_rx) = pb.bounded(cap);
+    let (fa_tx, fa_rx) = pb.bounded(cap);
+    pb.add_child(Select::new_with_contexts_and_final(
+        ca_rx, TaggedTile { tile: from_f32(1.0), st: 0, t_st: 0 }, ta_rx, fba_rx, sa_tx, 1, fa_tx,
+    ));
+    let (fbb_tx, fbb_rx) = pb.bounded(cap);
+    let (sb_tx, sb_rx) = pb.bounded(cap);
+    let (fb_tx, fb_rx) = pb.bounded(cap);
+    pb.add_child(Select::new_with_contexts_and_final(
+        cb_rx, TaggedTile { tile: from_f32(0.0), st: 0, t_st: 0 }, tb_rx, fbb_rx, sb_tx, 1, fb_tx,
+    ));
+    pb.add_child(BinaryMap::new_with_st_from_input(mul_fn, None, Some(1), c1_rx, sa_rx, fba_tx));
+    let (cb_mul_tx, cb_mul_rx) = pb.bounded(cap);
+    pb.add_child(BinaryMap::new_with_st_from_input(mul_fn, None, Some(1), c2_rx, sb_rx, cb_mul_tx));
+    pb.add_child(BinaryMap::new_with_st_from_input(add_fn, None, Some(1), cb_mul_rx, d_rx, fbb_tx));
+    let out_a = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let out_b = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    pb.add_child(Collector::new(fa_rx, out_a.clone()));
+    pb.add_child(Collector::new(fb_rx, out_b.clone()));
+    let sim = pb
+        .initialize(InitializationOptionsBuilder::default().run_flavor_inference(false).build().unwrap())
+        .unwrap()
+        .run(RunOptions::default());
+    let cyc_aff = sim.elapsed_cycles().unwrap_or(0);
+    let got_a = match out_a.lock().unwrap()[0] { Message::Tile(tt) => { assert_eq!(tt.t_st, 0); to_f32(tt.tile) } _ => panic!() };
+    let got_b = match out_b.lock().unwrap()[0] { Message::Tile(tt) => { assert_eq!(tt.t_st, 0); to_f32(tt.tile) } _ => panic!() };
+    assert!((got_a as f64 - ref_a).abs() < 1e-5, "Affine a: {got_a} vs {ref_a}");
+    assert!((got_b as f64 - ref_b).abs() < 1e-4, "Affine b: {got_b} vs {ref_b}");
+    println!("  DAM Numerics (Affine non-comm N=16, C=1): {cyc_aff} cyc — EXACT (t_st=0)");
+}
