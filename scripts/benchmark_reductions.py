@@ -90,7 +90,7 @@ def measure(case, args):
     log = directory / "pnr.log"
     with log.open("w") as stream:
         subprocess.run([args.pnr.resolve(), "--pb", step / "program.pb", "--out-dir", compiler],
-                       cwd=step, env={"HWSIM_ANNEAL_ITERS": "500", **os.environ, **chip.environment()},
+                       cwd=step, env={**os.environ, **chip.environment()},
                        stdout=stream, stderr=subprocess.STDOUT, check=True)
     text = log.read_text()
     config = (compiler / "graph/PackedConfigs.bsv").read_text()

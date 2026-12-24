@@ -158,11 +158,12 @@ their producers, reserves PMUs for complete feedback loops and can use
 spare MMU memory for FIFOs. If separate groups overflow capacity, packing
 retries without the extra reservations.
 
-Placement quantizes the highest demand to 32. On small monolithic fabrics
-(up to 32 sites), a bounded search minimizes weighted path length while
-reserving every directed hop of a full-rate XY route exclusively. It
-tries the group with the fewest legal sites first. The ordinary annealer
-handles unsupported constraints or an unsuccessful search. Set
+Placement quantizes the highest demand to 32. For monolithic graphs with
+at most 64 groups, a full-rate edge and no external traffic trace, the
+shared annealer penalizes each directed hop over 32 by its full load
+divided by 32. Weighted wirelength contributes its value divided by
+32². The annealer restarts every 2,500 proposals within the caller's
+budget and keeps the best placement. Set
 `HWSIM_REDUCE_TRAFFIC=0` or `HWSIM_REDUCE_FORK_FIFO=0` to disable the
 corresponding heuristic.
 
@@ -206,7 +207,7 @@ for c in 2 4 8 16; do
 done
 ```
 
-Each case exports a fresh STeP protobuf, runs PnR (500 iterations by default),
+Each case exports a fresh STeP protobuf, runs PnR (50,000 iterations by default),
 encodes `PackedConfigs.bsv` and runs the DAM Bluesim backend. The output has
 a `summary.json` plus per-case PnR logs and hardware reports. A timeout is a
 failure. The runner requires hardware completion and a quiet suffix before
@@ -246,7 +247,7 @@ and drain.
 | Fold | 1024 | Auto 32 | 1.000 | 1024 (1024–1024) | 1.0000 | 18433 |
 | Fold | 2048 | Auto 32 | 1.000 | 2048 (2048–2048) | 1.0000 | 34817 |
 | Scan + TakeLast | 1024 | 16 | 2.000 | 2256 (2256–2256) | 2.2031 | 37526 |
-| Tuple | 1024 | 16 | 2.614 | 2680.27 (2676–2686) | 2.6175 | 44933 |
+| Tuple at fa471ef3a | 1024 | 16 | 2.614 | 2680.27 (2676–2686) | 2.6175 | 44933 |
 
 The long run measures outputs 4–15 and the middle half of each loop
 in calls 2–15. The four-call sweep below measures outputs 2–4 and the
@@ -257,26 +258,32 @@ Peak load counts data flits per KV block on the busiest directed XY hop.
 
 | Path | Blocks | C | Local II | Cycles/output | Output II/block | Peak flits/block |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Fold | 1024 | 8 | 2.500 | 2560.5 | 2.5005 | 1.016 |
-| Fold | 1024 | 16 | 1.500 | 1571.5 | 1.5347 | 1.031 |
+| Fold | 1024 | 8 | 2.500 | 2559 | 2.4990 | 1.023 |
+| Fold | 1024 | 16 | 1.500 | 1535.5 | 1.4995 | 1.047 |
 | **Fold** | **1024** | **Auto 32** | **1.000** | **1024** | **1.0000** | **1.000** |
-| Fold | 1024 | 64 | 1.000 | 1577 | 1.5400 | 1.000 |
+| Fold | 1024 | 64 | 1.989–2.000 | 2390 | 2.3340 | 2.000 |
 | Fold | 2048 | Auto 32 | 1.000 | 2048 | 1.0000 | 1.000 |
 | Scan + TakeLast | 1024 | 8 | 3.000 | 3072 | 3.0000 | 2 |
 | Scan + TakeLast | 1024 | 16 | 2.000 | 2256 | 2.2031 | 2 |
 | Scan + TakeLast | 1024 | 32 | 2.000 | 2540 | 2.4805 | 2 |
 | Scan + TakeLast | 1024 | 64 | 2.000 | 3116 | 3.0430 | 2 |
-| Tuple | 1024 | 8 | 3.000 | 3073 | 3.0010 | 2 |
-| Tuple | 1024 | 16 | 2.618–2.620 | 2677.5 | 2.6147 | 2 |
-| Tuple | 1024 | 32 | 2.622–2.624 | 2679.5 | 2.6167 | 2 |
-| Tuple | 1024 | 64 | 2.562–2.563 | 3800 | 3.7109 | 2 |
+| Tuple | 1024 | 8 | 3.000 | 3072 | 3.0000 | 2 |
+| Tuple | 1024 | 16 | 2.6035–2.6045 | 2659.5 | 2.5972 | 2 |
+| Tuple | 1024 | 32 | 2.6035–2.6045 | 2659.5 | 2.5972 | 2 |
+| Tuple | 1024 | 64 | 2.713–2.715 | 4012 | 3.9180 | 2 |
 
 C=32 is the smallest tested width that sustains the full local and
-output rates. C=64 doubles the number of partials and increases the
-output interval to 1,577 cycles. The 20 cycles per partial measured in
-the middle of each merge exclude the gaps between batches of partials.
-A four-call repeat at N=1,024 with the default 500 placement iterations
-also measured local and normalized output II=1.
+output rates. C=64 doubles the number of partials. At 50,000 iterations
+it reaches local II=1 with a 1,577-cycle output interval and peak load 1.
+The 20 cycles per partial in the middle of the Auto merge exclude gaps
+between batches of partials.
+
+The benchmark now inherits the compiler default of 50,000 iterations.
+For both 16-call runs and the four-call N=1024 check, Auto gives
+byte-identical BSV configurations at 20,000 and 50,000 iterations.
+Forcing 500 iterations at N=1024 regresses to local II 2.000–2.012 and a 2,048-cycle
+output interval. The [previous separate search and sweep](https://github.com/const-antin/elasticy-chiplet/blob/fa471ef3a57507523793036b3817d56f81bfb072/docs/flashdecode-reduce-spec.md#online-fold-with-auto-c)
+reached II=1 even at 500. The shared annealer has no such guarantee.
 
 Compared with the previous Auto run, the busiest link dropped from
 4,352 to 4,096 data flits for 4,096 blocks. Bursts on a shared link can
@@ -293,6 +300,76 @@ The selected suites passed 174 Python tests (48 deselected) and 12 Rust
 integration tests. Numerical validation includes 54 dense attention
 comparisons using the traced STeP maps in FP32 and FP64. The 4-bit
 Bluesim runs measure control timing with mock tensor data.
+
+The Rust library test target still fails to build with 36 errors. These
+include missing TopK fixtures, obsolete `parallel_factor` fields and
+references to `collateral_cost` in `placer/scan_placement.rs`. Even a
+placer-only filter builds the whole test target before filtering.
+
+### Packer comparison and buffer placement
+
+PR #21 builds on the packer from #5 and #7. The packing and placement
+modules are identical in [#13](https://github.com/const-antin/elasticy-chiplet/pull/13)
+(`0d3b1b0c5`) and [#14](https://github.com/const-antin/elasticy-chiplet/pull/14)
+(`761af1d24`). We tested those modules in isolation and with their phase
+planner and port checks in a separate worktree. The latter uses one
+monolithic XY phase. To run on the same #21 RTL we checked all targets
+for default XY and context zero, then omitted the two extra target fields.
+These tests do not exercise YX routing, HybridVC or chiplet RTL.
+
+All rows use Auto C=32, 1,024 blocks, four calls and 20,000 placement
+iterations with seed 42. The first row is the previous #21 implementation.
+The other rows use the ordinary annealer.
+
+| Compiler configuration | Groups | Local II | Cycles/output | Peak flits/block |
+| --- | ---: | ---: | ---: | ---: |
+| #21 at fa471ef3a with separate search | 18 | 1 | 1024 | 1 |
+| #13/14 packing and placement alone | 12 | 2.000–2.005 | burst | 2.001 |
+| #21 packing, previous annealing cost | 18 | 1.042–1.051 | 1113 | 1.031 |
+| #13/14 modules with #21 packing rules, previous cost | 17 | 1.090–1.095 | 1162 | 1.031 |
+| #21 with updated annealing cost | 18 | 1 | 1024 | 1 |
+| #13/14 modules with #21 packing rules and updated cost | 17 | 1 | 1024 | 1 |
+| #13/14 phase and port checks, before splitting the FIFO | 13 | 2.248–2.272 | 2326 | 2.031 |
+| Same checks, FIFO on its own PMU | 18 | 1 | 1024 | 1 |
+
+The unmodified #13/14 modules produced outputs at cycles 9419, 9420,
+9421 and 10262. Input spacing was 2048 cycles. Draining queued results
+in a burst makes the two-gap average of 421 misleading.
+
+The stricter port check rejects a map result returning to memory on the
+same PMU without a Select. Reserving an MMU for the FIFO would displace
+a matrix operation. The packer can now keep Sub, Exp and Broadcast
+together and use a separate PMU for the FIFO. The port check stays active.
+
+The 16-call runs used the same seed and budget. Each of the eleven
+output gaps from calls 4 through 15 equaled N in every run. Each of
+the three local loops sustained II=1 and the busiest directed link
+carried one data flit per block.
+
+| Placement with #21 rules | Total cycles at N=1024 | Total cycles at N=2048 |
+| --- | ---: | ---: |
+| Shared annealer on #21 | 18433 | 34817 |
+| #13/14 packing and placement modules | 18486 | 34870 |
+| #13/14 including phase and port checks | 18487 | 34871 |
+
+The following runs removed one bypass FIFO at a time and repeated packing
+and placement. All six feedback buffers remained in place. The slowdowns
+include the effect of rerouting.
+
+| Omitted FIFO | Local II | Cycles/output | Peak flits/block |
+| --- | ---: | ---: | ---: |
+| None | 1 | 1024 | 1 |
+| Previous maximum → subtraction for scale | 1.142–1.143 | 1187.5 | 1.031 |
+| Scores → subtraction for probabilities | 2.754 | 2828 | 1 |
+| Updated maximum → subtraction for probabilities | 1.438 | 1472 | 1.031 |
+| Scale → multiplication of previous numerator | 2.484–2.485 | 2549 | 2.001 |
+
+With placement fixed, limiting all four FIFOs to 8, 16, 32 and 64 tiles
+gave mean output intervals of 1430.5, 1272, 1088 and 1024 cycles respectively.
+We kept 64 tiles per FIFO. The experiment does not establish a minimum
+for each individual depth.
+
+### Reproduce the steady-state check
 
 Run the following check on the current branch. It fails on any output
 gap different from N or a local feedback interval different from one

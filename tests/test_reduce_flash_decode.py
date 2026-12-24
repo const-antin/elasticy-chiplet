@@ -210,7 +210,10 @@ def test_online_fold_schedule_and_bad_partial_type(tmp_path, monkeypatch):
 
 @pytest.mark.skipif("PNR" not in os.environ, reason="set PNR to the compiled pnr binary")
 def test_long_online_fold_packs_both_recurrences(tmp_path, monkeypatch):
+    from collections import Counter
+    import json
     from types import SimpleNamespace
+    from scripts.reduction_ii import _busiest_link
     from scripts.benchmark_reductions import measure
 
     monkeypatch.setenv("HWSIM_ANNEAL_ITERS", "20000")
@@ -219,8 +222,14 @@ def test_long_online_fold_packs_both_recurrences(tmp_path, monkeypatch):
     report = measure("flash", args)
     assert report["chunks"] == 32
     assert report["pmu_rings"] == 6
-    log = (tmp_path / "flash/pnr.log").read_text()
-    assert "Disjoint XY placement" in log
+    # Check the final routes, independent of how the placer found them.
+    placement, = (tmp_path / "flash/compiler").glob("graph_phase_*_placement.json")
+    data = json.loads(placement.read_text())
+    sites = {g["id"]: (g["col"], g["row"]) for g in data["final"]["groups"]}
+    routes = Counter()
+    for edge in data["connections"]:
+        routes[sites[edge["src"]] + sites[edge["dst"]]] += edge["weight"]
+    assert _busiest_link(routes, 32)["flits_per_step"] == 1
     config = (tmp_path / "flash/compiler/graph/PackedConfigs.bsv").read_text()
     assert sorted(map(int, re.findall(r"num_contexts: (\d+)", config))) == [1, 1, 1, 32, 32, 32]
     assert "Tag_TakeLast" not in config

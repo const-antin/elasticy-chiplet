@@ -2569,10 +2569,10 @@ fn pack_inner(
         }
         eprintln!("Scan PMU: {} complete recurrences reserved",groups.iter().filter(|g|p.templates[g.template].name=="PMU_SCAN").count());
     }
-    // Keep a full-rate fork, its producing map chain and the FIFO on
-    // the short arm together. Otherwise it costs two additional routes
-    // to send a value to the fork and then back to the FIFO.
+    // Keep a full-rate fork with its producing map chain. Include the
+    // bypass FIFO only when the port layout admits a local return path.
     let demand = crate::compiler::passes::placer::scan_traffic::static_reduce_loads(nodes);
+    let mut branch_fifos = HashSet::new();
     if let Some(&peak) = demand.values().max() {
         use crate::compiler::graph::nodes::{AddressReader, Broadcast, Bufferize, Map, Promote};
         let before = groups.len();
@@ -2590,12 +2590,22 @@ fn pack_inner(
                 if !nodes[producer].as_any().is::<Map>() || comm_used.contains(&producer)
                     || ids.contains(&producer) { break; }
                 ids.push(producer);
-                let Some(group) = p.layouts(ids.clone()).into_iter()
-                    .find(|g| p.templates[g.template].name == "PMU_SCAN") else { break };
+                let mut layout = p.layouts(ids.clone()).into_iter()
+                    .find(|g| p.templates[g.template].name == "PMU_SCAN");
+                if layout.is_none() && isolate && candidate.is_none() && ids[0] == i {
+                    // Forward-only PMUs cannot route a map result back to
+                    // their own memory. Reserve the FIFO on a separate PMU
+                    // so it does not displace a matrix operation on an MMU.
+                    ids.remove(0);
+                    layout = p.layouts(ids.clone()).into_iter()
+                        .find(|g| p.templates[g.template].name == "PMU_SCAN");
+                }
+                let Some(group) = layout else { break };
                 candidate = Some(group);
                 cursor = producer;
             }
             if let Some(group) = candidate {
+                if !group.nodes.contains(&i) { branch_fifos.insert(i); }
                 comm_used.extend(group.nodes.iter().copied());
                 groups.push(group);
             }
@@ -2629,6 +2639,7 @@ fn pack_inner(
                 }
                 let ty = match stage {
                     0 if node.as_any().is::<Broadcast>() => TileType::CU,
+                    1 if branch_fifos.contains(&i) => TileType::PMU,
                     1 if node.as_any().is::<Bufferize>() => TileType::MMU,
                     2 if p.ctx.node_types[i] == NodeType::Matmul => TileType::MMU,
                     2 if node.as_any().is::<Bufferize>() => TileType::PMU,
