@@ -89,3 +89,28 @@ fn buffered_scan_finishes_two_invocations_and_both_output_ends() {
         assert!(run_prepack_df_simulation(builder).unwrap().is_some());
     }
 }
+
+#[test]
+fn trace_contexts_follow_feedback_operators_and_allow_explicit_subsets() {
+    use compiler::compiler::passes::placer::scan_traffic::resolve_contexts;
+    use std::collections::HashSet;
+
+    let mut counter = nodes::Counter::new(None, ChannelID::new(), 1);
+    counter.meta.context = Some(2);
+    let mut graph: Vec<Box<dyn Node>> = vec![Box::new(counter)];
+    assert!(resolve_contexts(&graph, None).unwrap().is_empty());
+    for (context, emit_final) in [(Some(17), false), (Some(41), true), (None, false)] {
+        let mut select = nodes::Select::new(
+            None, ChannelID::new(), ChannelID::new(), ChannelID::new(), ChannelID::new(),
+        );
+        select.meta.context = context;
+        select.emit_final = emit_final;
+        graph.push(Box::new(select));
+    }
+    assert_eq!(resolve_contexts(&graph, None).unwrap(), HashSet::from([17, 41]));
+    assert_eq!(resolve_contexts(&graph, Some("41, 41")).unwrap(), HashSet::from([41]));
+    assert_eq!(resolve_contexts(&graph, Some("4, 5,4")).unwrap(), HashSet::from([4, 5]));
+    for invalid in ["", "4,", "-1", "attention"] {
+        assert!(resolve_contexts(&graph, Some(invalid)).is_err());
+    }
+}

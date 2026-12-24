@@ -507,6 +507,22 @@ pub fn compute_binary(x: &Tile, y: &Tile, opc: Opcode) -> Tile {
 /// Element-wise unary ALU (`compute_unary`).
 pub fn compute_unary(x: &Tile, opc: Opcode) -> Tile {
     match opc {
+        Opcode::ExpBf16 => {
+            // The low 16 bits of each simulator lane hold an encoded BF16.
+            let mut out = Tile::zero();
+            for (dst, &src) in out.vals.iter_mut().zip(&x.vals) {
+                let v = f32::from_bits((src as u32) << 16);
+                let y = v.exp();
+                // Round to nearest, ties to even. Canonicalize NaNs as in BF16Exp.
+                let bits = y.to_bits();
+                *dst = if y.is_nan() {
+                    0x7fc0
+                } else {
+                    ((bits + 0x7fff + ((bits >> 16) & 1)) >> 16) as i64
+                };
+            }
+            out
+        }
         Opcode::NegateBf16 => negate_tile(x),
         Opcode::SquareBf16 => mul_tile(x, x),
         Opcode::Id => x.clone(),
@@ -731,6 +747,10 @@ pub struct SelectConfig {
     /// presents as a deadlock, not as an error, and `make b_sim` will happily
     /// run a stale binary. Use `make lightning`.
     pub index_output_idx: Option<usize>,
+    /// When `true`, `index_output_idx` emits each context's final feedback
+    /// tile (in AwaitingDiscard) instead of per-step indices (`t_st`-free
+    /// Reduce mode).
+    pub emit_final: bool,
 }
 frag_struct!(SelectConfig {
     trigger_input_idx,
@@ -741,7 +761,8 @@ frag_struct!(SelectConfig {
     init_st,
     init_t_st,
     num_contexts,
-    index_output_idx
+    index_output_idx,
+    emit_final
 });
 
 /// `TakeLastConfig` — keeps the tiles of the last LOGICAL tile on the

@@ -11,7 +11,7 @@ use crate::compiler::graph::tile::{to_symbolic, SymTileDim};
 use crate::compiler::scalar::Scalar;
 
 use crate::compiler::passes::{
-    rewrites::broadcast_to_tree::BroadcastToTreePass, downtiler::Downtiler, rewrites::exp_silu_pass::SiluToExpPass, rewrites::exp_taylor_pass::ExpToTaylorPass, rewrites::partition_to_tree::PartitionToTreePass, rewrites::reassemble_to_tree::ReassembleToTreePass
+    rewrites::broadcast_to_tree::BroadcastToTreePass, downtiler::Downtiler, rewrites::exp_silu_pass::SiluToExpPass, rewrites::softplus_taylor_pass::SoftplusTaylorPass, rewrites::partition_to_tree::PartitionToTreePass, rewrites::reassemble_to_tree::ReassembleToTreePass
 };
 
 use dam::channel::ChannelID;
@@ -287,7 +287,7 @@ mod chiplet_metadata_tests {
         let nodes = SiluToExpPass::run(vec![Box::new(node) as Box<dyn Node>]);
         assert!(nodes.len() > 1);
         for n in &nodes { assert_eq!(n.get_meta().chiplet_placement, Some(ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 })); }
-        let nodes = ExpToTaylorPass::run(nodes);
+        let nodes = SoftplusTaylorPass::run(nodes);
         for n in nodes { assert_eq!(n.get_meta().chiplet_placement, Some(ChipletPlacement { domain: 7, shard: 2, grid_rows: 0, grid_cols: 0 })); }
     }
 
@@ -386,6 +386,7 @@ fn collect_consumed_scan_indices(program_graph: &ProgramGraph) -> std::collectio
     for o in &program_graph.operators {
         let t = format!("{:?}", o);
         for (prefix, suffix) in [
+            ("outer_id: ", ", outer_stream_idx: Some(2)"),
             ("input_id: ", ", stream_idx: Some(2)"),
             ("input_id1: ", ", stream_idx1: Some(2)"),
             ("input_id2: Some(", "), stream_idx2: Some(2)"),
@@ -409,6 +410,142 @@ fn parse_to_nodes_graph_inner(
     program_graph: &ProgramGraph,
     op_groups: Option<&std::collections::HashMap<u32, u32>>,
 ) -> Vec<Box<dyn crate::compiler::graph::nodes::Node>> {
+    parse_scope(program_graph, op_groups, None)
+}
+
+use crate::compiler::graph::nodes::{IterationBody, Reduce, ReduceChunking};
+use std::collections::HashMap;
+
+type BodyTypes = Vec<Option<step_perf_ir_proto::DataType>>;
+
+fn reduction_types(it: &step_perf_ir_proto::Iteration) -> (BodyTypes, BodyTypes) {
+    use step_perf_ir_proto::operation::OpType;
+    let dtype = |id| {
+        let op = it.body_ops.iter().find(|op| op.id == id).expect("missing body value");
+        let ty = match op.op_type.as_ref().unwrap() {
+            OpType::IterationBodyArg(arg) => &arg.dtype,
+            OpType::Unarymap(map) => &map.dtype_b,
+            OpType::Binarymap(map) => &map.dtype_out,
+            _ => panic!("unsupported Reduce body value"),
+        };
+        assert!(ty.is_some(), "untyped Reduce body value");
+        ty.clone()
+    };
+    let states = it.states.iter().map(|state| {
+        let ty = dtype(state.body_state_in_id);
+        assert_eq!(ty, dtype(state.body_state_out_id), "fold must preserve state types");
+        ty
+    }).collect();
+    let elements = it.inputs.iter().map(|x| dtype(x.body_arg_id)).collect();
+    (states, elements)
+}
+
+fn parse_iteration(
+    it: &step_perf_ir_proto::Iteration,
+    associative: bool,
+    commutative: bool,
+) -> IterationBody {
+    use step_perf_ir_proto::operation::OpType;
+    let mut edges = HashMap::new();
+    let mut args = std::collections::HashSet::new();
+    let mut graph = ProgramGraph::default();
+    for op in &it.body_ops {
+        assert!(
+            edges.insert((op.id, 0), ChannelID::new()).is_none(),
+            "duplicate body ID"
+        );
+        match &op.op_type {
+            Some(OpType::IterationBodyArg(_)) => {
+                args.insert(op.id);
+            }
+            Some(OpType::Unarymap(_) | OpType::Binarymap(_)) => graph.operators.push(op.clone()),
+            _ => panic!("unsupported iteration operation {}", op.name),
+        }
+    }
+    let states: Vec<_> = it
+        .states
+        .iter()
+        .map(|s| {
+            assert!(args.remove(&s.body_state_in_id), "invalid state binding");
+            edges[&(s.body_state_in_id, 0)]
+        })
+        .collect();
+    let elements: Vec<_> = it
+        .inputs
+        .iter()
+        .map(|x| {
+            assert!(args.remove(&x.body_arg_id), "invalid element binding");
+            edges[&(x.body_arg_id, 0)]
+        })
+        .collect();
+    assert!(args.is_empty() && !states.is_empty() && !elements.is_empty());
+    let outputs: Vec<_> = it
+        .states
+        .iter()
+        .map(|s| {
+            edges[&(
+                s.body_state_out_id,
+                s.body_state_out_stream_idx.unwrap_or(0),
+            )]
+        })
+        .collect();
+    assert!(!graph.operators.is_empty(), "empty iteration body");
+    let mut maps: Vec<_> = parse_scope(&graph, None, Some(&edges))
+        .into_iter()
+        .map(|node| {
+            node.as_any()
+                .downcast_ref::<Map>()
+                .expect("expected a tile map")
+                .clone()
+        })
+        .collect();
+    assert_eq!(
+        maps.len(),
+        graph.operators.len(),
+        "unimplemented body operation"
+    );
+    let mut ready: std::collections::HashSet<_> = states.iter().chain(&elements).copied().collect();
+    let mut ordered = Vec::new();
+    while !maps.is_empty() {
+        let i = maps
+            .iter()
+            .position(|m| m.inputs.iter().all(|e| ready.contains(e)))
+            .expect("cyclic iteration body");
+        let m = maps.remove(i);
+        ready.insert(m.output);
+        ordered.push(m);
+    }
+    let used: std::collections::HashSet<_> = ordered
+        .iter()
+        .flat_map(|m| &m.inputs)
+        .chain(&outputs)
+        .copied()
+        .collect();
+    assert_eq!(ready, used, "unused or undefined iteration values");
+    IterationBody {
+        states,
+        elements,
+        outputs,
+        maps: ordered,
+        associative,
+        commutative,
+    }
+}
+
+fn seed(f: &Option<step_perf_ir_proto::InitFunc>) -> Scalar {
+    use step_perf_ir_proto::init_func::InitFn;
+    Scalar::FP32(match f.as_ref().and_then(|v| v.init_fn.as_ref()) {
+        Some(InitFn::Constant(c)) => c.value,
+        Some(InitFn::Zero(_)) => 0.0,
+        _ => panic!("expected zero or constant initial state"),
+    })
+}
+
+fn parse_scope(
+    program_graph: &ProgramGraph,
+    op_groups: Option<&HashMap<u32, u32>>,
+    local: Option<&HashMap<(u32, u32), ChannelID>>,
+) -> NodeVec {
     let mut nodes: Vec<Box<dyn crate::compiler::graph::nodes::Node>> = Vec::with_capacity(program_graph.operators.len());
     let mut consumed_scan_indices: Option<std::collections::HashSet<u32>> = None;
 
@@ -419,7 +556,9 @@ fn parse_to_nodes_graph_inner(
 
     macro_rules! get_or_create_input {
         ($id:expr, $idx:expr) => {
-            if !input_channels.contains_key(&($id, $idx))
+            if let Some(edges) = local {
+                edges[&($id, $idx)]
+            } else if !input_channels.contains_key(&($id, $idx))
                 || input_channels.get(&($id, $idx)).unwrap().is_empty()
             {
                 let cid = ChannelID::new();
@@ -439,7 +578,9 @@ fn parse_to_nodes_graph_inner(
 
     macro_rules! get_or_create_output {
         ($id:expr, $idx:expr) => {
-            if !output_channels.contains_key(&($id, $idx))
+            if let Some(edges) = local {
+                edges[&($id, $idx)]
+            } else if !output_channels.contains_key(&($id, $idx))
                 || output_channels.get(&($id, $idx)).unwrap().is_empty()
             {
                 let cid = ChannelID::new();
@@ -1330,13 +1471,7 @@ fn parse_to_nodes_graph_inner(
                     func,
                     to_symbolic(&binary.dtype_out),
                 );
-                // An explicit frontend choice of which input's stop tokens
-                // drive the output. `resolve_binarymap_st_provenance` leaves
-                // Maps with `st_from_input` already set alone, so this wins
-                // over the heuristic pass (the flash-decoding merge epilogue
-                // needs it: its zips mix TakeLast-derived finals with
-                // Accum-then-Repeat globals, which the heuristic can't
-                // disambiguate).
+                // Explicit stop-token provenance takes precedence over inference.
                 if let Some(idx) = binary.st_from_input {
                     map_node.st_from_input = Some(idx as usize);
                 }
@@ -2689,8 +2824,91 @@ fn parse_to_nodes_graph_inner(
                 nodes.push(Box::new(crate::compiler::graph::nodes::Printer::new_with_tile_size(
                     input, to_symbolic(&consumer.dtype))))
             }
+            Some(step_perf_ir_proto::operation::OpType::IterationBodyArg(_)) =>
+                panic!("iteration argument outside a body"),
+            Some(step_perf_ir_proto::operation::OpType::Reduce(red)) => {
+                let it = red.fold.as_ref().expect("missing Reduce fold");
+                assert!(red.associative);
+                let body = parse_iteration(it, red.associative, red.commutative);
+                let n = body.arity();
+                let (state_types, element_types) = reduction_types(it);
+                let combine = if let Some(merge) = &red.combine {
+                    let parsed = parse_iteration(merge, true, red.commutative);
+                    let (left, right) = reduction_types(merge);
+                    assert_eq!(left, state_types, "combine state type mismatch");
+                    assert_eq!(right, state_types, "combine element type mismatch");
+                    for (a, b) in it.states.iter().zip(&merge.states) {
+                        assert_eq!(a.init_func, b.init_func, "combine must use the fold identity");
+                    }
+                    Some(parsed)
+                } else {
+                    assert_eq!(element_types, state_types, "heterogeneous Reduce requires combine");
+                    None
+                };
+                let mut inputs = Vec::with_capacity(it.inputs.len());
+                for x in &it.inputs {
+                    inputs.push(get_or_create_input!(x.outer_id, x.outer_stream_idx.unwrap_or(0)));
+                }
+                let outputs = (0..n).map(|i| get_or_create_output!(operation.id, i as u32)).collect();
+                let neutral = it.states.iter().map(|x| seed(&x.init_func)).collect();
+                let tiles = state_types.iter().map(|t| Some(to_symbolic(t))).collect();
+                let shape = dim_shapes_to_sym(&it.body_ops.iter()
+                    .find(|op| op.id == it.inputs[0].body_arg_id).unwrap().out_stream_shape);
+                let rank = red.rank as usize;
+                assert!(rank > 0 && rank <= shape.len());
+                let (outer, axes) = shape.split_at(shape.len() - rank);
+                let product = |dims: &[SymTileDim]| dims.iter().try_fold(1usize, |p, d| match d {
+                    SymTileDim::Static(n) => p.checked_mul(*n),
+                    _ => None,
+                });
+                let invocations = outer.iter().map(|d| match d {
+                    SymTileDim::Static(n) => *n, _ => 1,
+                }).product::<usize>().max(1);
+                let length = product(axes);
+                let ctr = if let Some(id) = red.ctr_id {
+                    get_or_create_input!(id, red.ctr_stream_idx.unwrap_or(0))
+                } else {
+                    let count = length.expect("dynamic Reduce requires ctr");
+                    assert!(count > 0 && count <= u32::MAX as usize);
+                    let ch = ChannelID::new();
+                    nodes.push(Box::new(crate::compiler::graph::nodes::Literal::new_with_count(
+                        crate::compiler::graph::tile::Tile::from_scalar(Scalar::U32(count as u32)),
+                        ch, [SymTileDim::Static(1), SymTileDim::Static(1)], invocations)));
+                    ch
+                };
+                let mut r = Reduce::new_temporal(inputs, outputs, Some(ctr), body, neutral, tiles, rank);
+                r.combine = combine;
+                r.input_tile_sizes = element_types.iter().map(to_symbolic).collect();
+                r.invocations = invocations;
+                r.seq_tiles_hint = length;
+                // Runtime counts are unpadded. Interleaving requires equal trip counts.
+                if let Some(c) = red.chunk_factor {
+                    let c = c as usize;
+                    assert!((1..=255).contains(&c), "invalid Reduce chunk_factor");
+                    if c > 1 {
+                        assert!(red.commutative && red.ctr_id.is_none(),
+                            "chunk_factor > 1 requires a static commutative Reduce");
+                        assert!(length.is_some_and(|n| n > 0 && n % c == 0),
+                            "Reduce chunk_factor must divide the logical length");
+                    }
+                    r.chunking = ReduceChunking::Static(c);
+                } else if red.ctr_id.is_some() {
+                    r.chunking = ReduceChunking::Static(1);
+                }
+                nodes.push(Box::new(r));
+            }
             Some(step_perf_ir_proto::operation::OpType::Scan(scan)) => {
-                let input1 = get_or_create_input!(scan.input_id1, scan.stream_idx1.unwrap_or(0));
+                let it = scan.iteration.as_ref().expect("Regenerate Scan protobuf with the iteration frontend");
+                assert_eq!(it.states.len(), 1);
+                assert!((1..=2).contains(&it.inputs.len()));
+                let body = parse_iteration(it, false, false);
+                assert_eq!(body.elements.len(), it.inputs.len());
+                let state = &it.states[0];
+                let arg = it.body_ops.iter().find(|op| op.id == state.body_state_in_id).unwrap();
+                let Some(step_perf_ir_proto::operation::OpType::IterationBodyArg(arg)) = &arg.op_type else { unreachable!() };
+                let tile = to_symbolic(&arg.dtype);
+                let first = &it.inputs[0];
+                let input1 = get_or_create_input!(first.outer_id, first.outer_stream_idx.unwrap_or(0));
                 // `scan.ctr_id` names the user's real Python-authored `ctr`
                 // source. When the trip count is statically known (below),
                 // it's discarded in favor of a synthesized Literal, because
@@ -2707,9 +2925,8 @@ fn parse_to_nodes_graph_inner(
                 // static config (see its own module doc / `recv_ctr_max`).
                 let real_ctr_source_edge =
                     get_or_create_input!(scan.ctr_id, scan.ctr_stream_idx.unwrap_or(0));
-                let input2 = scan
-                    .input_id2
-                    .map(|id| get_or_create_input!(id, scan.stream_idx2.unwrap_or(0)));
+                let input2 = it.inputs.get(1).map(|x|
+                    get_or_create_input!(x.outer_id, x.outer_stream_idx.unwrap_or(0)));
                 let output = get_or_create_output!(operation.id, 0);
                 let output_prior = get_or_create_output!(operation.id, 1);
                 // GH#3 [T5]: stream 2 is the per-step index along the scanned
@@ -2735,41 +2952,6 @@ fn parse_to_nodes_graph_inner(
                 } else {
                     None
                 };
-
-                // `func1`/`func2` fold the loop's running state (`Variable(0)`) with
-                // this step's streamed operand (`Variable(1)`) — a binary combine,
-                // exactly like `Accum`'s fold of (old accumulator, new input tile).
-                // Add/Mul/Max supported so far (Max needed for a running-max Scan,
-                // e.g. FlashAttention's online-softmax `m_j = max(m_{j-1}, s_j)`).
-                fn scan_elem_func(f: &step_perf_ir_proto::ElemtoElemFunc) -> TypelessFunction {
-                    use step_perf_ir_proto::elemto_elem_func::ElemElemFn;
-                    let op = match f.elem_elem_fn.as_ref().unwrap() {
-                        ElemElemFn::Add(_) => crate::compiler::graph::function::Operation::Add(
-                            BaseOp::Variable(0, ValueType::Float),
-                            BaseOp::Variable(1, ValueType::Float),
-                        ),
-                        ElemElemFn::Mul(_) => crate::compiler::graph::function::Operation::Mul(
-                            BaseOp::Variable(0, ValueType::Float),
-                            BaseOp::Variable(1, ValueType::Float),
-                        ),
-                        ElemElemFn::Max(_) => crate::compiler::graph::function::Operation::Max(
-                            BaseOp::Variable(0, ValueType::Float),
-                            BaseOp::Variable(1, ValueType::Float),
-                        ),
-                        other => panic!(
-                            "Scan: unsupported fold func {:?} (only Add/Mul/Max supported so far)",
-                            other
-                        ),
-                    };
-                    TypelessFunction {
-                        operations: vec![(op, vec![0])],
-                        n_inputs: 2,
-                        n_outputs: 1,
-                    }
-                }
-
-                let func1 = scan_elem_func(scan.func1.as_ref().unwrap());
-                let func2 = scan.func2.as_ref().map(scan_elem_func);
 
                 // Read the trip count off the last dim of the operator's own
                 // out_stream_shape (the scanned axis keeps the input's
@@ -2822,139 +3004,41 @@ fn parse_to_nodes_graph_inner(
                     .product::<usize>()
                     .max(1);
 
-                // Flash-decoding experiment knob (`HWSIM_SCAN_CHUNK_FACTOR=C`):
-                // split every static-trip-count Scan into C independent
-                // chunk recurrences (strided dealing; see
-                // `nodes::Scan::chunk_factor`'s contract). The per-chunk
-                // trip count is `n / C` — the division happens HERE because
-                // this is where the static count is known and the ctr
-                // `Literal` is synthesized. Requires divisibility (neutral-
-                // element padding of the scanned stream isn't synthesized
-                // yet); dynamic-ctr scans are left unchunked with a loud
-                // warning. NOTE: with C > 1 each Scan's `TakeLast` tap
-                // emits C context-finals per invocation instead of 1, so
-                // the epilogue is only numerically meaningful once the
-                // frontend adds the merge (FLASH_DECODING_FEASIBILITY.md) —
-                // this knob exists for ring-throughput measurements.
-                let chunk_factor: usize = std::env::var("HWSIM_SCAN_CHUNK_FACTOR")
-                    .ok()
-                    .and_then(|v| v.parse().ok())
-                    .filter(|&cf| cf > 1)
-                    .unwrap_or(1);
-
-                // Frontend-declared chunking (proto `chunk_factor`,
-                // flash-decoding): the frontend already divided the ctr
-                // metadata (ceil(tiles/C)) and padded every DynN walk to a
-                // multiple of C, so NO division happens here -- works for
-                // dynamic ctrs, which the env knob above cannot handle.
-                // Declared per-Scan in the graph, it takes precedence over
-                // the whole-graph env experiment knob.
-                let proto_chunk_factor = scan.chunk_factor.unwrap_or(0).max(1) as usize;
-                if proto_chunk_factor > 1 {
-                    if chunk_factor > 1 {
-                        eprintln!(
-                            "WARNING: HWSIM_SCAN_CHUNK_FACTOR={chunk_factor} ignored for \
-                             Scan (op {}) -- the graph declares chunk_factor={} itself \
-                             (ctr already divided by the frontend)",
-                            operation.id, proto_chunk_factor
-                        );
-                    }
-                    println!(
-                        "flash-decoding: Scan (op {}) runs {proto_chunk_factor} \
-                         chunk contexts (per-chunk ctr supplied by the frontend)",
-                        operation.id
-                    );
-                }
-
-                // For a STATIC ctr the parser synthesizes the ctr Literal
-                // from the declared (already padded, full-length) axis, so
-                // the per-chunk division happens here whichever mechanism
-                // requested the chunking. For a DYNAMIC ctr the frontend's
-                // divided metadata stream is used as-is.
-                let effective_chunk_factor = if proto_chunk_factor > 1 {
-                    proto_chunk_factor
-                } else {
-                    chunk_factor
-                };
+                // Auto Scan preserves the global prefix. Only an explicit
+                // request can opt into C independent strided prefixes.
+                let chunks = scan.chunk_factor.unwrap_or(1) as usize;
+                assert!((1..=255).contains(&chunks), "invalid Scan chunk_factor");
+                assert!(chunks == 1 || static_rank.is_some_and(|n| n > 0 && n % chunks == 0),
+                    "Scan chunk_factor must divide the static scan length");
                 let (ctr, rank) = match static_rank {
                     Some(n) => {
-                        let per_chunk = if effective_chunk_factor > 1 {
-                            assert!(
-                                n % effective_chunk_factor == 0,
-                                "chunk factor {effective_chunk_factor} must divide the \
-                                 scanned axis length {n} (stream padding is not \
-                                 synthesized yet; pick a divisible C or pad the model)"
-                            );
-                            println!(
-                                "chunking Scan (op {}) into \
-                                 {effective_chunk_factor} contexts x {} steps (was 1 x {n})",
-                                operation.id,
-                                n / effective_chunk_factor
-                            );
-                            n / effective_chunk_factor
-                        } else {
-                            n
-                        };
+                        let n = n / chunks;
                         let ctr = ChannelID::new();
-                        let ctr_tile_size = to_symbolic(&scan.dtype_b);
+                        let ctr_tile_size = tile.clone();
                         nodes.push(Box::new(crate::compiler::graph::nodes::Literal::new_with_count(
-                            crate::compiler::graph::tile::Tile::from_scalar(Scalar::U32(per_chunk as u32)),
+                            crate::compiler::graph::tile::Tile::from_scalar(Scalar::U32(n as u32)),
                             ctr,
                             ctr_tile_size,
                             invocations,
                         )));
-                        (ctr, per_chunk)
+                        (ctr, n)
                     }
-                    None => {
-                        if chunk_factor > 1 && proto_chunk_factor <= 1 {
-                            eprintln!(
-                                "WARNING: HWSIM_SCAN_CHUNK_FACTOR={chunk_factor} ignored for \
-                                 Scan (op {}) with a dynamic ctr — per-chunk trip-count \
-                                 division needs a static count (frontend must divide for \
-                                 ragged lengths, see proto Scan.chunk_factor)",
-                                operation.id
-                            );
-                        }
-                        (real_ctr_source_edge, 0)
-                    }
+                    None => (real_ctr_source_edge, 0),
                 };
 
                 // Preserve the frontend's uniform seed through Select codegen.
                 // In particular, a running softmax maximum must not start at 0.
-                let init_value = match scan.init_func.as_ref().and_then(|f| f.init_fn.as_ref()) {
-                    Some(step_perf_ir_proto::init_func::InitFn::Constant(c)) => c.value,
-                    _ => 0.0,
-                };
                 let loop_init = crate::compiler::graph::nodes::SelectInit {
-                    value: Scalar::FP32(init_value),
+                    value: seed(&state.init_func),
                     st: 1,
                     t_st: 0,
                 };
 
-                let mut scan_node = crate::compiler::graph::nodes::Scan::new_with_loop_fields(
-                    input1,
-                    ctr,
-                    output,
-                    output_prior,
-                    func1,
-                    Some(loop_init),
-                    rank,
-                    input2,
-                    func2,
-                    scan.inclusive,
-                    Some(to_symbolic(&scan.dtype_b)),
+                let mut scan_node = crate::compiler::graph::nodes::Scan::from_body(
+                    input1, ctr, output, output_prior, body, Some(loop_init),
+                    rank, input2, scan.inclusive, Some(tile),
                 );
-                // The node field's contract is "ctr already carries the
-                // per-chunk count", which holds for: proto-declared chunking
-                // (frontend divided the dynamic metadata / parser divided
-                // the static Literal above), or the env knob on a static
-                // ctr (divided above). The env knob on a DYNAMIC ctr never
-                // divided anything, so it must not set the field.
-                if proto_chunk_factor > 1 {
-                    scan_node.chunk_factor = proto_chunk_factor;
-                } else if chunk_factor > 1 && static_rank.is_some() {
-                    scan_node.chunk_factor = chunk_factor;
-                }
+                scan_node.chunk_factor = chunks;
                 scan_node.output_index = output_index;
                 scan_node.feedback_buffer = scan.feedback_buffer;
                 nodes.push(Box::new(scan_node))
@@ -2962,59 +3046,8 @@ fn parse_to_nodes_graph_inner(
             Some(step_perf_ir_proto::operation::OpType::TakeLast(take_last)) => {
                 let input = get_or_create_input!(take_last.input_id, take_last.stream_idx.unwrap_or(0));
                 let output = get_or_create_output!(operation.id, 0);
-                // Rank 2, not 1. A real `AR_Linear` stamps `t_st = 1` on
-                // every physical tile (one physical tile per logical tile),
-                // so level 1 closes constantly and cannot delimit anything.
-                // The Scan loop adds its own logical level on top of that
-                // (`T_ST.md` rule 2; supplied by `Select` on the step where
-                // `idx + 1 == ctr_max`), so the invocation boundary lands at
-                // 2. With rank 1 `TakeLast` matched every tile and reduced
-                // nothing -- see
-                // `scan_loop_supplies_its_own_logical_level_so_take_last_reduces`.
-                //
-                // ...UNLESS the tapped Scan is CHUNKED (flash-decoding,
-                // `chunk_factor > 1`). A chunked Select interleaves C
-                // contexts and stamps each context's loop-end one level
-                // shallower, so the per-chunk finals sit at t_st = 1, not 2.
-                // `rank` is the LOGICAL-TILE LEVEL AT WHICH THE SCANNED AXIS
-                // CLOSES (see `TakeLast`'s own doc in hwsim-df): the operator
-                // forwards a tile iff `t_st >= rank`. A `Scan` consumes the
-                // INNERMOST logical axis of its output stream, so its finals
-                // close at level 1 and a Scan tap is rank 1.
-                //
-                // This used to be derived from whether the tapped Scan was
-                // CHUNKED (1 if chunked, else 2). That discriminator is
-                // provably wrong: chunking does not change the Scan's stream
-                // shape at all. Measured on the decode layer, the Scan's
-                // `out_stream_shape` is `[16, 8, <dynamic trip count>]` for
-                // C=1, C=2 AND C=4 alike -- chunking is expressed as a
-                // division of the trip count with no shape change (see
-                // `docs/flashdecode/START_HERE.md` §3). So chunkedness carries no information
-                // about where the scanned axis closes, and using it gave
-                // unchunked taps rank 2, which drops every tile below the
-                // outermost close and starves the consumer.
-                //
-                // Evidence for rank 1 on the UNCHUNKED layer: prepack dfsim on
-                // `dynamic_combined_elasticy_fa` (B=16, scale 1, C=1) never
-                // terminates at rank 2 (180s deadline, zero dataflow errors --
-                // a silent starvation) and completes with `351 active, 351
-                // terminated, 0 error` at rank 1. The hand-written numeric
-                // oracle agrees: every TakeLast in
-                // `hwsim-df/flash_decoding_numeric_test.rs` is constructed at
-                // rank 1. This also matches GH elasticy-integrated#5, where
-                // patching these two configs from rank 2 to 1 made an
-                // otherwise-identical placement drain.
-                //
-                // A tap that does NOT trace back to a Scan keeps rank 2: its
-                // level is whatever its own producer closes at, which this
-                // walk cannot see. `HWSIM_TAKELAST_RANK` still force-overrides
-                // for experiments.
-                //
-                // LIMITATION: a Scan whose scanned axis is NOT innermost would
-                // need `1 + levels_below_scanned_axis`. No such graph exists in
-                // the lowering today -- Scan always walks the last logical
-                // axis -- so that case is left to the override rather than
-                // guessed at from chunkedness.
+                // A Scan closes its innermost axis at logical level 1.
+                // Keep the existing level 2 for other producers.
                 let taps_scan = {
                     let mut cur_id = take_last.input_id;
                     let mut found = false;
@@ -3040,24 +3073,7 @@ fn parse_to_nodes_graph_inner(
                     }
                     found
                 };
-                let derived_rank = if taps_scan { 1 } else { 2 };
-                let take_last_rank: usize = std::env::var("HWSIM_TAKELAST_RANK")
-                    .ok()
-                    .and_then(|v| v.parse().ok())
-                    .unwrap_or(derived_rank);
-                if take_last_rank != 2 || taps_scan {
-                    println!(
-                        "TakeLast (op {}): rank {} ({}, taps {})",
-                        operation.id,
-                        take_last_rank,
-                        if std::env::var("HWSIM_TAKELAST_RANK").is_ok() {
-                            "env override"
-                        } else {
-                            "derived"
-                        },
-                        if taps_scan { "a Scan" } else { "no Scan" },
-                    );
-                }
+                let take_last_rank = if taps_scan { 1 } else { 2 };
                 nodes.push(Box::new(crate::compiler::graph::nodes::TakeLast::new_with_rank(
                     input,
                     output,
@@ -3097,6 +3113,8 @@ fn parse_to_nodes_graph_inner(
             }
         }
     }
+
+    if local.is_some() { return nodes; }
 
     // Validate graph connectivity:
     // 1. Each EdgeID must have exactly ONE producer
@@ -3483,11 +3501,12 @@ pub fn prepare_graph_for_packing(file_name: &str) -> NodeVec {
 
     // Transform into physical tile size
     let physical_tile_size = 16;
+    nodes = crate::compiler::passes::rewrites::reduce_lower::lower_program(nodes, physical_tile_size).0;
     nodes = Downtiler::downtile(nodes, physical_tile_size);
 
-    // Cleanup passes: replace silu/exp with Taylor expansions
+    // Decompose SiLU using native Exp. Only Softplus uses a polynomial.
     nodes = SiluToExpPass::run(nodes);
-    nodes = ExpToTaylorPass::run(nodes);
+    nodes = SoftplusTaylorPass::run(nodes);
 
     // Reduce high fan-out/fan-in to tree structures
     let max_fan = 3;
@@ -4339,12 +4358,14 @@ op_type: Some(op_type),
                 | Some(OpType::CacheReadAddrGen(_))
                 | Some(OpType::FilterLastTile(_))
                 | Some(OpType::StaticReassemble(_)) => {}
+                Some(OpType::IterationBodyArg(_)) => {}
+                Some(OpType::Reduce(r)) => {
+                    for x in &r.fold.as_ref().unwrap().inputs { add(x.outer_id); }
+                    if let Some(id) = r.ctr_id { add(id); }
+                }
                 Some(OpType::Scan(s)) => {
-                    add(s.input_id1);
+                    for x in &s.iteration.as_ref().unwrap().inputs { add(x.outer_id); }
                     add(s.ctr_id);
-                    if let Some(input_id2) = s.input_id2 {
-                        add(input_id2);
-                    }
                 }
                 Some(OpType::TakeLast(t)) => add(t.input_id),
                 Some(OpType::Counter(c)) => {
@@ -4529,7 +4550,7 @@ op_type: Some(op_type),
         let mut nodes = Downtiler::downtile(nodes, physical_tile_size);
 
         nodes = SiluToExpPass::run(nodes);
-        nodes = ExpToTaylorPass::run(nodes);
+        nodes = SoftplusTaylorPass::run(nodes);
         let max_fan = 3;
         nodes = PartitionToTreePass::run(nodes, max_fan);
         nodes = ReassembleToTreePass::run(nodes, max_fan);
@@ -4642,7 +4663,7 @@ op_type: Some(op_type),
         let mut nodes = Downtiler::downtile(nodes, physical_tile_size);
 
         nodes = SiluToExpPass::run(nodes);
-        nodes = ExpToTaylorPass::run(nodes);
+        nodes = SoftplusTaylorPass::run(nodes);
         let max_fan = 3;
         nodes = PartitionToTreePass::run(nodes, max_fan);
         nodes = ReassembleToTreePass::run(nodes, max_fan);
@@ -4905,7 +4926,7 @@ op_type: Some(op_type),
         let mut nodes = Downtiler::downtile(nodes, physical_tile_size);
 
         nodes = SiluToExpPass::run(nodes);
-        nodes = ExpToTaylorPass::run(nodes);
+        nodes = SoftplusTaylorPass::run(nodes);
         let max_fan = 3;
         nodes = PartitionToTreePass::run(nodes, max_fan);
         nodes = ReassembleToTreePass::run(nodes, max_fan);
@@ -5343,7 +5364,7 @@ op_type: Some(op_type),
 
         // Cleanup passes
         nodes = SiluToExpPass::run(nodes);
-        nodes = ExpToTaylorPass::run(nodes);
+        nodes = SoftplusTaylorPass::run(nodes);
         let max_fan = 3;
         nodes = PartitionToTreePass::run(nodes, max_fan);
         nodes = ReassembleToTreePass::run(nodes, max_fan);
@@ -6203,28 +6224,33 @@ chiplet_placement: None,
                 load(0, "input1"),
                 load(1, "ctr"),
                 op(2, "scan", OpType::Scan(step_perf_ir_proto::Scan {
-                    input_id1: 0,
-                    stream_idx1: Some(0),
-                    input_id2: None,
-                    stream_idx2: None,
-                    ctr_id: 1,
-                    ctr_stream_idx: Some(0),
-                    func1: Some(step_perf_ir_proto::ElemtoElemFunc {
-                        elem_elem_fn: Some(ElemElemFn::Add(step_perf_ir_proto::Add {})),
+                    ctr_id: 1, ctr_stream_idx: Some(0), inclusive: false,
+                    compute_bw: 1, write_back_mu: false,
+                    iteration: Some(step_perf_ir_proto::Iteration {
+                        inputs: vec![step_perf_ir_proto::IterationInput {
+                            outer_id: 0, outer_stream_idx: None, body_arg_id: 101,
+                        }],
+                        states: vec![step_perf_ir_proto::IterationState {
+                            body_state_in_id: 100, body_state_out_id: 102,
+                            body_state_out_stream_idx: None,
+                            init_func: Some(step_perf_ir_proto::InitFunc {
+                                init_fn: Some(InitFn::Zero(step_perf_ir_proto::Zero {})),
+                            }),
+                        }],
+                        body_ops: vec![
+                            op(100, "state", OpType::IterationBodyArg(step_perf_ir_proto::IterationBodyArg { dtype: dtype() })),
+                            op(101, "element", OpType::IterationBodyArg(step_perf_ir_proto::IterationBodyArg { dtype: dtype() })),
+                            op(102, "add", OpType::Binarymap(step_perf_ir_proto::BinaryMap {
+                                input_id1: 100, input_id2: 101,
+                                dtype_a: dtype(), dtype_b: dtype(), dtype_out: dtype(),
+                                func: Some(step_perf_ir_proto::ElemtoElemFunc {
+                                    elem_elem_fn: Some(ElemElemFn::Add(step_perf_ir_proto::Add {})),
+                                }), ..Default::default()
+                            })),
+                        ],
                     }),
-                    func2: None,
-                    init_func: Some(step_perf_ir_proto::InitFunc {
-                        init_fn: Some(InitFn::Zero(step_perf_ir_proto::Zero {})),
-                    }),
-                    inclusive: false,
-                    dtype_a: dtype(),
-                    dtype_b: dtype(),
-                    tile_row: 16,
-                    tile_col: 16,
-                    compute_bw: 1,
-                    write_back_mu: false,
-                    chunk_factor: None,
                     feedback_buffer: None,
+                    chunk_factor: None,
                 })),
                 store(3, "store_next", 2, 0),
             ];
@@ -6245,7 +6271,7 @@ chiplet_placement: None,
         // Nobody reads stream 2 -> the port must be pruned back off.
         let mut seeded = build(false);
         if let Some(OpType::Scan(scan)) = seeded.operators[2].op_type.as_mut() {
-            scan.init_func = Some(step_perf_ir_proto::InitFunc {
+            scan.iteration.as_mut().unwrap().states[0].init_func = Some(step_perf_ir_proto::InitFunc {
                 init_fn: Some(InitFn::Constant(step_perf_ir_proto::Constant { value: -1000.0 })),
             });
         }
@@ -6784,91 +6810,6 @@ chiplet_placement: None,
         assert!(generated.contains("ctr_max_input_idx:"),
             "expected the real per-invocation ctr_max port index, got:\n{generated}");
         println!("Real BSV codegen from a Python-authored full FlashAttention cascade succeeded.");
-    }
-
-    /// Minimal CHUNKED (flash-decoding) cascade fixture: the same 3-Scan
-    /// cascade as [`parses_real_python_flash_attention_cascade_to_bsv`], but
-    /// with `chunk_factor=2` on every Scan, `TakeLast(keep_last=2)` finals
-    /// taps, and the rescale-and-sum merge epilogue in its OWN group (own
-    /// phase). Protobuf comes from
-    /// `step_tl/tests/test_flash_decode_chunked_cascade.py`.
-    ///
-    /// Purpose: the full decode layer with `ELASTICY_FLASH_DECODE_CHUNKS=2`
-    /// deadlocks on real Bluesim at ~cycle 6,600 with the merge phase never
-    /// fully activating (PMU 39 / PMU 76 get zero `Next config` events while
-    /// the rest of the merge chain activates and jams against them) -- see
-    /// FLASH_DECODE_DEBUG_STATUS.md. This emits the minimal PackedConfigs.bsv
-    /// reproducing that phase structure, replayable on the prebuilt fabric
-    /// binary in ~50s per iteration instead of the layer's 16-minute builds:
-    ///
-    /// ```text
-    /// cp examples/flash_decode_chunked_cascade_c2/PackedConfigs.bsv \
-    ///    ../hardware/test/flash_decode_merge_c2/
-    /// cd ../elasticy
-    /// make TOPFILE=test/flash_decode_merge_c2/PackedConfigs.bsv \
-    ///      TOPMODULE=mkPackedConfigsSmoke b_all       # encode instructions.hex
-    /// ./build/bin/mkModernHeteroSystemTest_b_sim      # replay on the fabric
-    /// ```
-    ///
-    /// The ctr reader's hex (per-chunk trip count, raw integer lines) must
-    /// exist in the elasticy cwd as `{file_path_id}.hex` -- the test prints
-    /// the assigned id.
-    #[test]
-    fn flash_decode_chunked_cascade_compiles_to_bsv() {
-        let path = "examples/flash_decode_chunked_cascade_c2.pb";
-        let nodes = load_graph_before_downtile(path);
-        println!("Parsed {} top-level nodes", nodes.len());
-
-        use crate::compiler::passes::downtiler::Downtiler;
-        let downtiled = Downtiler::downtile(nodes, 4);
-
-        let select_contexts: Vec<usize> = downtiled.iter()
-            .filter_map(|n| n.as_any().downcast_ref::<crate::compiler::graph::nodes::Select>())
-            .map(|s| s.num_contexts)
-            .collect();
-        // `FD_CHUNKS` mirrors the generator's env knob so the C=1 control
-        // (chunking off, the plain multi-invocation cascade) can reuse this
-        // test verbatim -- that control is what proves the deadlock needs
-        // num_contexts > 1 and not merely invocations > 1.
-        let expect_ctx: usize = std::env::var("FD_CHUNKS")
-            .ok().and_then(|v| v.parse().ok()).unwrap_or(2);
-        // Count is not asserted: `FD_SCANS=1` trims the cascade to a single
-        // Scan (the one-Select variant, needed because Bluesim's
-        // SELECT_TRACE lines carry no sid and three Selects interleave).
-        // What must hold either way is that EVERY Select got exactly
-        // `chunk_factor` contexts.
-        assert!(!select_contexts.is_empty()
-                && select_contexts.iter().all(|&c| c == expect_ctx),
-            "chunk_factor={expect_ctx} on a single-tile state should give every \
-             Scan's Select exactly {expect_ctx} contexts, got {select_contexts:?}");
-        let num_selects = select_contexts.len();
-
-        // Print the reader file ids so the Bluesim-side hex can be staged.
-        for n in &downtiled {
-            if let Some(r) = n.as_any().downcast_ref::<crate::compiler::graph::nodes::AddressReader>() {
-                println!("AddressReader file_path_id={}", r.file_path_id);
-            }
-        }
-
-        let (packed_nodes, packed_groups) = run_packing(downtiled);
-
-        std::env::set_var("HWSIM_ANNEAL_SECS", "2");
-        let out_dir = "examples/flash_decode_chunked_cascade_c2";
-        let placement_result = run_placement(out_dir, &packed_nodes, &packed_groups);
-        run_bluespec_codegen(out_dir, 4, &packed_nodes, &packed_groups,
-            Some(&placement_result.state.pos));
-
-        let generated = std::fs::read_to_string(format!("{out_dir}/PackedConfigs.bsv"))
-            .expect("run_bluespec_codegen should have written PackedConfigs.bsv");
-        assert!(generated.matches(&format!("num_contexts: {expect_ctx}")).count() >= num_selects,
-            "expected {num_selects} SelectConfig literals with num_contexts: {expect_ctx} in:\n{generated}");
-        // The four merge zips must carry the explicit st source choice the
-        // layer uses (st from input 0 == tokens_from_input_1 False + skip).
-        let skip_count = generated.matches("skip_stop_token_check: True").count();
-        assert!(num_selects == 1 || skip_count >= 4,
-            "expected the merge zips (Sub/Mul/Mul/Div) plus scan folds to skip \
-             the strict stop-token check, got only {skip_count} skips in:\n{generated}");
-        println!("Chunked flash-decode cascade BSV codegen succeeded -> {out_dir}");
     }
 
     /// Same Python-authored FlashAttention cascade, but downtiled 4 -> 2 so

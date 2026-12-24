@@ -1100,16 +1100,16 @@ mod tests {
     #[test]
     #[ignore = "requires HWSIM_DISTRIBUTED_BROADCAST_PB; run alone"]
     fn actual_gpt_shared_input_uses_all_receiving_shards() {
-        use crate::compiler::passes::{
+        use crate::compiler::passes::downtiler::Downtiler;
+        use crate::compiler::passes::rewrites::{
             binarymap_to_append::BinaryMapToAppendPass,
             contract_indexed_range::{ContractIndexedRangeReads, ContractIndexedRangeWrites},
-            downtiler::Downtiler,
             eager_merge_to_tree::EagerMergeToTreePass,
             exp_silu_pass::SiluToExpPass,
-            exp_taylor_pass::ExpToTaylorPass,
             partition_to_tree::PartitionToTreePass,
             push_transpose::PushTranspose,
             reassemble_to_tree::ReassembleToTreePass,
+            softplus_taylor_pass::SoftplusTaylorPass,
         };
         use crate::phased_pnr::{
             apply_protobuf_colors, push_straddling_broadcast_to_consumer, PhaseSpec,
@@ -1138,7 +1138,7 @@ mod tests {
         push_straddling_broadcast_to_consumer(&mut nodes, &phases);
         nodes = Downtiler::downtile(nodes, 16);
         nodes = SiluToExpPass::run(nodes);
-        nodes = ExpToTaylorPass::run(nodes);
+        nodes = SoftplusTaylorPass::run(nodes);
         nodes = PartitionToTreePass::run(nodes, 3);
         nodes = ReassembleToTreePass::run(nodes, 3);
         nodes = EagerMergeToTreePass::run(nodes, 2);

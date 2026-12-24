@@ -4114,50 +4114,25 @@ impl Node for FlatmapCounter {
 pub struct Scan {
     pub input: EdgeID,
     pub output: EdgeID,
-    pub scan_fn: TypelessFunction,
-    pub init: Option<Tile>, // Scan with init_fn is exclusive, without it is inclusive
+    pub body: IterationBody,
+    pub init: Option<Tile>,
     pub rank: usize,
     pub id: usize,
     pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
-    /// Second per-step operand (proto `Scan.input_id2`), e.g. a rescale factor
-    /// fed alongside `input` on every step. `None` for a plain single-operand
-    /// scan (matches every pre-existing `Scan::new` caller).
+    /// Optional second streamed argument of the iteration body.
     pub input2: Option<EdgeID>,
-    /// Loop-index stream (proto `Scan.ctr_id`) driving the loop length; `None`
-    /// for legacy single-input scans that don't carry a separate counter edge.
+    /// Stream of iteration counts, one per invocation.
     pub ctr: Option<EdgeID>,
-    /// Second fold function (proto `Scan.func2`), applied after `scan_fn`.
-    pub scan_fn2: Option<TypelessFunction>,
-    /// Emit the running value after folding in this step's input (`true`) or
-    /// before (`false`, i.e. exclusive). Only meaningful when `ctr`/`input2`
-    /// are set; legacy callers default this to `false`.
+    /// Describes which prefix is canonical. Consumers choose port 0
+    /// (post-fold) or 1 (pre-fold). Both taps have the full length.
     pub inclusive: bool,
-    /// Second output: the `next` (post-fold) tuple element, filtered the
-    /// same way as `output` (the `prior`, pre-fold element) — both ports
-    /// exist regardless of `inclusive`; it's the caller's choice which one
-    /// (or both) to wire up downstream. `None` for legacy single-output
-    /// scans.
+    /// Optional pre-fold tap. The primary output carries the post-fold value.
     pub output_prior: Option<EdgeID>,
     /// `Select`'s step-0 seed for the loop-based lowering — a parameter,
     /// not an edge (see `SelectInit`). Distinct from the legacy `init`
     /// field above, which is unrelated to this lowering path.
     pub loop_init: Option<SelectInit>,
-    /// Flash-decoding chunk count `C` (default 1 = today's sequential
-    /// scan). The scanned axis is split into `C` independent recurrences
-    /// via STRIDED DEALING — chunk `c` owns stream elements `j ≡ c (mod
-    /// C)` — so the input stream's order is UNCHANGED and each chunk
-    /// becomes an extra `Select` context (multiplying the state's own
-    /// physical tile fold contexts). Contract: when `chunk_factor > 1`, the
-    /// `ctr` edge must already carry the PER-CHUNK trip count
-    /// (`ceil(total/C)`; whoever sets this field divides — see
-    /// `step_perf_parser`'s `HWSIM_SCAN_CHUNK_FACTOR` handling) and
-    /// the scanned stream must supply exactly `C x per-chunk-count` tiles
-    /// per invocation (pad with the fold's neutral elements if ragged).
-    /// Each chunk computes an independent partial; a merge epilogue
-    /// (rescale-and-sum, see FLASH_DECODING_FEASIBILITY.md) combines the
-    /// `C` finals that `TakeLast` now emits per invocation.
-    pub chunk_factor: usize,
     /// Whether the lowered loop gets a carry PMU on its feedback path.
     /// `Select` emits one initial state per context before it consumes
     /// feedback, so the loop must hold a full round. `None` (the default)
@@ -4165,6 +4140,8 @@ pub struct Scan {
     /// assertion that the round drains on network buffering alone (proto
     /// `feedback_buffer`).
     pub feedback_buffer: Option<bool>,
+    /// Independent, strided logical prefixes before physical tile folding.
+    pub chunk_factor: usize,
     /// THIRD output: the per-step index along the scanned axis (GH#3
     /// ragged-padding mask). `None` -- the default -- means the lowered
     /// `Select` creates no such port, so a scan that needs no mask costs
@@ -4188,7 +4165,7 @@ impl Scan {
         Self {
             input,
             output,
-            scan_fn,
+            body: IterationBody::fold(scan_fn, None),
             init,
             rank,
             id: next_id(),
@@ -4196,12 +4173,11 @@ impl Scan {
             tile_size: None,
             input2: None,
             ctr: None,
-            scan_fn2: None,
             inclusive: false,
             output_prior: None,
             loop_init: None,
-            chunk_factor: 1,
             feedback_buffer: None,
+            chunk_factor: 1,
             output_index: None,
         }
     }
@@ -4216,7 +4192,7 @@ impl Scan {
         Self {
             input,
             output,
-            scan_fn,
+            body: IterationBody::fold(scan_fn, None),
             init,
             rank,
             id: next_id(),
@@ -4224,21 +4200,16 @@ impl Scan {
             tile_size: Some(tile_size),
             input2: None,
             ctr: None,
-            scan_fn2: None,
             inclusive: false,
             output_prior: None,
             loop_init: None,
-            chunk_factor: 1,
             feedback_buffer: None,
+            chunk_factor: 1,
             output_index: None,
         }
     }
 
-    /// Full-featured constructor for the `step_perf_ir::Scan` proto lowering
-    /// path (loop counter, optional second operand/fold function, two
-    /// filtered output ports — `output` is `next`/post-fold, `output_prior`
-    /// is `prior`/pre-fold; `inclusive` feeds both `Filter`s' shared
-    /// predicate, it doesn't choose between the ports).
+    /// Adapt one or two fold functions to the same body used by the IR importer.
     #[allow(clippy::too_many_arguments)]
     pub fn new_with_loop_fields(
         input: EdgeID,
@@ -4253,10 +4224,17 @@ impl Scan {
         inclusive: bool,
         tile_size: Option<[SymTileDim; 2]>,
     ) -> Self {
+        Self::from_body(input, ctr, output, output_prior, IterationBody::fold(scan_fn, scan_fn2),
+            loop_init, rank, input2, inclusive, tile_size)
+    }
+
+    pub fn from_body(
+        input: EdgeID, ctr: EdgeID, output: EdgeID, output_prior: EdgeID,
+        body: IterationBody, loop_init: Option<SelectInit>, rank: usize,
+        input2: Option<EdgeID>, inclusive: bool, tile_size: Option<[SymTileDim; 2]>,
+    ) -> Self {
         Self {
-            input,
-            output,
-            scan_fn,
+            input, output, body,
             init: None,
             rank,
             id: next_id(),
@@ -4264,12 +4242,11 @@ impl Scan {
             tile_size,
             input2,
             ctr: Some(ctr),
-            scan_fn2,
             inclusive,
             output_prior: Some(output_prior),
             loop_init,
-            chunk_factor: 1,
             feedback_buffer: None,
+            chunk_factor: 1,
             output_index: None,
         }
     }
@@ -4419,6 +4396,10 @@ pub struct Select {
     /// Mirrors `hwsim-df/operators/select.rs`'s `index_output` and, on the
     /// hardware side, an optional second `output_idx` in `SelectConfig`.
     pub index_output: Option<EdgeID>,
+    /// When `true`, `index_output` emits each context's final feedback tile
+    /// (in `AwaitingDiscard`) instead of per-step indices, and `Select`
+    /// performs no `t_st` bumping (`t_st`-free Reduce mode).
+    pub emit_final: bool,
     pub id: usize,
     pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
@@ -4441,6 +4422,7 @@ impl Select {
             ctr_max,
             num_contexts: 1,
             index_output: None,
+            emit_final: false,
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: None,
@@ -4464,6 +4446,7 @@ impl Select {
             ctr_max,
             num_contexts: 1,
             index_output: None,
+            emit_final: false,
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: Some(tile_size),
@@ -5666,6 +5649,156 @@ impl Debug for IndexedRangeWriter {
             self.tensor_shape_tiled,
             self.base_addr_byte
         )
+    }
+}
+
+/// A locally scoped STeP subgraph. Edges here are placeholders, rebound
+/// for every invocation site (loop or chunk epilogue).
+#[derive(Debug, Clone)]
+pub struct IterationBody {
+    pub states: Vec<EdgeID>,
+    pub elements: Vec<EdgeID>,
+    pub maps: Vec<Map>,
+    pub outputs: Vec<EdgeID>,
+    pub associative: bool,
+    pub commutative: bool,
+}
+
+impl IterationBody {
+    fn fold(first: TypelessFunction, second: Option<TypelessFunction>) -> Self {
+        let state = ChannelID::new();
+        let mut value = state;
+        let mut elements = vec![];
+        let mut maps = vec![];
+        for func in std::iter::once(first).chain(second) {
+            let input = ChannelID::new();
+            let output = ChannelID::new();
+            elements.push(input);
+            let mut map = Map::new(vec![value, input], output, func);
+            map.st_from_input = Some(1);
+            maps.push(map);
+            value = output;
+        }
+        Self { states: vec![state], elements, maps, outputs: vec![value],
+            associative: false, commutative: false }
+    }
+
+    pub fn arity(&self) -> usize { self.states.len() }
+}
+
+/// Chunking policy for temporal [`Reduce`] lowering.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReduceChunking {
+    /// Statically select optimal `C*` from `(L_loop, S_i, T_ff, SRAM, N_hint)`.
+    Auto,
+    /// Fixed static chunk factor `C >= 1`.
+    Static(usize),
+}
+
+/// Associative tuple reduction over innermost stream axes.
+#[derive(Debug, Clone)]
+pub struct Reduce {
+    pub inputs: Vec<EdgeID>,
+    /// Output tuple (`arity` edges).
+    pub outputs: Vec<EdgeID>,
+    /// Optional per-invocation trip-count stream (un-chunked logical length).
+    pub ctr: Option<EdgeID>,
+    /// Local fold over possibly heterogeneous input streams.
+    pub body: IterationBody,
+    /// Optional closed reduction over partial states. Defaults to the fold.
+    pub combine: Option<IterationBody>,
+    /// Fold input shapes. Empty for closed reductions constructed directly in Rust.
+    pub input_tile_sizes: Vec<[SymTileDim; 2]>,
+    /// Scalar neutral initializer per state field (`len == arity`).
+    pub neutral: Vec<Scalar>,
+    /// Optional per-field logical tile sizes (inferred from producers when absent).
+    pub field_tile_sizes: Vec<Option<[SymTileDim; 2]>>,
+    /// Number of innermost stream axes reduced away (default 1).
+    pub reduce_rank: usize,
+    pub chunking: ReduceChunking,
+    /// Static logical step count used by the chunking model.
+    pub seq_tiles_hint: Option<usize>,
+    /// Optional feed-forward interval hint (cycles per logical step).
+    pub feedforward_cycles_hint: Option<usize>,
+    /// Optional carry-PMU hint (`None` = compiler decides from `S_max * C`).
+    pub feedback_buffer: Option<bool>,
+    /// Static invocation count for the generated `Select` trigger `Counter` (default 1).
+    pub invocations: usize,
+    pub id: usize,
+    pub meta: NodeMeta,
+    pub tile_size: Option<[SymTileDim; 2]>,
+}
+
+impl Reduce {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_temporal(
+        inputs: Vec<EdgeID>,
+        outputs: Vec<EdgeID>,
+        ctr: Option<EdgeID>,
+        body: IterationBody,
+        neutral: Vec<Scalar>,
+        field_tile_sizes: Vec<Option<[SymTileDim; 2]>>,
+        reduce_rank: usize,
+    ) -> Self {
+        assert_eq!(inputs.len(), body.elements.len());
+        assert_eq!(outputs.len(), body.arity());
+        assert_eq!(neutral.len(), body.arity());
+        assert_eq!(field_tile_sizes.len(), body.arity());
+        let tile_size = field_tile_sizes.first().and_then(|t| t.clone());
+        Self {
+            inputs,
+            outputs,
+            ctr,
+            body,
+            combine: None,
+            input_tile_sizes: Vec::new(),
+            neutral,
+            field_tile_sizes,
+            reduce_rank,
+            chunking: ReduceChunking::Auto,
+            seq_tiles_hint: None,
+            feedforward_cycles_hint: None,
+            feedback_buffer: None,
+            invocations: 1,
+            id: next_id(),
+            meta: NodeMeta::default(),
+            tile_size,
+        }
+    }
+
+}
+
+impl Node for Reduce {
+    impl_default_functions!(visit_reduce);
+
+    fn get_inputs(&self) -> Vec<EdgeID> {
+        let mut ins: Vec<EdgeID> = self.inputs.clone();
+        if let Some(c) = self.ctr {
+            ins.push(c);
+        }
+        ins
+    }
+
+    fn get_outputs(&self) -> Vec<EdgeID> {
+        self.outputs.clone()
+    }
+
+    fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
+        let mut changed = rewrite_vec!(self.inputs, old_source, new_sources.clone());
+        if self.ctr == Some(old_source) {
+            assert_eq!(new_sources.len(), 1);
+            self.ctr = Some(new_sources[0]);
+            changed = true;
+        }
+        changed
+    }
+
+    fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {
+        rewrite_vec!(self.outputs, old_target, new_targets)
+    }
+
+    fn get_tile_size(&self) -> Option<[SymTileDim; 2]> {
+        self.field_tile_sizes.first().and_then(|t| t.clone())
     }
 }
 

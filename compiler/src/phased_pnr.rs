@@ -74,27 +74,6 @@ pub struct PhaseSpec {
     pub group_ids: Vec<u32>,
 }
 
-fn scan_refinement_enabled_for_phase(phase: &PhaseSpec, contexts: Option<&str>) -> bool {
-    let selected = placer::scan_traffic::parse_contexts(contexts)
-        .expect("invalid HWSIM_SCAN_CONTEXTS");
-    phase.name.contains("local_attention") ||
-        (contexts.is_some() && phase.group_ids.iter().any(|c| selected.contains(&(*c as usize))))
-}
-
-#[test]
-fn scan_refinement_selects_new_attention_context_without_legacy_name() {
-    for name in ["attention_scan", "color_4", "merged_colors"] {
-        let phase = PhaseSpec { name: name.into(), group_ids: vec![3,4] };
-        assert!(scan_refinement_enabled_for_phase(&phase, Some("4")));
-        assert!(!scan_refinement_enabled_for_phase(&phase, None));
-        assert!(!scan_refinement_enabled_for_phase(&phase, Some("2")));
-    }
-    let legacy = PhaseSpec { name: "local_attention".into(), group_ids: vec![2] };
-    assert!(scan_refinement_enabled_for_phase(&legacy, None));
-    let rope = PhaseSpec { name: "rope".into(), group_ids: vec![2] };
-    assert!(!scan_refinement_enabled_for_phase(&rope, Some("4")));
-}
-
 /// Decode `pb_file` and return its phases in declaration order. Returns
 /// an empty `Vec` when the protobuf has no `phases` field set (derive phases).
 pub fn read_phases_from_pb(pb_file: &str) -> Vec<PhaseSpec> {
@@ -1453,47 +1432,6 @@ pub fn buffer_reconvergent_fast_paths(nodes: &mut Vec<Box<dyn Node>>) -> usize {
         for ich in n.get_inputs() { ch_to_cons.entry(ich).or_default().push(idx); }
     }
 
-    // `HWSIM_RECONV_CHUNKED_ONLY=1`: keep only sites whose FAST-PATH input
-    // derives from a CHUNKED scan's `TakeLast` tap -- i.e. the flash-decoding
-    // merge, and nothing else.
-    //
-    // Why: the merge's re-expansion is `RepeatStatic(count = chunk_factor = 2)`,
-    // so it only passes the selector at `HWSIM_RECONV_MIN_REPEAT=1` -- and at
-    // that threshold EIGHT other count>=2 sites qualify too. Measured: 9 sites
-    // inserted and the phase plan regressed from
-    // `color_8_color_12_color_9_color_10` to `color_8_color_12` (the extra
-    // Bufferizes cost the tiles that were holding the co-phasing together), so
-    // the T1 buffer could not be judged on its own merits. This predicate gets
-    // the merge edge without paying for the other eight.
-    let chunked_only = std::env::var("HWSIM_RECONV_CHUNKED_ONLY").is_ok();
-    let derives_from_chunked_tap = |start: ChannelID, nodes: &Vec<Box<dyn Node>>| -> bool {
-        use crate::compiler::graph::nodes as N;
-        let mut cur = Some(start);
-        let mut hops = 0;
-        while hops < 12 {
-            hops += 1;
-            let Some(ch) = cur else { return false };
-            let Some(&p) = ch_to_prod.get(&ch) else { return false };
-            if let Some(tl) = nodes[p].as_any().downcast_ref::<N::TakeLast>() {
-                let mut e = tl.input;
-                loop {
-                    let Some(&q) = ch_to_prod.get(&e) else { return false };
-                    if let Some(bc) = nodes[q].as_any().downcast_ref::<N::Broadcast>() {
-                        e = bc.input; continue;
-                    }
-                    if let Some(sc) = nodes[q].as_any().downcast_ref::<N::Scan>() {
-                        return sc.chunk_factor > 1;
-                    }
-                    return false;
-                }
-            }
-            let ins = nodes[p].get_inputs();
-            if ins.len() != 1 { return false; }
-            cur = Some(ins[0]);
-        }
-        false
-    };
-
     // HWSIM_RECONV_REPEATREF=1: treat a `RepeatRef` as a re-expansion too.
     //
     // The selector above keys on `RepeatStatic.count`, which is a STATIC
@@ -1552,9 +1490,7 @@ pub fn buffer_reconvergent_fast_paths(nodes: &mut Vec<Box<dyn Node>>) -> usize {
                                 let fp = ch_to_prod.get(&ins[i]).copied();
                                 let already = fp.map(|p| nodes[p].as_any()
                                     .downcast_ref::<Bufferize>().is_some()).unwrap_or(false);
-                                let chunked_ok = !chunked_only
-                                    || derives_from_chunked_tap(ins[i], nodes);
-                                if !already && chunked_ok {
+                                if !already {
                                     if std::env::var("HWSIM_RECONV_REPORT").is_ok() {
                                         eprintln!("[T1 reconv] RepeatStatic x{factor} -> Map {c}: buffering its other input");
                                     }
@@ -1596,84 +1532,6 @@ pub fn buffer_reconvergent_fast_paths(nodes: &mut Vec<Box<dyn Node>>) -> usize {
         buf.meta.context = nodes[cons].get_meta().context;
         buf.meta.chiplet_placement = nodes[cons].get_meta().chiplet_placement;
         buf.meta.out_shape = nodes[cons].get_meta().out_shape.clone();
-        nodes[cons].rewrite_source(ch, vec![data_out]);
-        nodes.push(Box::new(buf));
-    }
-    inserted
-}
-
-/// GH#3 [T5] Ragged-mask scan-fold slack, PRE-downtile.
-///
-/// The mask join wedges because `scan_l`/`scan_o` cannot lag `scan_m` by the
-/// mask chain's latency (~13 steps): their `rescale` operand leg
-/// (`m_next_bc -> rescale_sub -> rescale -> rescale_bc -> scan.in1`) has only
-/// a few FIFO slots, and when it fills, `m_next_bc` (all-dequeue) freezes the
-/// exp_term side too -- the circular wait measured in MASK_GRAPH.md. The fix
-/// is elastic slack on the two `rescale_bc` output taps.
-///
-/// Pre-downtile is the ONLY insertion level that has worked for this class of
-/// fix (see `buffer_reconvergent_fast_paths` above): the downtiler expands the
-/// fused node exactly as it expands a parsed STeP-level Bufferize, and the
-/// packer sees it before grouping. Every post-packing splice attempt failed:
-/// consumer/producer groups have no PMU slot ([EW, EW, Meta] templates),
-/// any-group placement landed in a foreign PHASE (severed edge, 0 discards),
-/// and same-context placement silently vanished from the emitted config.
-///
-/// `passthrough = true` is load-bearing twice:
-///   * the folds carry `st_from_input == 1`, so the buffered edge is the
-///     stop-token-canonical operand -- a storing Bufferize would rewrite its
-///     stop-token structure, passthrough forwards it unchanged;
-///   * a storing Bufferize gates chunk release on the token slot, which
-///     measured strictly worse on every other edge of this cascade.
-/// Pair with `HWSIM_MIN_STORAGE_LIMIT` >= the mask chain depth (~13 steps;
-/// the sweep uses 512): the RMU input gate has no passthrough exemption.
-pub fn buffer_scan_fold_streams(nodes: &mut Vec<Box<dyn Node>>) -> usize {
-    use crate::compiler::graph::nodes::{Bufferize, Scan};
-    use crate::compiler::graph::tile::SymTileDim;
-
-    let mut ch_to_prod: HashMap<ChannelID, usize> = HashMap::new();
-    for (idx, n) in nodes.iter().enumerate() {
-        for och in n.get_outputs() { ch_to_prod.insert(och, idx); }
-    }
-
-    // The rescale folds are the two-operand Scans whose FIRST fold is Mul:
-    // scan_l (l' = l*rescale + rowsum) and scan_o (O' = O*rescale + pv).
-    // scan_m folds with Max and has no second operand.
-    let mut todo: Vec<(usize, ChannelID)> = Vec::new();
-    for i in 0..nodes.len() {
-        let Some(sc) = nodes[i].as_any().downcast_ref::<Scan>() else { continue };
-        if sc.input2.is_none() { continue; }
-        if !format!("{:?}", sc.scan_fn).contains("Mul") { continue; }
-        if let Some(&p) = ch_to_prod.get(&sc.input) {
-            if nodes[p].as_any().downcast_ref::<Bufferize>().is_some() { continue; }
-        }
-        todo.push((i, sc.input));
-    }
-    todo.sort();
-    todo.dedup();
-
-    let inserted = todo.len();
-    for (cons, ch) in todo {
-        let prod = ch_to_prod.get(&ch).copied();
-        // Tile size and shape come from the PRODUCER's stream (the rescale
-        // tap, [rows, 1]), not the Scan: scan_o's own output tile is
-        // [rows, head_dim] and would over-size the buffer.
-        let tile_size = prod
-            .and_then(|p| nodes[p].get_tile_size())
-            .or_else(|| nodes[cons].get_tile_size())
-            .unwrap_or([SymTileDim::Static(16), SymTileDim::Static(16)]);
-        let tok = ChannelID::new();
-        let data_out = ChannelID::new();
-        let mut buf = Bufferize::new_inlined_streamify_with_tile_size(
-            vec![ch], vec![tok], vec![tok], vec![data_out],
-            1, vec![], false, None, crate::compiler::graph::nodes::next_id(), tile_size,
-        );
-        buf.passthrough = true;
-        buf.meta.context = nodes[cons].get_meta().context;
-        buf.meta.chiplet_placement = nodes[cons].get_meta().chiplet_placement;
-        buf.meta.out_shape = prod
-            .map(|p| nodes[p].get_meta().out_shape.clone())
-            .unwrap_or_else(|| nodes[cons].get_meta().out_shape.clone());
         nodes[cons].rewrite_source(ch, vec![data_out]);
         nodes.push(Box::new(buf));
     }
@@ -2642,83 +2500,9 @@ fn phase_concat_with_policy(
         }
     }
 
-    // [T1] A spliced boundary PMU is a release-on-end-token barrier: it emits
-    // nothing until its whole input stream ends. That is a correct phase
-    // boundary for a single-input consumer, but it INVERTS into a deadlock when
-    // the consumer is a 2-operand Map and only ONE operand crosses the
-    // boundary: the Map cannot consume the live operand until the barrier
-    // releases, the live operand's producer parks holding buffers, and what it
-    // holds prevents the barrier's own input from ever completing. Measured
-    // fingerprint: zero end tokens anywhere, `served` frozen at 24/25, readers
-    // stalled mid-walk with every internal gate open. Gate the siblings too, so
-    // both operands are buffered and released together.
-    let mut sibling_spliced = 0usize;
-
-    // [T1] FAN-OUT SIBLING RULE. The deadlock is not about phase crossings at
-    // all -- it is about a fan-out with mixed absorbency, inside ONE phase:
-    //
-    //     reader --Broadcast--> rank-15 barrier   (absorbs the WHOLE stream)
-    //                       \-> MUL_BF16 BinaryMap (blocks; its other operand
-    //                                                descends from the barrier)
-    //
-    // A Broadcast cannot retire a tile until EVERY branch takes it. The
-    // barriered branch will take everything; the multiply takes nothing until
-    // the barrier releases; the barrier releases only when the reader's stream
-    // ENDS -- which the Broadcast prevents. Measured: reader frozen mid-walk
-    // (25 of 64 tiles) with every internal gate open, the barrier holding
-    // exactly those 25, `served` frozen at 24/25, zero end tokens anywhere.
-    //
-    // Rule: if any branch of a fan-out is a release-on-end-token barrier, the
-    // sibling branches must be too, so the producer can always complete.
-    // [T1] RECONVERGENT FAN-OUT BUFFERING. The measured root cause of the
-    // wide-decode deadlock. Structure (StreamIDs from the failing config):
-    //
-    //   IO sid0 --Bcast--> CU sid0 -> CU sid1(Accum) -> CU sid2 -> CU sid3(RepeatStatic N) --> MUL op A
-    //                  |-> MUL op B   (direct, 1:1)
-    //                  \-> rank-15 barrier
-    //
-    // Both operands of the multiply descend from ONE reader. The long path
-    // reduces N tiles to one (Accum) and re-expands (RepeatStatic N), so it
-    // must swallow N tiles before emitting anything -- while those same N tiles
-    // queue on the direct branch. The multiply's group has NO PMU, so the
-    // direct branch has only FIFO depth. N == num_heads: 16 drains (hidden 256,
-    // CC 151,786), 32 deadlocks (hidden 512, CC 5,994) -- and the readers freeze
-    // mid-walk with every internal gate open, which is what a blocked Broadcast
-    // branch looks like from inside the reader.
-    //
-    // Fix: give the fast branch somewhere to go. One Bufferize on the direct
-    // edge, not the seven that "gate every fan-out sibling" produced (that
-    // needed 34 PMU tiles against 32).
-    let mut reconv_spliced = 0usize;
-    // TARGETED: buffer EXACTLY the two Scan-fold streamed operands (the
-    // `rescale_bc` taps feeding scan_l and scan_o), rather than letting the
-    // reconvergent heuristic pick 8 candidates and spend the scarce free PMU
-    // slots on the wrong ones.
-    //
-    // A Scan fold is identifiable at this level: `Map` with
-    // `st_from_input == Some(1)` -- inputs[0] is the loop-carried state from
-    // the Select, inputs[1] is the streamed operand. Buffering the streamed
-    // operand is what lets scan_m lead scan_l by the mask chain's latency.
-    //
-    // PLACEMENT: a fresh single-node group per buffer, consumer's ctx
-    // (`splice_passthrough_pmu_on_edge`). Everything else was tried and
-    // failed: free slot in the consumer's/producer's group (none exist --
-    // their templates are [EW, EW, Meta]), any group with a spare slot (lands
-    // in a foreign PHASE; the tile is not configured when the consumer runs,
-    // the edge is severed, 0 discards), pre-downtile insertion (the packer
-    // groups the 4-channel node with neighbours and port assignment panics
-    // with "out-degree 5 exceeds usable_ports=4").
-
-
-    let mut fanout_spliced = 0usize;
-
     println!(
-        "[phase-merge] Packed {} bundle(s) into {} final phase(s); spliced {} new boundary PMU(s){}",
+        "[phase-merge] Packed {} bundle(s) into {} final phase(s); spliced {} new boundary PMU(s)",
         bundles.len(), final_phases.len(), splice_order.len(),
-        if sibling_spliced + fanout_spliced + reconv_spliced > 0 {
-            format!(" + {} sibling + {} fan-out + {} reconvergent barrier(s) [T1]",
-                    sibling_spliced, fanout_spliced, reconv_spliced)
-        } else { String::new() },
     );
 
     if std::env::var("HWSIM_REUSE_BOUNDARY_PMU_SLOTS").as_deref() == Ok("1") {
@@ -2926,7 +2710,6 @@ pub fn place_packed_phases(
     }
 
     let (groups, connections) = placer::extract_problem(&all_nodes, &safe_packed);
-    let scan_recurrences: Vec<placer::ScanRecurrence> = Vec::new();
 
     let mut ctx_to_phase: HashMap<usize, usize> = HashMap::new();
     for (phase_idx, ph) in phases.iter().enumerate() {
@@ -3141,7 +2924,7 @@ pub fn place_packed_phases(
             max_seconds: placer::anneal_seconds(30.0),
             ..Default::default()
         };
-        let mut result = placer::anneal_with_config(&problem, &config);
+        let result = placer::anneal_with_config(&problem, &config);
 
         let mut new_to_old: Vec<usize> = vec![usize::MAX; old_to_new.len()];
         for (&old_id, &new_id) in &old_to_new {
@@ -3154,20 +2937,6 @@ pub fn place_packed_phases(
             let global = new_to_old[local];
             serde_json::json!({"id":local,"global_id":global,"row":row,"col":col})
         }).collect::<Vec<_>>());
-
-        // Scan selection follows explicit context IDs too, including auto-derived
-        // color phases. A presentation name must not silently disable refinement.
-        if false && scan_refinement_enabled_for_phase(ph, None) {
-            let mut scan_config=config;
-            for &g in hold.keys() { if let Some(&local)=old_to_new.get(&g) {
-                scan_config.fixed_positions.insert(local,result.state.pos[&local]);
-            } }
-            // Held groups are fixed anchors, not missing recurrence vertices.
-            // Include them in the objective; fixed_positions prevents moves.
-            let scans: Vec<_> = scan_recurrences.iter().filter_map(|r|r.remap(&old_to_new)).collect();
-            eprintln!("Scan recurrence coverage: {} mapped of {} extracted", scans.len(), scan_recurrences.len());
-            placer::apply_scan_refinement(&problem,&scans,&mut result,&scan_config);
-        }
 
         result.write_dot_files(&format!("{output_name_phase}_placement"), &problem);
         // Per-phase annealing IDs are dense local IDs; codegen uses global IDs.
@@ -3850,7 +3619,7 @@ mod tests {
             rewrites::eager_merge_to_tree::EagerMergeToTreePass,
             rewrites::eliminate_singleton_broadcast::EliminateSingletonBroadcastPass,
             rewrites::exp_silu_pass::SiluToExpPass,
-            rewrites::exp_taylor_pass::ExpToTaylorPass,
+            rewrites::softplus_taylor_pass::SoftplusTaylorPass,
             packing::run_packing,
             rewrites::partition_to_tree::PartitionToTreePass,
             rewrites::reassemble_to_tree::ReassembleToTreePass,
@@ -3881,7 +3650,7 @@ mod tests {
 
         nodes = Downtiler::downtile(nodes, 16);
         nodes = SiluToExpPass::run(nodes);
-        nodes = ExpToTaylorPass::run(nodes);
+        nodes = SoftplusTaylorPass::run(nodes);
         nodes = PartitionToTreePass::run(nodes, 3);
         nodes = ReassembleToTreePass::run(nodes, 3);
         nodes = EagerMergeToTreePass::run(nodes, 2);

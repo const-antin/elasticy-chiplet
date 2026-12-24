@@ -1597,7 +1597,12 @@ impl Module for MetaUnit {
                 // the streams off by one -- which a downstream zip turns into
                 // a deadlock, not a wrong number.
                 let out_ix = c.index_output_idx.map(|i| &self.outputs[i]);
-                let out_ok = out.not_full() && out_ix.map_or(true, |o| o.not_full());
+                let out_ok = out.not_full()
+                    && if c.emit_final {
+                        true
+                    } else {
+                        out_ix.map_or(true, |o| o.not_full())
+                    };
                 let trig_buf = self.inputs[c.trigger_input_idx].buffered();
                 let ctr_buf = self.inputs[c.ctr_max_input_idx].buffered();
                 let fb_buf = self.inputs[c.feedback_input_idx].buffered();
@@ -1617,6 +1622,7 @@ impl Module for MetaUnit {
                 let discard_ready = |t: usize| -> bool {
                     fb_head[t].is_some()
                         && self.extra.sel_awaiting_discard.read(bank(t, self.extra.sel_fb_ctx[t].read()))
+                        && (!c.emit_final || out_ix.map_or(true, |o| o.not_full()))
                 };
                 let emit_ready = |t: usize| -> bool {
                     let ctx = self.extra.sel_out_ctx[t].read();
@@ -1656,12 +1662,13 @@ impl Module for MetaUnit {
                 };
 
                 if discard_ready(t) {
-                    // No output produced here -- only feedback's own
-                    // availability gates progress, same as `Select.bsv`'s
-                    // `may_dequeue_feedback_discard` (not tied to
-                    // `ack()`/output backpressure at all).
                     let fb_ctx = self.extra.sel_fb_ctx[t].read();
                     let idx = fb_head[t].expect("discard-ready thread has a feedback tile");
+                    if c.emit_final {
+                        if let Some(o) = out_ix {
+                            o.enq(fb_buf[idx].clone().with_thread(t));
+                        }
+                    }
                     self.inputs[c.feedback_input_idx].deq_index(idx);
                     self.extra.sel_awaiting_discard.write(bank(t, fb_ctx), false);
                     self.extra.sel_fb_ctx[t].write((fb_ctx + 1) % s);
@@ -1719,17 +1726,19 @@ impl Module for MetaUnit {
                         .with_thread(t),
                     );
                     // Step 0 of context `ctx` carries global index `0*S + ctx`.
-                    if let Some(o) = out_ix {
-                        o.enq(
-                            ChannelMessage::inner(
-                                Data::Tile(Tile::from_scalar(ctx as i64)),
-                                c.init_st,
-                                out_end,
-                                c.init_t_st,
-                                *self.id.borrow(),
-                            )
-                            .with_thread(t),
-                        );
+                    if !c.emit_final {
+                        if let Some(o) = out_ix {
+                            o.enq(
+                                ChannelMessage::inner(
+                                    Data::Tile(Tile::from_scalar(ctx as i64)),
+                                    c.init_st,
+                                    out_end,
+                                    c.init_t_st,
+                                    *self.id.borrow(),
+                                )
+                                .with_thread(t),
+                            );
+                        }
                     }
                     self.mark_started(t);
 
@@ -1761,19 +1770,21 @@ impl Module for MetaUnit {
                         // `idx_now*S + ctx` -- a pure function of two values
                         // Select already tracks, which is why the BSV needs no
                         // new registers for this.
-                        if let Some(o) = out_ix {
-                            o.enq(
-                                ChannelMessage::inner(
-                                    Data::Tile(Tile::from_scalar(
-                                        (idx_now as i64) * (s as i64) + ctx as i64,
-                                    )),
-                                    *st,
-                                    out_end,
-                                    *t_st,
-                                    msg.id,
-                                )
-                                .with_thread(t),
-                            );
+                        if !c.emit_final {
+                            if let Some(o) = out_ix {
+                                o.enq(
+                                    ChannelMessage::inner(
+                                        Data::Tile(Tile::from_scalar(
+                                            (idx_now as i64) * (s as i64) + ctx as i64,
+                                        )),
+                                        *st,
+                                        out_end,
+                                        *t_st,
+                                        msg.id,
+                                    )
+                                    .with_thread(t),
+                                );
+                            }
                         }
                         self.mark_started(t);
                     }
@@ -2035,6 +2046,7 @@ mod tests {
             let mut sim = Simulation::new();
             let (unit, inputs, outputs) = build_wide(&mut sim, 16);
             unit.reconfigure(Some(Cfg::Select(SelectConfig {
+                emit_final: false,
                 trigger_input_idx: 0,
                 ctr_max_input_idx: 1,
                 feedback_input_idx: 2,
@@ -2073,6 +2085,7 @@ mod tests {
             let mut sim = Simulation::new();
             let (unit, inputs, outputs) = build_wide(&mut sim, 16);
             unit.reconfigure(Some(Cfg::Select(SelectConfig {
+                emit_final: false,
                 trigger_input_idx: 0,
                 ctr_max_input_idx: 1,
                 feedback_input_idx: 2,
@@ -2106,6 +2119,7 @@ mod tests {
             let mut sim = Simulation::new();
             let (unit, inputs, outputs) = build_wide(&mut sim, 16);
             unit.reconfigure(Some(Cfg::Select(SelectConfig {
+                emit_final: false,
                 trigger_input_idx: 0,
                 ctr_max_input_idx: 1,
                 feedback_input_idx: 2,
@@ -2150,6 +2164,7 @@ mod tests {
             let mut sim = Simulation::new();
             let (unit, inputs, outputs) = build_wide(&mut sim, 16);
             unit.reconfigure(Some(Cfg::Select(SelectConfig {
+                emit_final: false,
                 trigger_input_idx: 0,
                 ctr_max_input_idx: 1,
                 feedback_input_idx: 2,
@@ -2199,6 +2214,7 @@ mod tests {
             let mut sim = Simulation::new();
             let (unit, inputs, outputs) = build_wide(&mut sim, 32);
             unit.reconfigure(Some(Cfg::Select(SelectConfig {
+                emit_final: false,
                 trigger_input_idx: 0,
                 ctr_max_input_idx: 1,
                 feedback_input_idx: 2,
@@ -2238,6 +2254,7 @@ mod tests {
             let mut sim = Simulation::new();
             let (unit, inputs, outputs) = build_wide(&mut sim, 32);
             unit.reconfigure(Some(Cfg::Select(SelectConfig {
+                emit_final: false,
                 trigger_input_idx: 0,
                 ctr_max_input_idx: 1,
                 feedback_input_idx: 2,
@@ -2334,6 +2351,7 @@ mod tests {
                 gid(),
             ));
             unit.reconfigure(Some(Cfg::Select(SelectConfig {
+                emit_final: false,
                 trigger_input_idx: 0,
                 ctr_max_input_idx: 1,
                 feedback_input_idx: 2,

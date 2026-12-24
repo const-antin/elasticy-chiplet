@@ -306,6 +306,10 @@ typedef struct {
     // the output position IS the global index along the scanned axis, so
     // this needs NO new state -- both registers already exist below.
     Maybe#(UInt#(TLog#(NUM_PORTS))) index_output_idx;
+    // When True, `index_output_idx` emits each invocation's final feedback
+    // tile (in AwaitingDiscard) instead of per-step indices, and `Select`
+    // does not bump `t_st` on `is_last_step` (t_st-free Reduce mode).
+    Bool      emit_final;
 } SelectConfig deriving (Bits, FShow, Eq);
 
 // Scan-loop keep/drop gate: consumes `data`+`ctr` pairwise, keeping `data`

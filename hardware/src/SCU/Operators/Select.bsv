@@ -235,11 +235,16 @@ module mkSelect#(
     Wire#(Maybe#(ChannelMessage)) output_message <- mkDWire(tagged Invalid);
     Reg#(Bool) rg_outputs_end_token_acked[2] <- mkCReg(2, True);
 
-    // ---- GH#3 [T5]: the optional index port ----
+    // ---- GH#3 [T5]: the optional secondary port (index OR emit_final) ----
     // Enabled purely by config; False leaves every wire below inert.
+    // When `rg_emit_final` is True, `send_index` emits each context's final
+    // feedback tile in AwaitingDiscard (t_st-free Reduce mode) instead of
+    // per-step indices, and `Select` performs no `t_st` bumping.
     Reg#(Bool) rg_index_enabled <- mkReg(False);
+    Reg#(Bool) rg_emit_final <- mkReg(False);
     Wire#(Maybe#(ChannelMessage)) index_message <- mkDWire(tagged Invalid);
     Reg#(Bool) rg_index_end_acked[2] <- mkCReg(2, True);
+    Wire#(Bool) next_may_dequeue_feedback_final <- mkDWire(False);
 
     // A step's two emissions must retire TOGETHER. The meta unit enqueues to
     // each output FIFO independently (`enqueue_outputs`), so one port can
@@ -312,8 +317,13 @@ module mkSelect#(
     // land on a cycle that emitted. If compute is ever changed to discard
     // and emit in the same cycle this becomes a live bug, in whichever
     // direction bsc happens to pick.
-    rule commit_discard if (discard_committed);
-        `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d sid=%0d] commit_discard: discard completed for ctx=%0d, phase -> ReadyForTrigger", $time, rg_dbg_sid, fb_ctx[1]));
+    rule commit_discard if (!reconfiguring &&& configured == CONFIGURED
+                            &&& (discard_committed
+                                 || (rg_emit_final &&& pw_ack_index &&& next_may_dequeue_feedback_final)));
+        `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d sid=%0d] commit_discard: discard/final completed for ctx=%0d, phase -> ReadyForTrigger", $time, rg_dbg_sid, fb_ctx[1]));
+        if (rg_emit_final && pw_ack_index && next_may_dequeue_feedback_final) begin
+            may_dequeue_feedback_discard <= True;
+        end
         // Port-1 reads here (not port 0): a CReg's port-0 read can't pair
         // with a port-1 write inside one rule, and port 1 sees the same
         // value anyway (no port-0 write can intervene mid-cycle).
@@ -442,9 +452,18 @@ module mkSelect#(
             // is merely delayed a cycle (same as the single-context
             // behaviour, where AwaitingDiscard blocked step 0 too).
             if (feedback_message.body matches tagged Tag_Data .*) begin
-                `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d sid=%0d] AwaitingDiscard: feedback present, discarding", $time, rg_dbg_sid));
-                may_dequeue_feedback_discard <= True;
-                discard_committed.send();
+                if (rg_emit_final) begin
+                    // Reduce emit_final mode: forward the final feedback tile
+                    // on `send_index` instead of discarding it, and dequeue
+                    // feedback only once downstream acks `send_index`.
+                    `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d sid=%0d] AwaitingDiscard: emitting final feedback on secondary port", $time, rg_dbg_sid));
+                    index_message <= tagged Valid feedback_message;
+                    next_may_dequeue_feedback_final <= True;
+                end else begin
+                    `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d sid=%0d] AwaitingDiscard: feedback present, discarding", $time, rg_dbg_sid));
+                    may_dequeue_feedback_discard <= True;
+                    discard_committed.send();
+                end
             end else begin
                 `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d sid=%0d] AwaitingDiscard: feedback NOT present this cycle", $time, rg_dbg_sid));
             end
@@ -480,16 +499,16 @@ module mkSelect#(
                     next_may_dequeue_trigger <= True;
                     next_may_dequeue_ctr_max <= True;
                     // `mx == 1`: step 0 is also this invocation's final
-                    // step, so the loop's added level closes here.
-                    TileSt step0_t_st = is_last_step ? (init_t_st + 1) : init_t_st;
+                    // step, so the loop's added level closes here (skipped in
+                    // t_st-free `emit_final` mode).
+                    TileSt step0_t_st = (is_last_step && !rg_emit_final) ? (init_t_st + 1) : init_t_st;
                     output_message <= tagged Valid ChannelMessage {
                         body: tagged Tag_Data tuple3(tagged Tag_Tile scalar_to_tile(init_data), init_st, step0_t_st),
                         id: gen_id
                     };
                     // GH#3: step 0 of context `outc` is global index
-                    // `0*num_contexts + outc`. Tags mirror the data tile so a
-                    // downstream zip stays aligned by construction.
-                    if (rg_index_enabled) begin
+                    // `0*num_contexts + outc`. Disabled in `emit_final` mode.
+                    if (rg_index_enabled && !rg_emit_final) begin
                         UInt#(16) idx_val = zeroExtend(outc);
                         index_message <= tagged Valid ChannelMessage {
                             body: tagged Tag_Data tuple3(tagged Tag_Tile resize(pack(idx_val)), init_st, step0_t_st),
@@ -532,17 +551,14 @@ module mkSelect#(
                 // The fold downstream sets tokens_from_input_1 (the carried
                 // state's PHYSICAL tokens are meaningless), so BinaryMap
                 // takes max(t_st) across both operands to keep this level.
-                TileSt out_t_st = is_last_step ? (fb_t_st + 1) : fb_t_st;
+                TileSt out_t_st = (is_last_step && !rg_emit_final) ? (fb_t_st + 1) : fb_t_st;
                 output_message <= tagged Valid ChannelMessage {
                     body: tagged Tag_Data tuple3(inner_data, fb_st, out_t_st),
                     id: feedback_message.id
                 };
                 // GH#3: context `outc` at step `i` is global index
-                // `i*num_contexts + outc`. Under strided dealing the output
-                // POSITION is the global index along the scanned axis, which
-                // is why this needs no new state -- `rg_step` and `out_ctx`
-                // already exist for the round-robin schedule.
-                if (rg_index_enabled) begin
+                // `i*num_contexts + outc`. Disabled in `emit_final` mode.
+                if (rg_index_enabled && !rg_emit_final) begin
                     UInt#(16) idx_val = i * zeroExtend(num_contexts) + zeroExtend(outc);
                     index_message <= tagged Valid ChannelMessage {
                         body: tagged Tag_Data tuple3(tagged Tag_Tile resize(pack(idx_val)), fb_st, out_t_st),
@@ -623,7 +639,7 @@ module mkSelect#(
     rule commit_emission if (!reconfiguring &&& configured == CONFIGURED
                              &&& !maybe_channel_inner_stream_end(output_message));
         Bool data_in  = pw_ack_data || rg_taken_data;
-        Bool index_in = !rg_index_enabled || pw_ack_index || rg_taken_index;
+        Bool index_in = !(rg_index_enabled && !rg_emit_final) || pw_ack_index || rg_taken_index;
         if (data_in && index_in) begin
             let outc = out_ctx[1];
             `DEBUG_SELECT_DISPLAY(("[SELECT_TRACE t=%0d sid=%0d] commit_emission: ctx=%0d next_idx=%0d next_phase=", $time, rg_dbg_sid, outc, next_idx, fshow(next_phase)));
@@ -739,6 +755,7 @@ module mkSelect#(
             fb_ctx[0] <= 0;
             num_contexts <= (x.num_contexts == 0) ? 1 : x.num_contexts;
             rg_index_enabled <= isValid(x.index_output_idx);
+            rg_emit_final <= x.emit_final && isValid(x.index_output_idx);
             rg_index_end_acked[0] <= !isValid(x.index_output_idx);
             init_data <= x.init_data;
             init_st <= x.init_st;
@@ -757,6 +774,7 @@ module mkSelect#(
             fb_ctx[0] <= 0;
             rg_outputs_end_token_acked[0] <= True;
             rg_index_enabled <= False;
+            rg_emit_final <= False;
             rg_index_end_acked[0] <= True;
         end
         configured <= next_configured;

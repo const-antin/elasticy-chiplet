@@ -30,7 +30,7 @@ module mkAutonomousSelectTest(Empty);
         sel.set_new_config(tagged Valid tagged Tag_Select SelectConfig {
             autonomous:True,invocation_count:8,trip_count:launch==0 ? 1 : 3,
             trigger_input_idx:0,ctr_max_input_idx:2,feedback_input_idx:1,output_idx:0,
-            init_data:0,init_st:0,init_t_st:0,num_contexts:2,index_output_idx:tagged Invalid},sid);
+            init_data:0,init_st:0,init_t_st:0,num_contexts:2,index_output_idx:tagged Invalid,emit_final:False},sid);
         configured<=True;
     endrule
     rule feed(feedback.notEmpty); sel.recv[1].datain(feedback.first); endrule
