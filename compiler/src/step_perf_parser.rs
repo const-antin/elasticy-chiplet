@@ -2897,22 +2897,6 @@ fn parse_scope(
                 let tile = to_symbolic(&arg.dtype);
                 let first = &it.inputs[0];
                 let input1 = get_or_create_input!(first.outer_id, first.outer_stream_idx.unwrap_or(0));
-                // `scan.ctr_id` names the user's real Python-authored `ctr`
-                // source. When the trip count is statically known (below),
-                // it's discarded in favor of a synthesized Literal, because
-                // *if* that source happens to be a `LinearOffChipLoad`
-                // (`mkAR_Linear`), it can only ever emit that unit's
-                // synthetic tile_counter payload (see its own doc), never a
-                // real configured value. When the trip count is genuinely
-                // dynamic, though, this edge IS used for real below: a
-                // `MetaDataGen`-backed `ctr` (a real per-invocation value
-                // read from an actual table, e.g. this production decode
-                // layer's ragged per-request KV-cache length) has no such
-                // limitation, and `Select.bsv`'s hardware already captures
-                // `ctr_max` from a real per-invocation tile at runtime, not
-                // static config (see its own module doc / `recv_ctr_max`).
-                let real_ctr_source_edge =
-                    get_or_create_input!(scan.ctr_id, scan.ctr_stream_idx.unwrap_or(0));
                 let input2 = it.inputs.get(1).map(|x|
                     get_or_create_input!(x.outer_id, x.outer_stream_idx.unwrap_or(0)));
                 let output = get_or_create_output!(operation.id, 0);
@@ -2981,41 +2965,18 @@ fn parse_scope(
                 // trigger `Counter`'s `max`) from one place -- if those two
                 // cardinalities disagree, `Select` blocks forever on
                 // whichever side runs short.
-                let invocations: usize = dim_shapes_to_sym(&operation.out_stream_shape)
-                    .iter()
-                    .rev()
-                    .skip(1)
-                    .map(|d| match d {
-                        SymTileDim::Static(n) => *n,
-                        SymTileDim::Dynamic(_) => 1,
-                    })
-                    .product::<usize>()
-                    .max(1);
-
                 // Auto Scan preserves the global prefix. Only an explicit
                 // request can opt into C independent strided prefixes.
+                // Static divisible lengths fold into autonomous Select directly
+                // in Downtiler::visit_scan; dynamic/ragged lengths use
+                // stop-token-triggered Select (zero ctr_id, zero Counter/Literal).
                 let chunks = scan.chunk_factor.unwrap_or(1) as usize;
                 assert!((1..=255).contains(&chunks), "invalid Scan chunk_factor");
-                assert!(chunks == 1 || static_rank.is_some_and(|n| n > 0 && n % chunks == 0),
-                    "Scan chunk_factor must divide the static scan length");
-                let (ctr, rank) = match static_rank {
-                    Some(n) => {
-                        let n = n / chunks;
-                        let ctr = ChannelID::new();
-                        let ctr_tile_size = tile.clone();
-                        nodes.push(Box::new(crate::compiler::graph::nodes::Literal::new_with_count(
-                            crate::compiler::graph::tile::Tile::from_scalar(Scalar::U32(n as u32)),
-                            ctr,
-                            ctr_tile_size,
-                            invocations,
-                        )));
-                        (ctr, n)
-                    }
-                    None => (real_ctr_source_edge, 0),
+                let rank = match static_rank {
+                    Some(n) if n > 0 && n % chunks == 0 => n / chunks,
+                    _ => 0,
                 };
 
-                // Preserve the frontend's uniform seed through Select codegen.
-                // In particular, a running softmax maximum must not start at 0.
                 let loop_init = crate::compiler::graph::nodes::SelectInit {
                     value: seed(&state.init_func),
                     st: 1,
@@ -3023,9 +2984,10 @@ fn parse_scope(
                 };
 
                 let mut scan_node = crate::compiler::graph::nodes::Scan::from_body(
-                    input1, ctr, output, output_prior, body, Some(loop_init),
+                    input1, ChannelID::new(), output, output_prior, body, Some(loop_init),
                     rank, input2, scan.inclusive, Some(tile),
                 );
+                scan_node.ctr = None;
                 scan_node.chunk_factor = chunks;
                 scan_node.output_index = output_index;
                 scan_node.feedback_buffer = scan.feedback_buffer;
@@ -4352,7 +4314,6 @@ op_type: Some(op_type),
                 }
                 Some(OpType::Scan(s)) => {
                     for x in &s.iteration.as_ref().unwrap().inputs { add(x.outer_id); }
-                    add(s.ctr_id);
                 }
                 Some(OpType::TakeLast(t)) => add(t.input_id),
                 Some(OpType::Counter(c)) => {

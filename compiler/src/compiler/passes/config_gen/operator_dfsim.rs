@@ -285,7 +285,7 @@ pub fn export(
                 MetaCfg::EagerMerge{..}=>"EagerMerge", MetaCfg::SelectMeta{..}=>"Select",
                 MetaCfg::Counter{..} | MetaCfg::FlatMapCounter{..}=>"Counter",
                 MetaCfg::FilterMeta{scan_predicate:Some(_),..}=>"Filter",
-                MetaCfg::TakeLastMeta{..}=>"TakeLast", MetaCfg::RotateMeta{..}=>"Rotate",
+                MetaCfg::RotateMeta{..}=>"Rotate",
                 MetaCfg::PromoteOuterMeta{..}=>"PromoteOuter", MetaCfg::ReshapeMeta{..}=>"Reshape",
                 MetaCfg::ParallelizeMeta{..}=>"Parallelize", MetaCfg::ParallelHelperMeta{..}=>"ParallelHelper",
                 MetaCfg::ParallelSyncMeta{..}=>"ParallelSync", MetaCfg::DeparallelizeMeta{..}=>"Deparallelize",

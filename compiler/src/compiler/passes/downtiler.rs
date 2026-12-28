@@ -2105,14 +2105,39 @@ impl<'a> NodeVisitor for Downtiler<'a> {
     /// two physical dims downtiling appends here. Shifting it would push the
     /// test past every level the stream actually closes and drop the final
     /// tile entirely. The `node.clone()` carries the rank through unchanged.
+    /// Lower `TakeLast` to a PMU `Bufferize` in overwrite accumulation mode
+    /// (`accum_overwrite = true`, `accum_rank = rank + 3` -> drains at `st >= rank + 2`),
+    /// completely eliminating `t_st` and the deprecated `Tag_TakeLast` meta node.
     fn visit_take_last(&mut self, node: &nodes::TakeLast) -> Box<dyn std::any::Any> {
-        let ts = node.get_tile_size()
-            .unwrap_or([SymTileDim::Static(1), SymTileDim::Static(1)]);
-        let (ctx, mut result) = self.begin_visit(node, ts);
+        let ts = node.get_tile_size().unwrap_or([
+            SymTileDim::Static(self.physical_tile_size),
+            SymTileDim::Static(self.physical_tile_size),
+        ]);
+        let new_dim = self.scale_shape(&ts);
+        let cropped = Downtiler::crop_shape(&new_dim);
+        let (ctx, mut result) = self.begin_visit(node, cropped.clone());
         for par_idx in 0..ctx.pf {
-            let mut copy = node.clone();
-            ctx.wire_copy(&mut copy, par_idx);
-            result.push(Box::new(copy) as Box<dyn Node>);
+            let bufferize_loop = ChannelID::new();
+            let buf_rank = 2;
+            let mut pmu = nodes::Bufferize::new_inlined_streamify_with_tile_size(
+                vec![ctx.adapted_inputs[0][par_idx]],
+                vec![bufferize_loop],
+                vec![bufferize_loop],
+                vec![ctx.output_channels[0][par_idx]],
+                buf_rank,
+                vec![],
+                false,
+                None,
+                next_id(),
+                cropped.clone(),
+            );
+            pmu.size_hint = self.bufferize_size_hint(pmu.rank, &ts);
+            pmu.evict_priority = Some(pmu.rank as u8 + 2);
+            pmu.accum_rank = Some(node.rank.max(1) as u8 + 3);
+            pmu.accum_overwrite = true;
+            pmu.storage_limit = Some(10);
+            pmu.meta = node.meta.clone();
+            result.push(Box::new(pmu) as Box<dyn Node>);
         }
         Box::new(result)
     }
@@ -3053,22 +3078,18 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             .get_tile_size()
             .expect("Scan: tile_size is required for loop-based lowering");
 
-        assert!(
-            node.ctr.is_some(),
-            "Scan: ctr edge is required for loop-based lowering"
-        );
-        // `begin_visit` resolves `node`'s inputs/output through `channel_map`,
-        // same as every other visitor — required so this correctly picks up
-        // channels that were re-registered (or pre-allocated on a back-edge)
-        // by another node's own visit, rather than trusting the pre-downtile
-        // `ChannelID`s on `node` directly. `node.get_inputs()` only includes
-        // `input2` when it's `Some`, so its position in `adapted_inputs`
-        // shifts depending on whether it's present.
         let (ctx, mut result) = self.begin_visit(node, tile_size.clone());
         let adapted_input1 = ctx.adapted_inputs[0][0];
-        let adapted_ctr = ctx.adapted_inputs[1][0];
+        let mut inp_idx = 1usize;
+        let legacy_ctr = if node.ctr.is_some() {
+            let c = ctx.adapted_inputs[inp_idx][0];
+            inp_idx += 1;
+            Some(c)
+        } else {
+            None
+        };
         let adapted_input2 = if node.input2.is_some() {
-            Some(ctx.adapted_inputs[2][0])
+            Some(ctx.adapted_inputs[inp_idx][0])
         } else {
             None
         };
@@ -3079,54 +3100,6 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let final_out_next = ctx.output_channels[0][0];
         let final_out_prior = ctx.output_channels[1][0];
 
-        // `adapted_ctr` is `Select`'s real per-invocation trip count --
-        // one real tile per invocation (real metadata, e.g. a request's
-        // sequence length), delivered up front alongside the trigger,
-        // never a per-step index stream and never derived from
-        // `adapted_input1`'s own payload (see
-        // `hwsim-df/operators/select.rs`'s module doc for why that
-        // doesn't require reading real data twice or holding anything
-        // back). It previously also drove a `Filter` step on both
-        // `prior`/`next` -- see the long comment below on why that was
-        // removed; that's unrelated to `ctr`'s own role here.
-
-        // Select's own step-0 trigger (see Select.bsv / hwsim-df's
-        // select.rs module docs for the full design): one tile per loop
-        // *invocation*, End on the last one (that's how `Select` learns
-        // which invocation is final). A single `Scan` node does NOT imply a
-        // single invocation: the loop restarts once per point of every
-        // stream axis outside the innermost (scanned) one -- e.g. a decode
-        // layer scanning per (batch, query-tile) restarts `B * n/tile_n`
-        // times -- so this is an internally-synthesized `Counter` with
-        // `max = invocations`, reusing its existing pure-source mode.
-        //
-        // The count comes from `compute_scan_invocations` (see its doc for
-        // both factors that go into it) rather than being recomputed here,
-        // because `visit_literal` needs the identical number for the `ctr`
-        // `Literal`'s own `count`: `Select` consumes one trigger AND one
-        // `ctr_max` per invocation, so if the two cardinalities disagree it
-        // blocks forever on whichever side runs short.
-        let invocations: usize = node
-            .ctr
-            .and_then(|ctr| self.scan_invocations.get(&ctr).copied())
-            .unwrap_or(1);
-
-        let select_trigger = ChannelID::new();
-        result.push(Box::new(nodes::Counter::new_with_tile_size(
-            None,
-            select_trigger,
-            invocations,
-            tile_size.clone(),
-        )));
-
-        // S independent control contexts, one per physical tile of the
-        // carried state (`docs/scan-multi-physical-tile-state-design.md` §6): the
-        // fold axes land *inside* the scanned axis, so physical tiles arrive
-        // interleaved per step and each is an independent loop carry.
-        // Same fold arithmetic as `compute_scan_invocations`' tile-fold
-        // factor -- the two must agree, since each context consumes one
-        // trigger + one `ctr_max` per outer invocation and the totals are
-        // `outer x fold x logical prefixes` on both sides.
         let fold = |dim: &SymTileDim| -> usize {
             match dim {
                 SymTileDim::Static(v) => (*v + self.physical_tile_size - 1) / self.physical_tile_size,
@@ -3134,85 +3107,113 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             }
         };
         let num_contexts = (fold(&tile_size[0]) * fold(&tile_size[1])).max(1) * node.chunk_factor;
-        // Strictly `<`, not `<=`: `codegen_config`'s `MetaCfg::SelectMeta` carries
-        // `num_contexts` as a `u8`, so exactly MAX_SCAN_CONTEXTS (256) wraps to 0
-        // there and `packed_codegen`'s `.max(1)` then silently emits
-        // `num_contexts: 1` -- a numerically wrong config with no error anywhere.
-        // 255 contexts is already far past any real state fold, so bounding here
-        // is cheaper than widening the field.
         assert!(
             num_contexts < crate::compiler::elasticy::params::MAX_SCAN_CONTEXTS,
             "Scan state tile {:?} folds into {} physical tiles, which does not fit \
-             below MAX_SCAN_CONTEXTS = {} (Select's hardware context bound, and the \
-             u8 the config field uses); shrink the state tile or raise the fabric parameter",
+             below MAX_SCAN_CONTEXTS = {}",
             tile_size,
             num_contexts,
             crate::compiler::elasticy::params::MAX_SCAN_CONTEXTS,
         );
 
-        // `Select` consumes one `ctr_max` tile per invocation PER CONTEXT
-        // (S x outer total, matching the trigger `Counter` above). A
-        // Literal-fed ctr already bursts that total (`visit_literal` sizes
-        // it from the same `compute_scan_invocations`), but a dynamic ctr
-        // stream carries one tile per LOGICAL invocation, so replicate it
-        // xS here -- every context of one invocation shares the same real
-        // trip count.
-        let adapted_ctr = if num_contexts > 1
-            && node.ctr.is_some_and(|c| !self.literal_outputs.contains(&c))
-        {
-            // Size these from the CTR STREAM's own tile rather than
-            // `tile_size` (the carried state's). Both happen to agree while the
-            // state's logical tile is unit-sized -- a logical [1,1] IS the
-            // 16x16 physical tile -- but they diverge as soon as the state
-            // folds, and the ctr is a scalar trip count per invocation either
-            // way. `adapt_scan_fold_operand` already sizes from `op_shape` for
-            // the same reason. NOTE: this is a correctness-of-intent fix, not
-            // the cause of the multi-context decode deadlock -- it is a no-op
-            // at num_contexts=2, which still wedges.
-            let ctr_tile = node
-                .ctr
-                .and_then(|c| self.get_original_shape_of_input(c))
-                .map(|s| Downtiler::crop_shape(&self.scale_shape(&s)))
-                .unwrap_or([SymTileDim::Static(1), SymTileDim::Static(1)]);
-            let repeated = ChannelID::new();
-            let flattened = ChannelID::new();
-            result.push(Box::new(nodes::RepeatStatic::new_with_tile_size(
-                adapted_ctr,
-                num_contexts,
-                repeated,
-                ctr_tile.clone(),
-            )));
-            result.push(Box::new(nodes::Flatten::new_with_tile_size(
-                repeated,
-                flattened,
-                vec![1],
-                ctr_tile,
-            )));
-            flattened
-        } else {
-            adapted_ctr
-        };
+        let outer_invocations: usize = node
+            .meta
+            .out_shape
+            .as_ref()
+            .map(|shape| {
+                shape
+                    .iter()
+                    .rev()
+                    .skip(1)
+                    .map(|d| match d {
+                        SymTileDim::Static(n) => *n,
+                        SymTileDim::Dynamic(_) => 1,
+                    })
+                    .product::<usize>()
+                    .max(1)
+            })
+            .unwrap_or(1);
+
+        // Align each streamed operand with the state before emitting the body.
+        let fold_input1 =
+            self.adapt_scan_fold_operand(adapted_input1, &tile_size, &mut result);
 
         let select_out = ChannelID::new();
         let feedback = ChannelID::new();
+        let select_trigger = ChannelID::new();
+        let (select_ctr_or_ref, body_input1, static_scan, stop_rank) = if let Some(ctr_edge) = legacy_ctr {
+            // Legacy Rust unit tests constructing nodes::Scan with an explicit ctr.
+            let invocations = node
+                .ctr
+                .and_then(|ctr| self.scan_invocations.get(&ctr).copied())
+                .unwrap_or(outer_invocations * num_contexts);
+            result.push(Box::new(nodes::Counter::new_with_tile_size(
+                None,
+                select_trigger,
+                invocations,
+                tile_size.clone(),
+            )));
+            let adapted_ctr = if num_contexts > 1
+                && node.ctr.is_some_and(|c| !self.literal_outputs.contains(&c))
+            {
+                let ctr_tile = node
+                    .ctr
+                    .and_then(|c| self.get_original_shape_of_input(c))
+                    .map(|s| Downtiler::crop_shape(&self.scale_shape(&s)))
+                    .unwrap_or([SymTileDim::Static(1), SymTileDim::Static(1)]);
+                let repeated = ChannelID::new();
+                let flattened = ChannelID::new();
+                result.push(Box::new(nodes::RepeatStatic::new_with_tile_size(
+                    ctr_edge,
+                    num_contexts,
+                    repeated,
+                    ctr_tile.clone(),
+                )));
+                result.push(Box::new(nodes::Flatten::new_with_tile_size(
+                    repeated,
+                    flattened,
+                    vec![1],
+                    ctr_tile,
+                )));
+                flattened
+            } else {
+                ctr_edge
+            };
+            (adapted_ctr, fold_input1, None, 0usize)
+        } else if node.rank > 0 {
+            // Static divisible Scan: direct autonomous Select (zero Counter/Literal!).
+            let inv_count = (outer_invocations * num_contexts).max(1) as u32;
+            (ChannelID::new(), fold_input1, Some((inv_count, node.rank as u16)), 0usize)
+        } else {
+            // Dynamic/ragged Scan: stop-token-triggered Select via local Broadcast tap
+            // of input1 (zero ctr_max, zero trigger, zero Counter!).
+            let ref_ch = ChannelID::new();
+            let body_ch = ChannelID::new();
+            let mut bc = nodes::Broadcast::new_with_tile_size(
+                fold_input1,
+                vec![ref_ch, body_ch],
+                tile_size.clone(),
+            );
+            bc.meta = node.meta.clone();
+            result.push(Box::new(bc));
+            (ref_ch, body_ch, None, 3usize)
+        };
+
         let mut select = nodes::Select::new_with_tile_size(
             node.loop_init.clone(),
             select_trigger,
             feedback,
             select_out,
-            adapted_ctr,
+            select_ctr_or_ref,
             tile_size.clone(),
         );
         select.num_contexts = num_contexts;
-        // GH#3: forward the Scan's optional index port. Resolve it through
-        // `ctx.output_channels` like every other output -- `begin_visit` maps
-        // the node's declared channels to the lowered ones, and using the RAW
-        // `node.output_index` here leaves the consumer wired to a channel the
-        // Select never produces. That shows up far downstream as
-        // `port missing` in codegen, not as a wiring error here.
+        select.static_scan = static_scan;
+        select.stop_rank = stop_rank;
         select.index_output = node
             .output_index
             .map(|_| ctx.output_channels[2][0]);
+        select.meta = node.meta.clone();
         result.push(Box::new(select));
 
         // The pre-fold value feeds both the body and the prior tap.
@@ -3223,10 +3224,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
             tile_size.clone(),
         )));
 
-        // Align each streamed operand with the state before emitting the body.
-        let fold_input1 =
-            self.adapt_scan_fold_operand(adapted_input1, &tile_size, &mut result);
-        let mut elems = vec![fold_input1];
+        let mut elems = vec![body_input1];
         if let Some(x) = adapted_input2 {
             elems.push(self.adapt_scan_fold_operand(x, &tile_size, &mut result));
         }

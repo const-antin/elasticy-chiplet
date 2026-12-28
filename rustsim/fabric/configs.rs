@@ -1051,7 +1051,6 @@ pub enum ReconfigurableMetaUnitConfig {
     Parallelize(ParallelizeConfig),
     EagerMerge(EagerMergeConfig),
     Select(SelectConfig),
-    TakeLast(TakeLastConfig),
 }
 frag_enum_variants!(ReconfigurableMetaUnitConfig {
     Broadcast(BroadcastConfig) = 0,
@@ -1075,7 +1074,6 @@ frag_enum_variants!(ReconfigurableMetaUnitConfig {
     Parallelize(ParallelizeConfig) = 19,
     EagerMerge(EagerMergeConfig) = 21,
     Select(SelectConfig) = 22,
-    TakeLast(TakeLastConfig) = 23,
 });
 
 /// `GemmNodeConfig` — single systolic GEMM processing element.
@@ -1164,6 +1162,9 @@ pub struct BufferizeConfig {
     /// t_st (logical tile stop) behavior, mirroring dfsim BufferNode flags.
     pub accum_reduces_t_st_level: bool,
     pub token_promotes_t_st_level: bool,
+    /// When `true` (with `accum_rank.is_some()`), overwrite the stored tile
+    /// instead of adding (PMU-backed TakeLast, t_st-free).
+    pub accum_overwrite: bool,
     /// Passthrough bufferize (`passthrough=True`, `ready:True` in the BSV
     /// `MultiChipSystem` ingress): absorb the incoming stream and forward it
     /// straight to `data_output_idx` with no storage, no token round trip, and
@@ -1185,6 +1186,7 @@ frag_struct!(BufferizeConfig {
     parallel,
     accum_reduces_t_st_level,
     token_promotes_t_st_level,
+    accum_overwrite,
     passthrough,
 });
 

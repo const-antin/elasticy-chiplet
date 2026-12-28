@@ -170,10 +170,6 @@ fn claimed_ports(cfg: &Cfg) -> [bool; NUM_PORTS] {
             // placer hand the same lane to someone else.
             if let Some(i) = c.index_output_idx { mark(i); }
         }
-        Cfg::TakeLast(c) => {
-            mark(c.input_idx);
-            mark(c.output_idx);
-        }
     }
     claimed
 }
@@ -1605,16 +1601,19 @@ impl Module for MetaUnit {
                     let ix_ok = out_ix.map_or(true, |o| o.not_full());
 
                     let final_fb_ready = |t: usize| -> bool {
-                        self.extra.sel_out_ctx[t].read() > 0 && fb_head[t].is_some() && ix_ok
+                        self.extra.sel_out_ctx[t].read() > 0
+                            && fb_head[t].is_some()
+                            && (!c.emit_final || ix_ok)
                     };
                     let final_empty_ready = |t: usize| -> bool {
-                        self.extra.sel_out_ctx[t].read() == 0
+                        c.emit_final
+                            && self.extra.sel_out_ctx[t].read() == 0
                             && self.extra.sel_fb_ctx[t].read() > 0
                             && ix_ok
                     };
                     let emit_ready = |t: usize| -> bool {
                         let b0 = bank(t, 0);
-                        if self.extra.sel_truly_done.read(b0) || !out.not_full() {
+                        if self.extra.sel_truly_done.read(b0) || !out.not_full() || (!c.emit_final && !ix_ok) {
                             return false;
                         }
                         let Some(ri) = ref_head[t] else { return false };
@@ -1647,14 +1646,16 @@ impl Module for MetaUnit {
                         let last_final = left == 1
                             && self.extra.sel_fb_ctx[t].read() == 0
                             && self.extra.sel_truly_done.read(b0);
-                        if let Some(o) = out_ix {
-                            let mut msg = fb_buf[fi].clone().with_thread(t);
-                            if last_final {
-                                if let ChannelMessageBody::Inner((d, st, _, t_st)) = msg.body {
-                                    msg.body = ChannelMessageBody::Inner((d, st, 1, t_st));
+                        if c.emit_final {
+                            if let Some(o) = out_ix {
+                                let mut msg = fb_buf[fi].clone().with_thread(t);
+                                if last_final {
+                                    if let ChannelMessageBody::Inner((d, st, _, t_st)) = msg.body {
+                                        msg.body = ChannelMessageBody::Inner((d, st, 1, t_st));
+                                    }
                                 }
+                                o.enq(msg);
                             }
-                            o.enq(msg);
                         }
                         self.inputs[c.feedback_input_idx].deq_index(fi);
                         self.extra.sel_out_ctx[t].write(left - 1);
@@ -1712,13 +1713,27 @@ impl Module for MetaUnit {
                         }
                         self.inputs[c.feedback_input_idx].deq_index(fi);
                     }
+                    if !c.emit_final {
+                        if let Some(o) = out_ix {
+                            o.enq(
+                                ChannelMessage::inner(
+                                    Data::Tile(Tile::from_scalar(pos as i64)),
+                                    c.init_st,
+                                    out_end,
+                                    c.init_t_st,
+                                    *self.id.borrow(),
+                                )
+                                .with_thread(t),
+                            );
+                        }
+                    }
                     self.mark_started(t);
                     if is_last {
                         let next_pos = pos + 1;
                         let fb_finals = next_pos.min(s);
                         self.extra.sel_idx.write(b0, 0);
                         self.extra.sel_out_ctx[t].write(fb_finals);
-                        self.extra.sel_fb_ctx[t].write(s - fb_finals);
+                        self.extra.sel_fb_ctx[t].write(if c.emit_final { s - fb_finals } else { 0 });
                         if ref_end == 1 {
                             self.extra.sel_truly_done.write(b0, true);
                         }
@@ -1931,43 +1946,6 @@ impl Module for MetaUnit {
                     self.extra.sel_idx.write(b, if is_last_step { 0 } else { idx_now + 1 });
                     self.extra.sel_awaiting_discard.write(b, is_last_step);
                     self.extra.sel_out_ctx[t].write((ctx + 1) % s);
-                }
-            }
-            // `TakeLast.bsv`: keep the tiles of the last LOGICAL tile on the
-            // stream. A tile qualifies iff its `t_st >= rank`, an absolute
-            // per-tile test like every other boundary-detecting operator's.
-            // `t_st` closes logical levels only, so it is identical across
-            // all the physical tiles of one logical tile -- which is the
-            // set that must survive, since downtiling makes each physical tile an
-            // independent loop carry. `st` cannot express that: it counts
-            // physical rollovers, so it repeats within every step and the
-            // final step's leading physical tiles look interior.
-            Cfg::TakeLast(c) => {
-                let out = &self.outputs[c.output_idx];
-                let pick = self.pick_single(c.input_idx, |_t, m| {
-                    let needs_out = match &m.body {
-                        ChannelMessageBody::Inner((_, _, end, t_st)) => {
-                            *end == 1 || *t_st >= c.rank
-                        }
-                        _ => false,
-                    };
-                    !needs_out || out.not_full()
-                });
-                let (t, idx, buf) = match pick {
-                    Some(v) => v,
-                    None => return,
-                };
-                let msg = &buf[idx];
-                if let ChannelMessageBody::Inner((d, st, end, t_st)) = &msg.body {
-                    self.note_end(t, *end);
-                    if *end == 1 || *t_st >= c.rank {
-                        out.enq(
-                            ChannelMessage::inner(d.clone(), *st, *end, *t_st, msg.id)
-                                .with_thread(t),
-                        );
-                    }
-                    self.mark_started(t);
-                    self.inputs[c.input_idx].deq_index(idx);
                 }
             }
         }

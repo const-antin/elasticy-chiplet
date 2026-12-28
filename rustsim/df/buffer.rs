@@ -88,6 +88,9 @@ pub struct BufferNode {
     /// until the terminating tile's st reaches the effective accum threshold
     /// (see `accum_ingest`), then the sum is emitted with st decremented by 1.
     accum_rank: Option<u8>,
+    /// When `true` (with `accum_rank.is_some()`), overwrite the stored tile
+    /// instead of adding (PMU-backed TakeLast, t_st-free).
+    accum_overwrite: bool,
     /// When `accum_rank` is set and this is true, the dim being reduced is a
     /// logical (t_st-level) dim, so the drained tile's `t_st` is also
     /// decremented by 1 — making the reduced level disappear from the
@@ -240,6 +243,7 @@ impl BufferNode {
             pending_refs: VecDeque::new(),
             output_queue: VecDeque::new(),
             accum_rank,
+            accum_overwrite: false,
             accum_reduces_t_st_level,
             token_promotes_t_st_level,
             accum_buf: Vec::new(),
@@ -300,6 +304,11 @@ impl BufferNode {
 
     /// Ingest one tile in accumulation mode.
     ///
+    pub fn with_accum_overwrite(mut self, overwrite: bool) -> Self {
+        self.accum_overwrite = overwrite;
+        self
+    }
+
     /// Configured `accum_rank` is one above the stop-token thresholds (same as
     /// BSV PMU `rg_accum_rank`: fill while `st < ar`, drain when `st >= ar` after
     /// the first sub-piece is stored). Comparisons use `ar - 1` so e.g.
@@ -319,8 +328,12 @@ impl BufferNode {
         let subpiece_at = drain_at.saturating_sub(1);
 
         if self.accum_pos < self.accum_buf.len() {
-            self.accum_buf[self.accum_pos].tile.data =
-                self.accum_buf[self.accum_pos].tile.data.wrapping_add(t.tile.data);
+            if self.accum_overwrite {
+                self.accum_buf[self.accum_pos].tile = t.tile;
+            } else {
+                self.accum_buf[self.accum_pos].tile.data =
+                    self.accum_buf[self.accum_pos].tile.data.wrapping_add(t.tile.data);
+            }
         } else {
             self.accum_buf.push(t);
         }
@@ -2725,6 +2738,9 @@ use crate::compiler::df::test_utils::test_utils::*;
         self_loop_repeat: u16,
         retile: Option<RetileConfig>,
         accum_rank: Option<u8>,
+    /// When `true` (with `accum_rank.is_some()`), overwrite the stored tile
+    /// instead of adding (PMU-backed TakeLast, t_st-free).
+    accum_overwrite: bool,
         input_msgs: Vec<Message>,
     ) -> Vec<(u128, u8)> {
         let mut pb = ProgramBuilder::default();

@@ -501,7 +501,7 @@ module mkSelect#(
                     // `mx == 1`: step 0 is also this invocation's final
                     // step, so the loop's added level closes here (skipped in
                     // t_st-free `emit_final` mode).
-                    TileSt step0_t_st = (is_last_step && !rg_emit_final) ? (init_t_st + 1) : init_t_st;
+                    TileSt step0_t_st = init_t_st;
                     output_message <= tagged Valid ChannelMessage {
                         body: tagged Tag_Data tuple3(tagged Tag_Tile scalar_to_tile(init_data), init_st, step0_t_st),
                         id: gen_id
@@ -551,7 +551,7 @@ module mkSelect#(
                 // The fold downstream sets tokens_from_input_1 (the carried
                 // state's PHYSICAL tokens are meaningless), so BinaryMap
                 // takes max(t_st) across both operands to keep this level.
-                TileSt out_t_st = (is_last_step && !rg_emit_final) ? (fb_t_st + 1) : fb_t_st;
+                TileSt out_t_st = fb_t_st;
                 output_message <= tagged Valid ChannelMessage {
                     body: tagged Tag_Data tuple3(inner_data, fb_st, out_t_st),
                     id: feedback_message.id

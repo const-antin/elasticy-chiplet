@@ -12,7 +12,7 @@ typedef enum { MetaSingle, MetaMulticast, MetaAlternateOutput,
     MetaRoute deriving(Bits, Eq, FShow);
 typedef enum { MetaCopy, MetaPromote, MetaFlatten, MetaClamp }
     MetaStopOp deriving(Bits, Eq, FShow);
-typedef enum { MetaKeep, MetaLogicalLast, MetaIndexFilter }
+typedef enum { MetaKeep, MetaIndexFilter }
     MetaPredicate deriving(Bits, Eq, FShow);
 
 typedef struct {
@@ -114,7 +114,7 @@ function Bool validMetaInstruction(MetaInstruction c);
                 else begin
                     if (c.parameters[5] > 0)
                         ok = ok && c.parameters[1] == 0 && ins == 6 &&
-                            c.parameters[4] == 1 && outs == 3 &&
+                            (c.parameters[4] == 0 || outs == 3) &&
                             lanes > 0 && lanes <= 256;
                     else
                         ok = ok && c.parameters[1] == 0 && ins == 7;

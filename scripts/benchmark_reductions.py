@@ -43,13 +43,11 @@ def build(case, steps, batch, factor):
         def add(g, state, elements):
             return BinaryMap(g, state[0], elements[0], map_fn.Add(), False, 256)
 
-        counts = MetadataGen(torch.full((batch,), steps, dtype=torch.uint64))
-        fold = Scan.from_body(graph, (load(),), add, init=0, ctr=counts, chunk_factor=factor)
+        fold = Scan.from_body(graph, (load(),), add, init=0, chunk_factor=factor)
         out = (fold, 0)
     elif case == "flash-scan":
-        counts = MetadataGen(torch.full((batch,), steps, dtype=torch.uint64))
         out = build_flashdecode_scan_tail(
-            graph, load(), load(), counts, group_id_attn=0, group_id_norm=0,
+            graph, load(), load(), group_id_attn=0, group_id_norm=0,
             chunk_factor=factor or 1)
     elif case in ("flash", "flash-ordered", "flash-tuple"):
         out = build_flashdecode_reduce_tail(

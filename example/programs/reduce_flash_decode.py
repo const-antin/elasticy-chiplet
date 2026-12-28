@@ -40,7 +40,6 @@ def build_flashdecode_scan_tail(
     graph: MultiDiGraph,
     scores: StreamRef,
     values: StreamRef,
-    seq_len_tiles: StreamRef,
     *,
     chunk_factor: int = 1,
     group_id_attn: int = 2,
@@ -61,7 +60,7 @@ def build_flashdecode_scan_tail(
         return UnaryMap(graph, x, fn, False, compute_bw, group_id=gid)
 
     def scan(inputs, body, seed):
-        return Scan.from_body(graph, inputs, body, seed, ctr=seq_len_tiles,
+        return Scan.from_body(graph, inputs, body, seed,
                               compute_bw=compute_bw, group_id=gid, chunk_factor=chunk_factor)
 
     def maximum(g, state, elements):

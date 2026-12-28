@@ -213,9 +213,6 @@ pub(crate) fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
         MetaCfg::ReshapeMeta{input_idx, output_idx, chunk_size, split_dim} =>
             format!("tagged Valid (tagged Tag_Reshape ReshapeConfig {{ input_idx: {}, output_idx: {}, chunk_size: {}, split_dim: {}, pad_stream: ?, pad_value: tagged Invalid }})",
                 bsv_i32(*input_idx), bsv_i32(*output_idx), bsv_u32(*chunk_size), bsv_u32(*split_dim)),
-        MetaCfg::TakeLastMeta{input_idx, output_idx, rank} =>
-            format!("tagged Valid (tagged Tag_TakeLast TakeLastConfig {{ input_idx: {}, output_idx: {}, rank: {} }})",
-                bsv_i32(*input_idx), bsv_i32(*output_idx), bsv_u32(*rank)),
         MetaCfg::RepeatDynamic{input_idx, count_idx, output_idx} =>
             format!("tagged Valid (tagged Tag_RepeatDynamic RepeatDynamicConfig {{ input_idx: {}, count_idx: {}, output_idx: {} }})",
                 bsv_i32(*input_idx), bsv_i32(*count_idx), bsv_i32(*output_idx)),
@@ -370,7 +367,7 @@ fn emit_pmu_union_with_min_storage(c: &PMUCfg, min_storage_limit: u32) -> String
         PMUCfg::Shuffle { data_input_idx, index_input_idx, data_output_idx, index_output_idx, rank, logical_rank, num_buckets } => {
             format!("tagged Valid (tagged Tag_Shuffle ShuffleConfig {{ data_input_idx: {}, index_input_idx: {}, data_output_idx: {}, index_output_idx: {}, num_buckets: {}, rank: {}, logical_rank: {}, index_offset: 0, evict_priority: tagged Valid 0 }})", data_input_idx, index_input_idx, data_output_idx, index_output_idx, num_buckets, rank, logical_rank)
         }
-        PMUCfg::Bufferize{ data_input_idx, data_output_idx, token_input_idx, token_output_idx, rank , storage_limit, size_hint, evict_priority, accum_rank, repeat_count, repeat_rank, repeat_promotes, accum_reduces_t_st_level, token_promotes_t_st_level, parallel, passthrough} => {
+        PMUCfg::Bufferize{ data_input_idx, data_output_idx, token_input_idx, token_output_idx, rank , storage_limit, size_hint, evict_priority, accum_rank, repeat_count, repeat_rank, repeat_promotes, accum_reduces_t_st_level, token_promotes_t_st_level, accum_overwrite, parallel, passthrough} => {
             let par_str = match parallel {
                 Some(pc) => format!(
                     "tagged Valid ParallelConfig {{ n: {}, m: {}, rows_per_mgroup: {}, \
@@ -388,7 +385,7 @@ fn emit_pmu_union_with_min_storage(c: &PMUCfg, min_storage_limit: u32) -> String
                 repeat_cfg: RepeatConfig {{ count: {rc}, rank: {rrk}, promotes: {rp} }}, \
                 parallel: {par}, \
                 accum_reduces_t_st_level: {art}, token_promotes_t_st_level: {tpt}, \
-                passthrough: {pt} }})",
+                accum_overwrite: {ao}, passthrough: {pt} }})",
                 sh  = size_hint.unwrap_or(0),
                 rk  = bsv_u32(*rank),
                 rrk = bsv_u32(*repeat_rank),
@@ -414,6 +411,7 @@ fn emit_pmu_union_with_min_storage(c: &PMUCfg, min_storage_limit: u32) -> String
                 par = par_str,
                 art = bsv_bool(*accum_reduces_t_st_level),
                 tpt = bsv_bool(*token_promotes_t_st_level),
+                ao  = bsv_bool(*accum_overwrite),
                 pt  = bsv_bool(*passthrough))
         },
     }

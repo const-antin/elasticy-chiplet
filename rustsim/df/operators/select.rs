@@ -197,6 +197,25 @@ impl Select {
         )
     }
 
+    /// `Select` in stop-token-triggered zero-padding `Scan` mode (no count
+    /// stream, no trigger channel; `stop_ref` carries input stop tokens,
+    /// `emit_final = false`, optional `index_output`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_contexts_stop_ref_scan(
+        stop_ref: Receiver<Message>,
+        init: TaggedTile,
+        feedback: Receiver<Message>,
+        output: Sender<Message>,
+        num_contexts: usize,
+        index_output: Option<Sender<Message>>,
+        stop_rank: usize,
+    ) -> Self {
+        Self::build(
+            stop_ref, init, None, feedback, output, num_contexts,
+            index_output, false, stop_rank,
+        )
+    }
+
     pub fn new_with_contexts(
         ctr_max: Receiver<Message>,
         init: TaggedTile,
@@ -221,12 +240,6 @@ impl Select {
         stop_rank: usize,
     ) -> Self {
         assert!(num_contexts >= 1, "Select: num_contexts must be at least 1");
-        if stop_rank > 0 {
-            assert!(
-                emit_final,
-                "Select: stop_rank={stop_rank} requires emit_final"
-            );
-        }
         let s = Self {
             ctr_max,
             init,
@@ -433,11 +446,24 @@ impl Context for Select {
             let count = self.num_contexts;
             let mut out_pos = 0usize;
             while let Some(ref_st) = self.try_dequeue_stop_ref() {
-                if out_pos < count {
-                    enqueue_now(&self.time, &self.output, Message::Tile(self.init));
+                let emitted = if out_pos < count {
+                    self.init
                 } else {
-                    let t = self.next_feedback_tile();
-                    enqueue_now(&self.time, &self.output, Message::Tile(t));
+                    self.next_feedback_tile()
+                };
+                enqueue_now(&self.time, &self.output, Message::Tile(emitted));
+                if !self.emit_final {
+                    if let Some(ix) = &self.index_output {
+                        enqueue_now(
+                            &self.time,
+                            ix,
+                            Message::Tile(TaggedTile {
+                                tile: Tile { data: out_pos as u128, ..Default::default() },
+                                st: emitted.st,
+                                t_st: emitted.t_st,
+                            }),
+                        );
+                    }
                 }
                 self.time.incr_cycles(1);
                 out_pos += 1;
@@ -447,10 +473,12 @@ impl Context for Select {
                         self.discard_one_feedback();
                         self.time.incr_cycles(1);
                     }
-                    if let Some(out) = &self.index_output {
-                        for _ in fb_finals..count {
-                            enqueue_now(&self.time, out, Message::Tile(self.init));
-                            self.time.incr_cycles(1);
+                    if self.emit_final {
+                        if let Some(out) = &self.index_output {
+                            for _ in fb_finals..count {
+                                enqueue_now(&self.time, out, Message::Tile(self.init));
+                                self.time.incr_cycles(1);
+                            }
                         }
                     }
                     out_pos = 0;
@@ -547,20 +575,6 @@ impl Context for Select {
                 // context's own previous fold (feedback message k is the
                 // fold of output k, owner k mod S -- see module doc).
                 let t = self.next_feedback_tile();
-                // `T_ST.md` rule 2: a Scan loop is an "outer-loop replay
-                // that represents a new logical iteration", so the level it
-                // adds MUST appear in `t_st`. Nothing else can supply it --
-                // the operand stream has no per-invocation boundary (only a
-                // global end mark), and `PromoteOuter` fires on a stream's
-                // global `EndToken`, not per invocation. `Select` is the one
-                // place that knows, from `ctr_max`, which step closes the
-                // loop. Bump rather than assign, so the operand's own logical
-                // levels are preserved beneath the one the loop added.
-                let t = if !self.emit_final && ctxs[c].idx + 1 == ctxs[c].ctr_max {
-                    TaggedTile { t_st: t.t_st.saturating_add(1), ..t }
-                } else {
-                    t
-                };
                 enqueue_now(&self.time, &self.output, Message::Tile(t));
                 self.emit_index(ctxs[c].idx, c, &t);
                 self.time.incr_cycles(1);

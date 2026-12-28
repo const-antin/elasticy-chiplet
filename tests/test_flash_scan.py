@@ -27,7 +27,7 @@ def program(batch, steps, chunks, rows=16, width=16, dim=16, variant="scan"):
     score, value = load(rows), load(dim)
     counts = MetadataGen(torch.full((batch,), steps, dtype=torch.uint64))
     if variant == "scan":
-        output = build_flashdecode_scan_tail(graph, score, value, counts, chunk_factor=chunks,
+        output = build_flashdecode_scan_tail(graph, score, value, chunk_factor=chunks,
                                              group_id_attn=0, group_id_norm=0)
     else:
         if variant == "fold":
@@ -64,8 +64,6 @@ def evaluate_loop(op, env):
     refs = op.inputs if isinstance(op, Reduce) else [x for x in (op.in1, op.in2) if x is not None]
     chunks = op.chunk_factor or 1
     streams = [env[x] for x in refs]
-    if isinstance(op, Scan):
-        assert (env[op.ctr] == streams[0].size(1)).all()
     state = tuple(streams[0].new_full((streams[0].size(0), chunks, *init.shape), init.value)
                   for init in it.initializers)
     operations = [x for x in topological_sort(it.graph) if x not in it.states + it.elements]
@@ -157,7 +155,8 @@ def test_scan_merge_graph(chunks, tmp_path, monkeypatch):
                        check=True, timeout=180)
         config = Path("result/graph/PackedConfigs.bsv").read_text()
         assert config.count("opc: EXP_BF16") == 4
-        assert config.count("Tag_TakeLast TakeLastConfig") == 3
+        assert "Tag_TakeLast" not in config
+        assert config.count("accum_overwrite: True") == 3
         assert sorted(map(int, re.findall(r"num_contexts: (\d+)", config))) == [1] * 3 + [chunks] * 3
         assert config.count(f"invocation_count: {2 * chunks}, trip_count: {16 // chunks},") == 3
         assert config.count(f"invocation_count: 2, trip_count: {chunks},") == 3

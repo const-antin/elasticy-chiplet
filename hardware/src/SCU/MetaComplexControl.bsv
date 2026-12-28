@@ -279,31 +279,39 @@ function MetaDecision metaComplexControl(MetaInstruction c, MetaState s,
                 end
             end
             if (stop_rank != 0) begin
-                // Stop-token-triggered zero-padding ragged Reduce mode (no ctr_max!):
+                // Stop-token-triggered zero-padding Reduce/Scan mode (no ctr_max!):
                 // r0: primary emission index in current sequence (0, 1, ...)
                 // r2: fb_finals_left (min(N * S_f, count) from prior sequence)
-                // r3: empty_finals_left (count - min(N * S_f, count) when N < C)
+                // r3: empty_finals_left (count - min(N * S_f, count) when emit_final && N < C)
                 // Lane 2 (h[2]) carries a lockstep stop-token tap of the input stream;
                 // a sequence closes whenever `h[2].st >= stop_rank`.
-                // Lane 1 emits fb_finals_left feedback finals first, then empty_finals_left
-                // neutral fills (deterministic order across all fields regardless of latency).
-                // Lane 0 dual-issues init/carry emissions on disjoint ports for II=1.000.
+                // When emit_final == True (Reduce): lane 1 emits fb_finals_left feedback
+                // finals first, then empty_finals_left neutral fills (dual-issued with lane 0).
+                // When emit_final == False (Scan): fb_finals_left is discarded via idle_consume,
+                // and optional lane 1 emits per-step index r0 in lockstep with lane 0.
                 Bool emitted_final = False;
                 Bool final_used_fb = False;
                 MetaState idle_w = w;
                 if (s.r[2] > 0 && h[1].valid && h[1].data_token) begin
-                    d.valid = True;
-                    d.offers = 2;
-                    d.consume = 2;
-                    d.results[1] = metaForward(h[1], 1);
-                    d.idle_state = idle_w;
-                    d.idle_state.locked = True;
-                    w.r[2] = s.r[2] - 1;
-                    d.next_state = w;
-                    d.next_state.locked = False;
-                    emitted_final = True;
-                    final_used_fb = True;
-                end else if (s.r[2] == 0 && s.r[3] > 0) begin
+                    if (emit_final) begin
+                        d.valid = True;
+                        d.offers = 2;
+                        d.consume = 2;
+                        d.results[1] = metaForward(h[1], 1);
+                        d.idle_state = idle_w;
+                        d.idle_state.locked = True;
+                        w.r[2] = s.r[2] - 1;
+                        d.next_state = w;
+                        d.next_state.locked = False;
+                        emitted_final = True;
+                        final_used_fb = True;
+                    end else if (!s.locked) begin
+                        d.idle_consume[1] = 1;
+                        w.r[2] = s.r[2] - 1;
+                        idle_w.r[2] = w.r[2];
+                        final_used_fb = True;
+                    end
+                end else if (emit_final && s.r[2] == 0 && s.r[3] > 0) begin
                     d.valid = True;
                     d.offers = 2;
                     d.consume = 0;
@@ -327,12 +335,12 @@ function MetaDecision metaComplexControl(MetaInstruction c, MetaState s,
                 Bool last = zeroExtend(h[2].st) >= stop_rank;
                 Bool lane0_ready = h[2].valid && h[2].data_token
                     && (!last || finals_clear)
-                    && (in_init || (s.r[2] == 0 && !final_used_fb && h[1].valid && h[1].data_token));
+                    && (in_init || (w.r[2] == 0 && !final_used_fb && h[1].valid && h[1].data_token));
                 if (lane0_ready) begin
                     d.valid = True;
-                    d.offers = emitted_final ? 3 : 1;
+                    d.offers = emitted_final ? 3 : (emit_final ? 1 : outputs);
                     Bit#(NUM_PORTS) lane0_consume = in_init ? 4 : 6;
-                    d.consume = (final_used_fb ? 2 : 0) | lane0_consume;
+                    d.consume = (emitted_final && final_used_fb ? 2 : 0) | lane0_consume;
                     if (in_init) begin
                         d.results[0].payload = MetaFillPayload;
                         d.results[0].id = s.saved_id;
@@ -340,6 +348,12 @@ function MetaDecision metaComplexControl(MetaInstruction c, MetaState s,
                         d.results[0].tst = c.initial_tst;
                     end else begin
                         d.results[0] = metaForward(h[1], 1);
+                    end
+                    if (!emit_final) begin
+                        d.results[1] = d.results[0];
+                        d.results[1].payload = MetaIntegerPayload;
+                        UInt#(16) index_value = truncate(s.r[0]);
+                        d.results[1].value = zeroExtend(pack(index_value));
                     end
                     d.idle_state = idle_w;
                     d.idle_state.locked = True;
@@ -350,12 +364,12 @@ function MetaDecision metaComplexControl(MetaInstruction c, MetaState s,
                         UInt#(32) fb_finals = next_pos < count ? next_pos : count;
                         d.next_state.r[0] = 0;
                         d.next_state.r[2] = fb_finals;
-                        d.next_state.r[3] = count - fb_finals;
+                        d.next_state.r[3] = emit_final ? (count - fb_finals) : 0;
                     end else begin
                         d.next_state.r[0] = s.r[0] + 1;
                     end
                 end
-                if (!d.valid && !s.locked && w.ended[2] == 1 && s.r[0] == 0 && s.r[2] == 0 && s.r[3] == 0) begin
+                if (!d.valid && !s.locked && w.ended[2] == 1 && s.r[0] == 0 && w.r[2] == 0 && w.r[3] == 0) begin
                     MetaDecision terminal_decision = metaEndDecision(w, outputs, s.saved_id);
                     terminal_decision.idle_consume = d.idle_consume;
                     terminal_decision.idle_state = d.idle_state;
@@ -421,7 +435,6 @@ function MetaDecision metaComplexControl(MetaInstruction c, MetaState s,
                         d.results[0].st = c.initial_st;
                         d.results[0].tst = c.initial_tst;
                     end
-                    if (last && !emit_final) d.results[0].tst = d.results[0].tst + 1;
                     if (!emitted_final) begin
                         d.results[1] = d.results[0];
                         d.results[1].payload = MetaIntegerPayload;

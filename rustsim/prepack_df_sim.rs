@@ -1660,6 +1660,19 @@ pub fn attach_prepack_df_simulation<'a>(
                         s.num_contexts, snd_final, s.stop_rank,
                     ));
                 }
+                Some(index_edge) if s.stop_rank > 0 => {
+                    let snd_index = take_send(&mut slots, index_edge)?;
+                    program_builder.add_child(DfSelect::new_with_contexts_stop_ref_scan(
+                        rcv_ctr_max, init, rcv_feedback, snd,
+                        s.num_contexts, Some(snd_index), s.stop_rank,
+                    ));
+                }
+                None if s.stop_rank > 0 => {
+                    program_builder.add_child(DfSelect::new_with_contexts_stop_ref_scan(
+                        rcv_ctr_max, init, rcv_feedback, snd,
+                        s.num_contexts, None, s.stop_rank,
+                    ));
+                }
                 Some(index_edge) if s.emit_final => {
                     let rcv_trigger = rcv_trigger_opt.expect("trigger required");
                     let snd_final = take_send(&mut slots, index_edge)?;
@@ -1834,7 +1847,7 @@ pub fn attach_prepack_df_simulation<'a>(
                     accum_rank,
                     buf.accum_reduces_t_st_level,
                     buf.token_promotes_t_st_level,
-                ));
+                ).with_accum_overwrite(buf.accum_overwrite));
             } else {
                 return Err(PrepackDfSimError::UnsupportedTopology {
                     node_type: "Bufferize",

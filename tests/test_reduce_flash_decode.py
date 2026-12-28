@@ -31,7 +31,7 @@ def build(mode, chunk_factor=None):
         t = x.stream.stream_dtype
         scan = Scan.from_body(
             g, (x,), lambda g, s, e: BinaryMap(g, s[0], e[0], map_fn.Add(), False, 256),
-            init_fn.Zero(t.shape, t.tile_dtype), ctr=ctr, chunk_factor=chunk_factor,
+            init_fn.Zero(t.shape, t.tile_dtype), chunk_factor=chunk_factor,
         )
         out = (scan, 0)
     elif mode in ("tree", "linear"):

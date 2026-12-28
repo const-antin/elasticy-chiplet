@@ -333,20 +333,6 @@ typedef struct {
     UInt#(16) tc;
 } FilterConfig deriving (Bits, FShow, Eq);
 
-// Discards every real tile except those making up the last LOGICAL tile of
-// the stream. See TakeLast.bsv for why no ctr/tc/inclusive parameters are
-// needed (unlike Filter): `rank` plus the incoming stop tokens already
-// answer "is this one of the last ones".
-//
-// `rank` is compared against a message's `t_st`, NOT its `st`, so it lives
-// in logical-tile space: downtiling appends physical dims and shifts every
-// st-space rank (see Promote's), but leaves this one alone.
-typedef struct {
-    UInt#(TLog#(NUM_PORTS)) input_idx;
-    UInt#(TLog#(NUM_PORTS)) output_idx;
-    TileSt    rank;
-} TakeLastConfig deriving (Bits, FShow, Eq);
-
 typedef union tagged {
     BroadcastConfig Tag_Broadcast;
     ExpandRefConfig Tag_ExpandRef;
@@ -373,7 +359,6 @@ typedef union tagged {
     StepDeparallelizeConfig Tag_StepDeparallelize;
     SelectConfig Tag_Select;
     FilterConfig Tag_Filter;
-    TakeLastConfig Tag_TakeLast;
     MetaInstruction Tag_MetaInstruction;
 } ReconfigurableMetaUnitConfig deriving (Bits, FShow, Eq);
 
@@ -523,10 +508,6 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
         tagged Tag_Filter .x: begin
             input_indices[0] = tagged Valid x.data_input_idx;
             input_indices[1] = tagged Valid x.ctr_input_idx;
-            output_indices[0] = tagged Valid x.output_idx;
-        end
-        tagged Tag_TakeLast .x: begin
-            input_indices[0] = tagged Valid x.input_idx;
             output_indices[0] = tagged Valid x.output_idx;
         end
     endcase
@@ -1103,6 +1084,9 @@ typedef struct {
     // t_st (logical tile stop) behavior, mirroring dfsim BufferNode flags.
     Bool accum_reduces_t_st_level;
     Bool token_promotes_t_st_level;
+    // When True (with isValid(accum_rank)), overwrite the stored tile instead
+    // of adding (PMU-backed TakeLast, t_st-free).
+    Bool accum_overwrite;
     // Passthrough (cut-through streaming) mode: the bufferize forwards data to its
     // target as fast as the output accepts, using the unbounded spill hierarchy only
     // as overflow so it never backpressures its producer (credit-less cross-chip use).

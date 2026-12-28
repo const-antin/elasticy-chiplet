@@ -14,7 +14,6 @@ function MetaInstruction decodeMetaInstruction(ReconfigurableMetaUnitConfig cfg)
         tagged Tag_Broadcast .x: c.route = MetaMulticast;
         tagged Tag_Flatten .x: begin c.stop_op = MetaFlatten; c.rank = x.rank; end
         tagged Tag_Promote .x: begin c.stop_op = MetaPromote; c.rank = x.rank; end
-        tagged Tag_TakeLast .x: begin c.predicate = MetaLogicalLast; c.rank = x.rank; end
         tagged Tag_Filter .x: begin
             c.predicate = MetaIndexFilter; c.inclusive = x.inclusive;
             c.parameters[0] = extend(x.tc);

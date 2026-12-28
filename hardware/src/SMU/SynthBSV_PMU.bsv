@@ -50,6 +50,7 @@ typedef struct {
     Bool accum_reduces_t_st_level;
     Bool token_promotes_t_st_level;
     Bool passthrough_in;
+    Bool accum_overwrite_in;
     Bool small_enabled;
     UInt#(32) small_slots;
     UInt#(16) small_repeats;
@@ -283,7 +284,7 @@ module mkSynthBSV_PMU#(
         pmu.configure_small_chunk(c.small_enabled, c.small_slots, c.small_repeats, c.small_length);
         pmu.reconfigure(c.new_rank, c.new_evict_priority, c.new_accum_rank,
             c.internal_repeat, c.repeat_rank_in, c.repeat_promotes_in, c.parallel_cfg,
-            c.accum_reduces_t_st_level, c.token_promotes_t_st_level, c.passthrough_in);
+            c.accum_reduces_t_st_level, c.token_promotes_t_st_level, c.passthrough_in, c.accum_overwrite_in);
         if (isValid(c.shuffle_setup)) ordinary_applied <= True;
         else begin
             pending.deq;
@@ -424,6 +425,7 @@ typedef struct {
     Bool accum_reduces_t_st_level;
     Bool token_promotes_t_st_level;
     Bool passthrough_in;
+    Bool accum_overwrite_in;
     Bool small_enabled;
     UInt#(32) small_slots;
     UInt#(16) small_repeats;
@@ -744,7 +746,7 @@ module mkSynthBSV_PMU#(
         pmu.configure_small_chunk(c.small_enabled, c.small_slots, c.small_repeats, c.small_length);
         pmu.reconfigure(c.new_rank, c.new_evict_priority, c.new_accum_rank,
             c.internal_repeat, c.repeat_rank_in, c.repeat_promotes_in, c.parallel_cfg,
-            c.accum_reduces_t_st_level, c.token_promotes_t_st_level, c.passthrough_in);
+            c.accum_reduces_t_st_level, c.token_promotes_t_st_level, c.passthrough_in, c.accum_overwrite_in);
         if (isValid(c.shuffle_setup)) ordinary_applied <= True;
         else begin
             pending.deq;

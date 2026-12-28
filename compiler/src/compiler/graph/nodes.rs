@@ -1196,6 +1196,9 @@ pub struct Bufferize {
     /// shape downstream. Leave `false` for purely physical reductions (e.g.
     /// the K_hw partial-sum loop inside `visit_matmul`).
     pub accum_reduces_t_st_level: bool,
+    /// When `true` (with `accum_rank.is_some()`), overwrite the stored tile
+    /// instead of adding (PMU-backed TakeLast, t_st-free).
+    pub accum_overwrite: bool,
     /// When true, the chunk-and-replay drain path promotes the drained last
     /// tile's `t_st` by the triggering Ref's `token_st` (same delta the `st`
     /// receives), so an outer logical iteration on the token loop — e.g. a
@@ -1262,6 +1265,7 @@ impl Bufferize {
             accum_rank: None,
             accum_fn: None,
             accum_reduces_t_st_level: false,
+            accum_overwrite: false,
             token_promotes_t_st_level: false,
             self_loop_repeat: 0,
             storage_limit: None,
@@ -1295,6 +1299,7 @@ impl Bufferize {
             evict_priority: None,
             accum_rank: None,
             accum_reduces_t_st_level: false,
+            accum_overwrite: false,
             token_promotes_t_st_level: false,
             self_loop_repeat: 0,
             storage_limit: None,
@@ -1332,6 +1337,7 @@ impl Bufferize {
             evict_priority: None,
             accum_rank: None,
             accum_reduces_t_st_level: false,
+            accum_overwrite: false,
             token_promotes_t_st_level: false,
             self_loop_repeat: 0,
             storage_limit: None,
@@ -1371,6 +1377,7 @@ impl Bufferize {
             evict_priority: None,
             accum_rank: None,
             accum_reduces_t_st_level: false,
+            accum_overwrite: false,
             token_promotes_t_st_level: false,
             self_loop_repeat: 0,
             storage_limit: None,

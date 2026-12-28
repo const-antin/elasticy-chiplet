@@ -91,7 +91,6 @@ function MetaDecision metaTransferControl(MetaInstruction c, MetaState s,
         Bool keep = c.inclusive ? index < tc - 1 : index > 0;
         if (!end_now && !keep) recipients = 0;
     end
-    if (c.predicate == MetaLogicalLast && !end_now && tst < c.rank) recipients = 0;
 
     if (available && (h[src].data_token || end_now)) begin
         d.valid = True; d.consume = consume; d.offers = recipients;
