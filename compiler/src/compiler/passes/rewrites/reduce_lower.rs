@@ -20,7 +20,7 @@ use crate::compiler::graph::function::{BaseOp, TypelessFunction, ValueType};
 use crate::compiler::graph::nodes::{
     self, IterationBody, Node, NodeMeta, ReduceChunking, SelectInit,
 };
-use crate::compiler::graph::tile::{SymTileDim, Tile};
+use crate::compiler::graph::tile::SymTileDim;
 use crate::compiler::scalar::Scalar;
 use crate::step_perf_parser::NodeVec;
 
@@ -410,15 +410,17 @@ fn pick_stop_ref_edge(
 
 /// Emit one temporal recurrence over `inputs` -> `finals`
 /// using `Select(emit_final = true)` + `IterationBody` DAG + optional carry
-/// `Bufferize` (zero `TakeLast`, zero `t_st`).
-/// When `stop_rank > 0`, `Select` is triggered directly by stop tokens tapped
-/// from the recurrence's input stream (`ctr` / `ctr_literal` are unused).
+/// `Bufferize` (zero `TakeLast`, zero `t_st`, zero `Counter`, zero `Literal`).
+/// - When `stop_rank > 0`: `Select` is triggered by stop tokens tapped from
+///   an already-entering recurrence operand (`h[2].st >= stop_rank`).
+/// - When `stop_rank == 0`: `Select` is directly configured as autonomous
+///   (`static_scan = Some((invocations * num_contexts, trip))`, 0 external lanes).
 #[allow(clippy::too_many_arguments)]
 fn emit_select_reduce_ring(
     body: &IterationBody,
     inputs: &[ChannelID],
     finals: &[ChannelID],
-    ctr_literal: Option<&nodes::Literal>,
+    static_trip: Option<u16>,
     neutral: &[Scalar],
     field_tiles: &[[SymTileDim; 2]],
     element_tiles: &[[SymTileDim; 2]],
@@ -434,11 +436,6 @@ fn emit_select_reduce_ring(
     let arity = body.arity();
     let stop_driven = stop_rank > 0;
     let mut extra_taps: Vec<(ChannelID, ChannelID)> = Vec::new();
-    // Static autonomous mode: clone a private Literal per Select so
-    // `scan_pmu::fold_controls` folds `(Counter, Literal)` into autonomous
-    // `Select.static_scan` (0 external control lanes).
-    // Stop-token mode (`stop_rank > 0`): tap a lockstep stop-token stream
-    // directly from the body's input/operand edges (0 ctr_max, 0 trigger).
     let ctr_taps: Vec<ChannelID> = if stop_driven {
         (0..arity)
             .map(|f| {
@@ -457,25 +454,7 @@ fn emit_select_reduce_ring(
             })
             .collect()
     } else {
-        let lit_proto = ctr_literal.expect("autonomous Select ring requires static Literal ctr");
-        (0..arity)
-            .map(|f| {
-                let s_f = tile_fold_count(&field_tiles[f], physical_tile_size);
-                let num_contexts = s_f * chunk_factor.max(1);
-                let ch = ChannelID::new();
-                let mut lit = nodes::Literal::new_with_count(
-                    lit_proto.value.clone(),
-                    ch,
-                    lit_proto
-                        .get_tile_size()
-                        .unwrap_or([SymTileDim::Static(1), SymTileDim::Static(1)]),
-                    (invocations * num_contexts).max(1),
-                );
-                lit.meta = meta.clone();
-                emitted.push(Box::new(lit));
-                ch
-            })
-            .collect()
+        (0..arity).map(|_| ChannelID::new()).collect()
     };
 
     let mut acc_edges = Vec::with_capacity(arity);
@@ -490,17 +469,6 @@ fn emit_select_reduce_ring(
         );
 
         let trigger = ChannelID::new();
-        if !stop_driven {
-            let mut trig_ctr = nodes::Counter::new_with_tile_size(
-                None,
-                trigger,
-                (invocations * num_contexts).max(1),
-                field_tiles[f].clone(),
-            );
-            trig_ctr.meta = meta.clone();
-            emitted.push(Box::new(trig_ctr));
-        }
-
         let fb_in = ChannelID::new();
         let sel_out = ChannelID::new();
         let mut select = nodes::Select::new_with_tile_size(
@@ -518,7 +486,14 @@ fn emit_select_reduce_ring(
         select.num_contexts = num_contexts;
         select.index_output = Some(finals[f]);
         select.emit_final = true; // t_st-free Reduce mode: emits finals in AwaitingDiscard!
-        select.stop_rank = stop_rank;
+        if stop_driven {
+            select.stop_rank = stop_rank;
+        } else {
+            let trip = static_trip.expect("autonomous Select ring requires static trip count");
+            let inv_count = (invocations * num_contexts).max(1);
+            assert!(inv_count <= u32::MAX as usize);
+            select.static_scan = Some((inv_count as u32, trip));
+        }
         select.meta = meta.clone();
         emitted.push(Box::new(select));
 
@@ -640,23 +615,35 @@ pub fn lower_temporal_reduces(
         }
 
         let ctr_lit = r.ctr.and_then(|c| literal_producers.get(&c));
-        let static_divisible = ctr_lit.is_some_and(|lit| {
-            !lit.value.data.is_empty()
-                && lit.value.data.iter().flatten().all(|v| match *v {
-                    Scalar::U32(n) => n > 0 && (n as usize) % chunks == 0,
-                    Scalar::U64(n) => n > 0 && (n as usize) % chunks == 0,
-                    Scalar::I32(n) => n > 0 && (n as usize) % chunks == 0,
-                    _ => false,
-                })
+        let static_len = r.seq_tiles_hint.or_else(|| {
+            ctr_lit.and_then(|lit| {
+                let first = lit.value.data.first().and_then(|row| row.first())?;
+                if !lit.value.data.iter().flatten().all(|v| v == first) {
+                    return None;
+                }
+                match *first {
+                    Scalar::U32(n) if n > 0 => Some(n as usize),
+                    Scalar::U64(n) if n > 0 => usize::try_from(n).ok(),
+                    Scalar::I32(n) if n > 0 => Some(n as usize),
+                    _ => None,
+                }
+            })
         });
-        let stop_rank = if static_divisible { 0 } else { r.reduce_rank.max(1) };
+        let static_trip: Option<u16> = static_len.and_then(|n| {
+            if n > 0 && n % chunks == 0 {
+                u16::try_from(n / chunks).ok().filter(|&t| t > 0)
+            } else {
+                None
+            }
+        });
+        let stop_rank = if static_trip.is_some() { 0 } else { r.reduce_rank.max(1) };
 
         if chunks == 1 {
             emit_select_reduce_ring(
                 &r.body,
                 &r.inputs,
                 &r.outputs,
-                if stop_rank == 0 { ctr_lit } else { None },
+                static_trip,
                 &r.neutral,
                 &field_tiles,
                 element_tiles,
@@ -683,35 +670,11 @@ pub fn lower_temporal_reduces(
             // on each Select's `emit_final` port (t_st-free, zero TakeLast).
             let chunk_finals: Vec<ChannelID> =
                 (0..r.body.arity()).map(|_| ChannelID::new()).collect();
-            let stage1_lit = if stop_rank > 0 {
-                None
-            } else {
-                ctr_lit.map(|lit| {
-                    let mut per_c = lit.clone();
-                    if let Some(row) = per_c.value.data.first_mut() {
-                        for v in row.iter_mut() {
-                            *v = match *v {
-                                Scalar::U32(n) => {
-                                    Scalar::U32(((n as usize + chunks - 1) / chunks).max(1) as u32)
-                                }
-                                Scalar::U64(n) => {
-                                    Scalar::U64(((n as usize + chunks - 1) / chunks).max(1) as u64)
-                                }
-                                Scalar::I32(n) if n > 0 => {
-                                    Scalar::I32(((n as usize + chunks - 1) / chunks).max(1) as i32)
-                                }
-                                other => other,
-                            };
-                        }
-                    }
-                    per_c
-                })
-            };
             emit_select_reduce_ring(
                 &r.body,
                 &r.inputs,
                 &chunk_finals,
-                stage1_lit.as_ref(),
+                static_trip,
                 &r.neutral,
                 &field_tiles,
                 element_tiles,
@@ -725,19 +688,13 @@ pub fn lower_temporal_reduces(
                 &mut out_graph,
             );
 
-            // The serial epilogue receives exactly C partial states per sequence.
-            let epilogue_ctr = ChannelID::new();
-            let ep_lit = nodes::Literal::new_with_count(
-                Tile::from_scalar(Scalar::U32(chunks as u32)),
-                epilogue_ctr,
-                [SymTileDim::Static(1), SymTileDim::Static(1)],
-                r.invocations.max(1),
-            );
+            // The serial epilogue receives exactly C partial states per sequence
+            // (always autonomous static_scan with trip_count = C, zero Counter/Literal).
             emit_select_reduce_ring(
                 r.combine.as_ref().unwrap_or(&r.body),
                 &chunk_finals,
                 &r.outputs,
-                Some(&ep_lit),
+                Some(chunks as u16),
                 &r.neutral,
                 &field_tiles,
                 &field_tiles,

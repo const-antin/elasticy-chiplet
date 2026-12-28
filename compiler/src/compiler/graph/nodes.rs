@@ -4480,8 +4480,8 @@ impl Node for Select {
         outputs
     }
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
-        (self.stop_rank == 0 && rewrite_port!(self.trigger, old_source, new_sources))
-            || rewrite_port!(self.ctr_max, old_source, new_sources)
+        (self.static_scan.is_none() && self.stop_rank == 0 && rewrite_port!(self.trigger, old_source, new_sources))
+            || (self.static_scan.is_none() && rewrite_port!(self.ctr_max, old_source, new_sources))
             || rewrite_port!(self.feedback_input, old_source, new_sources)
     }
     fn rewrite_target(&mut self, old_target: EdgeID, new_targets: Vec<EdgeID>) -> bool {

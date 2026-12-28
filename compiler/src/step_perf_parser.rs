@@ -2865,18 +2865,9 @@ fn parse_scope(
                     SymTileDim::Static(n) => *n, _ => 1,
                 }).product::<usize>().max(1);
                 let length = product(axes);
-                // Static lengths fold into autonomous Select via a Literal.
-                // Dynamic/ragged lengths use stop-token-triggered Select
-                // directly from the input stream — no ctr_id required.
-                let ctr = length.map(|count| {
-                    assert!(count > 0 && count <= u32::MAX as usize);
-                    let ch = ChannelID::new();
-                    nodes.push(Box::new(crate::compiler::graph::nodes::Literal::new_with_count(
-                        crate::compiler::graph::tile::Tile::from_scalar(Scalar::U32(count as u32)),
-                        ch, [SymTileDim::Static(1), SymTileDim::Static(1)], invocations)));
-                    ch
-                });
-                let mut r = Reduce::new_temporal(inputs, outputs, ctr, body, neutral, tiles, rank);
+                // Static lengths (via seq_tiles_hint) emit autonomous Select directly;
+                // dynamic/ragged lengths emit stop-token-triggered Select — zero Counter/Literal!
+                let mut r = Reduce::new_temporal(inputs, outputs, None, body, neutral, tiles, rank);
                 r.combine = combine;
                 r.input_tile_sizes = element_types.iter().map(to_symbolic).collect();
                 r.invocations = invocations;
