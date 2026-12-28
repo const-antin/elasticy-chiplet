@@ -16,7 +16,6 @@ def build_flashdecode_reduce_tail(
     graph: MultiDiGraph,
     scores: StreamRef,
     values: StreamRef,
-    seq_len_tiles: Optional[StreamRef],
     *,
     return_partial: bool = False,
     group_id_attn: int = 2,
@@ -28,7 +27,7 @@ def build_flashdecode_reduce_tail(
     """Fold scores and V directly, or benchmark precomputed block summaries."""
     reduce = reduce_block_partials if tuple_baseline else reduce_blocks
     m_out, l_out, o_out = reduce(
-        graph, scores, values, seq_len_tiles, group_id=group_id_attn, compute_bw=compute_bw,
+        graph, scores, values, group_id=group_id_attn, compute_bw=compute_bw,
         chunk_factor=chunk_factor,
     )
     if return_partial:

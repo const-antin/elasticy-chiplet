@@ -35,19 +35,18 @@ def build(mode, chunk_factor=None):
         )
         out = (scan, 0)
     elif mode in ("tree", "linear"):
-        partials = [build_flashdecode_reduce_tail(g, load(), load(64), None,
+        partials = [build_flashdecode_reduce_tail(g, load(), load(64),
                                                   return_partial=True) for _ in range(4)]
         out = build_spatial_flashdecode_reduce(g, partials, topology=mode)
     else:
-        out = build_flashdecode_reduce_tail(g, x, load(64), ctr if mode == "count" else None,
-                                             chunk_factor=chunk_factor)
+        out = build_flashdecode_reduce_tail(g, x, load(64), chunk_factor=chunk_factor)
         assert tuple(out.stream.shape) == (1, 2)
         assert out.stream.stream_dtype.shape == (16, 64)
     OffChipStore(g, out, 1)
     return infer_broadcast(g)
 
 
-@pytest.mark.parametrize("mode", ["static", "count", "scan", "tree", "linear"])
+@pytest.mark.parametrize("mode", ["static", "scan", "tree", "linear"])
 def test_scoped_body(mode, tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     graph = serialize(build(mode), None, False)
@@ -70,7 +69,6 @@ def test_scoped_body(mode, tmp_path, monkeypatch):
             assert len(combine.inputs) == len(combine.states) == 3
             assert all(not x.HasField("outer_stream_idx") and not x.outer_id for x in combine.inputs)
             assert all(x.body_arg_id in {n.id for n in combine.body_ops} for x in combine.inputs)
-            assert op.reduce.HasField("ctr_id") == (mode == "count")
             assert op.reduce.associative and op.reduce.commutative
         assert not (op.scan if mode == "scan" else op.reduce).HasField("chunk_factor")
 
@@ -124,7 +122,7 @@ def test_invalid_iteration_contracts():
 
 
 @pytest.mark.skipif("PNR" not in os.environ, reason="set PNR to the compiled pnr binary")
-@pytest.mark.parametrize("mode", ["static", "count", "scan", "masked", "tree", "linear"])
+@pytest.mark.parametrize("mode", ["static", "scan", "masked", "tree", "linear"])
 def test_serialized_graph_to_bsv(mode, tmp_path, monkeypatch):
     pnr = Path(os.environ["PNR"]).resolve()
     monkeypatch.chdir(tmp_path)
@@ -143,10 +141,10 @@ def test_serialized_graph_to_bsv(mode, tmp_path, monkeypatch):
     assert result.returncode == 0, result.stdout + result.stderr
     config = Path("result/graph/PackedConfigs.bsv").read_text()
     assert "SelectConfig" in config
-    expected = {"scan": 0, "static": 5, "count": 5, "masked": 5,
+    expected = {"scan": 0, "static": 5, "masked": 5,
                 "tree": 24, "linear": 24}
     assert config.count("emit_final: True") == expected[mode]
-    if mode in ("count", "masked"):
+    if mode == "masked":
         ranks = [int(r) for r in re.findall(r"stop_rank: (\d+)", config)]
         assert sum(r > 0 for r in ranks) == 3, f"expected 3 stop-token stage-1 Selects, got {ranks}"
     if mode == "static":
@@ -182,7 +180,7 @@ def test_chunk_override_reaches_bsv(mode, factor, tmp_path, monkeypatch):
 def test_online_fold_schedule_and_bad_partial_type(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     graph = MultiDiGraph()
-    output = build_flashdecode_reduce_tail(graph, load(), load(), None,
+    output = build_flashdecode_reduce_tail(graph, load(), load(),
                                             group_id_attn=0, group_id_norm=0)
     OffChipStore(graph, output, 1)
     pb = serialize(infer_broadcast(graph), None, False)

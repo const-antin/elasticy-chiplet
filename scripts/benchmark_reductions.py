@@ -53,7 +53,7 @@ def build(case, steps, batch, factor):
             chunk_factor=factor or 1)
     elif case in ("flash", "flash-ordered", "flash-tuple"):
         out = build_flashdecode_reduce_tail(
-            graph, load(), load(), None, group_id_attn=0, group_id_norm=0,
+            graph, load(), load(), group_id_attn=0, group_id_norm=0,
             chunk_factor=factor, tuple_baseline=case == "flash-tuple")
     else:
         ops = {"sum": (map_fn.Add, 0.), "max": (map_fn.Max, -3.3895313892515355e38),

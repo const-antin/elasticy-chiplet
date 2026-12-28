@@ -2868,20 +2868,14 @@ fn parse_scope(
                 // Static lengths fold into autonomous Select via a Literal.
                 // Dynamic/ragged lengths use stop-token-triggered Select
                 // directly from the input stream — no ctr_id required.
-                // If an older protobuf still attaches ctr_id, pass it through
-                // so reduce_lower can retire any unused MetadataGen cleanly.
-                let ctr = if let Some(id) = red.ctr_id {
-                    Some(get_or_create_input!(id, red.ctr_stream_idx.unwrap_or(0)))
-                } else if let Some(count) = length {
+                let ctr = length.map(|count| {
                     assert!(count > 0 && count <= u32::MAX as usize);
                     let ch = ChannelID::new();
                     nodes.push(Box::new(crate::compiler::graph::nodes::Literal::new_with_count(
                         crate::compiler::graph::tile::Tile::from_scalar(Scalar::U32(count as u32)),
                         ch, [SymTileDim::Static(1), SymTileDim::Static(1)], invocations)));
-                    Some(ch)
-                } else {
-                    None
-                };
+                    ch
+                });
                 let mut r = Reduce::new_temporal(inputs, outputs, ctr, body, neutral, tiles, rank);
                 r.combine = combine;
                 r.input_tile_sizes = element_types.iter().map(to_symbolic).collect();
@@ -4364,7 +4358,6 @@ op_type: Some(op_type),
                 Some(OpType::IterationBodyArg(_)) => {}
                 Some(OpType::Reduce(r)) => {
                     for x in &r.fold.as_ref().unwrap().inputs { add(x.outer_id); }
-                    if let Some(id) = r.ctr_id { add(id); }
                 }
                 Some(OpType::Scan(s)) => {
                     for x in &s.iteration.as_ref().unwrap().inputs { add(x.outer_id); }
