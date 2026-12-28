@@ -1034,9 +1034,9 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
                 if(quota==0 &&& cfg.pmu1 matches tagged Valid .pc &&& pc matches tagged Tag_Bufferize .b
                    &&& b.passthrough && (b.storage_limit>>16)==32'h8000) begin
                     UInt#(16) limit=truncate(b.storage_limit);
-                    if(limit==0 || zeroExtend(limit)>UInt#(32)'(fromInteger(valueOf(FIFO_MAX_ENTRIES))))
+                    if(limit==0)
                         $fatal(1,"Invalid prefetch quota");
-                    if(zeroExtend(limit)<UInt#(32)'(fromInteger(valueOf(FIFO_MAX_ENTRIES)))) quota=limit;
+                    quota=limit;
                 end
                 queued_io.write_config(PrefetchDescriptor{order:zeroExtend(cfg.order_index),stream:stream,sid:cfg.id,phase:phase,quota:quota,ooo_quota:ooo_quota});
             end else begin

@@ -5,18 +5,25 @@ package PMUOoOPrefetchAG;
 // (Reset Domain B: Persistent Across Mode Reconfigurations)
 //
 // Responsibilities:
-//   1. Persistent 16-context out-of-order IO prefetch & FIFO context manager
-//      implementing PMUFifoContextIfc, replay signaling, and occ_tier.
+//   1. Persistent 16-context unbounded out-of-order IO prefetch & FIFO context
+//      manager implementing PMUFifoContextIfc, replay signaling, and occ_tier
+//      (0 artificial 8,192-tile FIFO_MAX_ENTRIES clamp; flow-controlled purely
+//      by physical local + multi-hop neighbor SRAM pages).
 //   2. 16-entry ready_pages ring (128-tile multi-hop lease cushion) counted
 //      monotonically in pages_allocated() for exact Total (K=0) & Total - K
 //      tile quotas with Reconfigurable_IO_3META_PMU.
-//   3. Tagless 64-Slab x 16-Page (1,024-Page = 8,192-Tile) Shared Multi-Deque
-//      with 0 hash functions, 0 tags, 0 cache ways, and 0 conflict misses,
-//      dynamically shared across active contexts and backed by BankPageFooter
-//      prefetch + donor-side chained burst reads for streams > 1,024 pages.
-//   4. Deterministic Dynamic OoO Removal (do_ooo_tail_drop + fifo_ooo_dropped
-//      rewind) directly popping the tail of the tagless per-context deque
-//      (plus ooo_prev_sram & tagless ctx_spill_undo_rf beyond 1,024 pages).
+//   3. Fixed O(1) 1,024-Node Tagless Doubly-Linked "Barbell Deque" shared
+//      dynamically across all 16 contexts (0 hash functions, 0 tags, 0 cache
+//      ways, 0 conflict misses, 0 boot init cycles):
+//        [Head Window (h nodes)] .. (Donor Footers: mid_cnt) .. [Tail Window (t nodes)]
+//      - Streams <= 896 pages reside 100% in Head Window (0 Donor footer reqs).
+//      - Unbounded mega-streams (> 1,024 pages) pin early pages in Head Window,
+//        slide Tail Window in-place in O(1), piggyback prev_ref in-band on
+//        Tile 0 (0 extra NoC bits/packets), refill Head Window in background via
+//        4-page Client->Donor->Client forward batches (Drain-II ~ 1.01..1.03),
+//        splice Tail Window onto Head Window in O(1) when mid_cnt == 0, and
+//        support unbounded reactive OoO tail-drop rewind via 4-page backward
+//        Client->Donor->Client bank_prev_rf batches (0 d2d relay).
 //
 // Pure ASCII comments only. Zero manual urgency pragmas.
 // ============================================================================
@@ -34,8 +41,7 @@ import MemoryBackendIfc::*;
 import PMUModularIfcs::*;
 
 typedef Bit#(4)  FifoCtxIdx;
-typedef Bit#(6)  IoSlabId;
-typedef Bit#(10) IoSlabSlot;
+typedef Bit#(10) BarbellNodeId;
 
 function Get#(t) oooFifofToGet(FIFOF#(t) f) provisos (Bits#(t, wt));
     return interface Get;
@@ -44,19 +50,6 @@ function Get#(t) oooFifofToGet(FIFOF#(t) f) provisos (Bits#(t, wt));
             return f.first;
         endmethod
     endinterface;
-endfunction
-
-(* noinline *)
-function Maybe#(IoSlabId) firstFreeSlabHelper(Bit#(64) free_bm);
-    Bool found   = False;
-    IoSlabId sid = 0;
-    for (Integer i = 0; i < 64; i = i + 1) begin
-        if (!found && free_bm[i] == 1'b1) begin
-            found = True;
-            sid   = fromInteger(i);
-        end
-    end
-    return found ? tagged Valid sid : tagged Invalid;
 endfunction
 
 (* noinline *)
@@ -103,6 +96,34 @@ function Maybe#(FifoCtxIdx) findVictimCtxHelper(
         end
     end
     return found_v ? tagged Valid vx : tagged Invalid;
+endfunction
+
+(* noinline *)
+function Maybe#(FifoCtxIdx) findSpliceCtxHelper(
+        Bit#(MAX_FIFO_CONTEXTS) valid_mask,
+        Bit#(MAX_FIFO_CONTEXTS) closed_mask,
+        Vector#(MAX_FIFO_CONTEXTS, UInt#(11)) hcnt_v,
+        Vector#(MAX_FIFO_CONTEXTS, UInt#(24)) mid_v,
+        Vector#(MAX_FIFO_CONTEXTS, UInt#(11)) tcnt_v,
+        Bool out_active,
+        FifoCtxIdx rctx);
+    Bool found    = False;
+    FifoCtxIdx sx = 0;
+    if (out_active && valid_mask[rctx] == 1'b1
+        && (closed_mask[rctx] == 1'b1 || hcnt_v[rctx] < 512)
+        && mid_v[rctx] == 0 && tcnt_v[rctx] != 0) begin
+        found = True;
+        sx    = rctx;
+    end else begin
+        for (Integer i = 0; i < valueOf(MAX_FIFO_CONTEXTS); i = i + 1) begin
+            if (!found && valid_mask[i] == 1'b1 && closed_mask[i] == 1'b1
+                && mid_v[i] == 0 && tcnt_v[i] != 0) begin
+                found = True;
+                sx    = fromInteger(i);
+            end
+        end
+    end
+    return found ? tagged Valid sx : tagged Invalid;
 endfunction
 
 (* noinline *)
@@ -172,47 +193,64 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
     Reg#(UInt#(32)) rg_pages_allocated  <- mkConfigReg(0);
 
     // ------------------------------------------------------------------------
-    // Tagless 64-Slab x 16-Page (1,024-Page) Multi-Deque + Overflow Rewind
+    // Fixed O(1) 1,024-Node Tagless Doubly-Linked Barbell Deque Pool
     //   - 0 hash functions, 0 tags, 0 cache ways, 0 boot init cycles!
+    //   - Single writer rule `canon_barbell` owns 100% of RegFile .upd ports.
     // ------------------------------------------------------------------------
-    RegFile#(IoSlabSlot, Tuple2#(PageHandle, Bool)) q_data_rf         <- mkRegFileFull;
-    RegFile#(Bit#(9),    Tuple2#(PageHandle, Bool)) ctx_spill_undo_rf <- mkRegFileFull;
-    RegFile#(Bit#(7),    Tuple2#(PageHandle, Bool)) ooo_prev_sram     <- mkRegFileFull;
+    RegFile#(BarbellNodeId, PageHandle)    node_data_rf <- mkRegFileFull;
+    RegFile#(BarbellNodeId, BarbellNodeId) node_next_rf <- mkRegFileFull;
+    RegFile#(BarbellNodeId, BarbellNodeId) node_prev_rf <- mkRegFileFull;
+    RegFile#(BarbellNodeId, BarbellNodeId) free_node_rf <- mkRegFileFull;
 
-    Reg#(Bit#(64))                 rg_slab_free <- mkConfigReg(maxBound);
-    Vector#(64, Reg#(IoSlabId))    slab_next    <- replicateM(mkConfigReg(0));
-    Vector#(64, Reg#(IoSlabId))    slab_prev    <- replicateM(mkConfigReg(0));
+    Reg#(UInt#(11))              rg_fn_bump    <- mkConfigReg(0); // 0..1024 bump init
+    Reg#(BarbellNodeId)          rg_fn_head    <- mkConfigReg(0);
+    Reg#(BarbellNodeId)          rg_fn_tail    <- mkConfigReg(0);
+    Reg#(UInt#(11))              rg_fn_qcnt    <- mkConfigReg(0); // 0..1024 recycled nodes
+    Reg#(Maybe#(BarbellNodeId))  rg_defer_free <- mkConfigReg(tagged Invalid);
 
-    Vector#(MAX_FIFO_CONTEXTS, Reg#(Bool))     ctx_has_slab  <- replicateM(mkConfigReg(False));
-    Vector#(MAX_FIFO_CONTEXTS, Reg#(IoSlabId)) ctx_head_slab <- replicateM(mkConfigReg(0));
-    Vector#(MAX_FIFO_CONTEXTS, Reg#(UInt#(4))) ctx_head_idx  <- replicateM(mkConfigReg(0));
-    Vector#(MAX_FIFO_CONTEXTS, Reg#(IoSlabId)) ctx_tail_slab <- replicateM(mkConfigReg(0));
-    Vector#(MAX_FIFO_CONTEXTS, Reg#(UInt#(4))) ctx_tail_idx  <- replicateM(mkConfigReg(0));
-    Vector#(MAX_FIFO_CONTEXTS, Reg#(UInt#(11))) ctx_q_cnt    <- replicateM(mkConfigReg(0));
-    Vector#(MAX_FIFO_CONTEXTS, Reg#(UInt#(16))) ctx_q_spilled <- replicateM(mkConfigReg(0));
-    Vector#(MAX_FIFO_CONTEXTS, Reg#(UInt#(6)))  ctx_undo_cnt  <- replicateM(mkConfigReg(0));
+    UInt#(11) avail_free_nodes = (1024 - rg_fn_bump) + rg_fn_qcnt;
 
-    // Disjoint rule -> canon_slabs command wires (100% CF between ingest & read!)
-    RWire#(FifoCtxIdx)                           rw_q_init_ctx   <- mkRWire;
-    RWire#(Tuple3#(FifoCtxIdx, Bool, IoSlabId))  rw_q_push       <- mkRWire;
-    RWire#(FifoCtxIdx)                           rw_q_spill_push <- mkRWire;
-    RWire#(Tuple2#(FifoCtxIdx, Bool))            rw_q_drop_pop   <- mkRWire;
-    RWire#(FifoCtxIdx)                           rw_q_read_pop   <- mkRWire;
-    RWire#(FifoCtxIdx)                           rw_q_read_close <- mkRWire;
+    // Per-context Barbell Windows: [Head Window (h)] .. mid_cnt .. [Tail Window (t)]
+    Vector#(MAX_FIFO_CONTEXTS, Reg#(BarbellNodeId)) ctx_h_front <- replicateM(mkConfigReg(0));
+    Vector#(MAX_FIFO_CONTEXTS, Reg#(BarbellNodeId)) ctx_h_back  <- replicateM(mkConfigReg(0));
+    Vector#(MAX_FIFO_CONTEXTS, Reg#(UInt#(11)))     ctx_h_cnt   <- replicateM(mkConfigReg(0));
+    Vector#(MAX_FIFO_CONTEXTS, Reg#(UInt#(24)))     ctx_mid_cnt <- replicateM(mkConfigReg(0));
+    Vector#(MAX_FIFO_CONTEXTS, Reg#(BarbellNodeId)) ctx_t_front <- replicateM(mkConfigReg(0));
+    Vector#(MAX_FIFO_CONTEXTS, Reg#(BarbellNodeId)) ctx_t_back  <- replicateM(mkConfigReg(0));
+    Vector#(MAX_FIFO_CONTEXTS, Reg#(UInt#(11)))     ctx_t_cnt   <- replicateM(mkConfigReg(0));
+
+    // Background 4-page forward/backward Barbell refill walker & staging buffer
+    Reg#(Bool)                   rg_fb_inflight   <- mkConfigReg(False);
+    Reg#(FifoCtxIdx)             rg_fb_ctx        <- mkConfigReg(0);
+    Reg#(Bool)                   rg_fb_is_bwd     <- mkConfigReg(False);
+    Reg#(PageHandle)             rg_fb_anchor     <- mkConfigReg(unpack(0));
+    Reg#(Bool)                   rg_fb_rr         <- mkConfigReg(False);
+
+    Reg#(UInt#(3))               rg_fb_pend_cnt   <- mkConfigReg(0);
+    Reg#(UInt#(2))               rg_fb_pend_idx   <- mkConfigReg(0);
+    Reg#(FifoCtxIdx)             rg_fb_pend_ctx   <- mkConfigReg(0);
+    Reg#(Bool)                   rg_fb_pend_bwd   <- mkConfigReg(False);
+    Reg#(Vector#(4, PageHandle)) rg_fb_pend_links <- mkConfigReg(replicate(unpack(0)));
+
+    // Disjoint rule -> canon_barbell command wires (100% CF between ingest, walker & read!)
+    RWire#(FifoCtxIdx)                          rw_bb_init_ctx   <- mkRWire;
+    RWire#(Tuple2#(FifoCtxIdx, PageHandle))     rw_bb_push       <- mkRWire;
+    RWire#(Tuple2#(FifoCtxIdx, Bool))           rw_bb_drop_pop   <- mkRWire;
+    RWire#(FifoCtxIdx)                          rw_bb_read_pop   <- mkRWire;
+    RWire#(FifoCtxIdx)                          rw_bb_read_close <- mkRWire;
+    RWire#(Tuple3#(FifoCtxIdx, Bool, IoFooterBatchRsp)) rw_bb_fb_load <- mkRWire;
 
     // ------------------------------------------------------------------------
     // 16 Persistent OoO Contexts
     // ------------------------------------------------------------------------
-    Vector#(MAX_FIFO_CONTEXTS, Array#(Reg#(Bool))) ctx_valid        <- replicateM(mkCReg(3, False));
-    Vector#(MAX_FIFO_CONTEXTS, Reg#(StreamID))     ctx_sid          <- replicateM(mkConfigReg(unpack(0)));
-    Vector#(MAX_FIFO_CONTEXTS, Reg#(PageHandle))   ctx_head_page    <- replicateM(mkConfigReg(unpack(0)));
-    Vector#(MAX_FIFO_CONTEXTS, Reg#(Bool))         ctx_head_is_sram <- replicateM(mkConfigReg(False));
-    Vector#(MAX_FIFO_CONTEXTS, Reg#(PageHandle))   ctx_tail_page    <- replicateM(mkConfigReg(unpack(0)));
-    Vector#(MAX_FIFO_CONTEXTS, Reg#(Bool))         ctx_tail_is_sram <- replicateM(mkConfigReg(False));
-    Vector#(MAX_FIFO_CONTEXTS, Reg#(FrameOffset))  ctx_tail_off     <- replicateM(mkConfigReg(0));
-    Vector#(MAX_FIFO_CONTEXTS, Reg#(UInt#(32)))    ctx_tiles        <- replicateM(mkConfigReg(0));
-    Vector#(MAX_FIFO_CONTEXTS, Reg#(Bool))         ctx_has_page     <- replicateM(mkConfigReg(False));
-    Vector#(MAX_FIFO_CONTEXTS, Reg#(Bool))         ctx_closed       <- replicateM(mkConfigReg(False));
+    Vector#(MAX_FIFO_CONTEXTS, Array#(Reg#(Bool))) ctx_valid     <- replicateM(mkCReg(3, False));
+    Vector#(MAX_FIFO_CONTEXTS, Reg#(StreamID))     ctx_sid       <- replicateM(mkConfigReg(unpack(0)));
+    Vector#(MAX_FIFO_CONTEXTS, Reg#(PageHandle))   ctx_head_page <- replicateM(mkConfigReg(unpack(0)));
+    Vector#(MAX_FIFO_CONTEXTS, Reg#(PageHandle))   ctx_tail_page <- replicateM(mkConfigReg(unpack(0)));
+    Vector#(MAX_FIFO_CONTEXTS, Reg#(FrameOffset))  ctx_tail_off  <- replicateM(mkConfigReg(0));
+    Vector#(MAX_FIFO_CONTEXTS, Reg#(UInt#(32)))    ctx_tiles     <- replicateM(mkConfigReg(0));
+    Vector#(MAX_FIFO_CONTEXTS, Reg#(Bool))         ctx_has_page  <- replicateM(mkConfigReg(False));
+    Vector#(MAX_FIFO_CONTEXTS, Reg#(Bool))         ctx_closed    <- replicateM(mkConfigReg(False));
 
     Reg#(FifoCtxIdx)           rg_active_write_ctx <- mkConfigReg(0);
     Reg#(Maybe#(GlobalPortID)) rg_input_owner      <- mkConfigReg(tagged Invalid);
@@ -232,13 +270,12 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
     Reg#(UInt#(32))            rg_read_issued      <- mkConfigReg(0);
     Reg#(UInt#(32))            rg_read_released[2] <- mkCReg(2, 0);
 
-    // Global reservation / write / release counters + 1-bit precomputed guards
+    // Global reservation / write / release counters + unbounded physical-SRAM flow control
     Reg#(UInt#(32))            rg_shared_reserved  <- mkConfigReg(0);
     Reg#(UInt#(32))            rg_shared_write     <- mkConfigReg(0);
     Reg#(UInt#(32))            rg_shared_release   <- mkConfigReg(0);
     Reg#(UInt#(8))             rg_open_tail_slots  <- mkConfigReg(0);
     Reg#(UInt#(24))            rg_backed_rem       <- mkConfigReg(0);
-    Reg#(UInt#(24))            rg_room_rem         <- mkConfigReg(fromInteger(valueOf(FIFO_MAX_ENTRIES)));
     Reg#(Bool)                 rg_can_reserve      <- mkConfigReg(False);
     Reg#(Bool)                 rg_never_reserved   <- mkConfigReg(True);
     Reg#(Maybe#(FifoCtxIdx))   rg_vic_idx          <- mkConfigReg(tagged Invalid);
@@ -250,27 +287,28 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
     RWire#(UInt#(8))           rw_lost_tail_slots  <- mkRWire;
 
     // Method -> Rule same-cycle command wires
-    RWire#(GlobalPortID)               rw_cfg_input  <- mkRWire;
+    RWire#(GlobalPortID)                rw_cfg_input  <- mkRWire;
     RWire#(Tuple2#(GlobalPortID, Bool)) rw_cfg_output <- mkRWire;
 
     // Staging FIFOs
-    FIFOF#(ChannelMessageBits)           in_beat_q             <- mkUGSizedFIFOF(2);
-    FIFOF#(PageHandle)                   evicted_vp_q          <- mkUGSizedFIFOF(4);
-    FIFOF#(Tuple2#(StreamID, UInt#(16))) ooo_dropped_q         <- mkUGSizedFIFOF(2);
-    FIFOF#(PageHandle)                   drop_free_q           <- mkUGSizedFIFOF(4);
-    FIFOF#(PageHandle)                   ret_free_q            <- mkUGSizedFIFOF(8);
+    FIFOF#(ChannelMessageBits)             in_beat_q             <- mkUGSizedFIFOF(2);
+    FIFOF#(Tuple2#(StreamID, UInt#(16)))   ooo_dropped_q         <- mkUGSizedFIFOF(2);
+    FIFOF#(PageHandle)                     drop_free_q           <- mkUGSizedFIFOF(4);
+    FIFOF#(PageHandle)                     ret_free_q            <- mkUGSizedFIFOF(8);
     FIFOF#(Tuple2#(UInt#(32), PageHandle)) page_free_after_rel_q <- mkUGSizedFIFOF(8);
 
     // VSCIOClientPortIfc staging queues
-    FIFOF#(PageHandle)                   vsc_free_q         <- mkUGSizedFIFOF(8);
-    FIFOF#(VSCIOWriteReqBits)            vsc_wr_q           <- mkUGSizedFIFOF(4);
-    FIFOF#(VSCIOLinkSealReqBits)         vsc_lseal_q        <- mkUGSizedFIFOF(4);
-    FIFOF#(PageHandle)                   vsc_ftr_req_q      <- mkUGSizedFIFOF(4);
-    FIFOF#(PageFooterRspBits)            vsc_ftr_rsp_q      <- mkUGSizedFIFOF(4);
-    FIFOF#(Tuple2#(PageSlotId, Bool))    vsc_rd_req_q       <- mkUGSizedFIFOF(4);
-    FIFOF#(Tuple3#(PageHandle, UInt#(2), Bool)) vsc_chain_rd_req_q <- mkUGSizedFIFOF(2);
-    FIFOF#(Tuple3#(UInt#(6), PageHandle, Maybe#(PageHandle))) vsc_chain_done_q <- mkUGSizedFIFOF(2);
-    FIFOF#(PMUTaggedTileBits)            vsc_ord_rsp_q      <- mkUGSizedFIFOF(4);
+    FIFOF#(PageHandle)                                        vsc_free_q         <- mkUGSizedFIFOF(8);
+    FIFOF#(VSCIOWriteReqBits)                                 vsc_wr_q           <- mkUGSizedFIFOF(4);
+    FIFOF#(VSCIOLinkSealReqBits)                              vsc_lseal_q        <- mkUGSizedFIFOF(4);
+    FIFOF#(PageHandle)                                        vsc_ftr_req_q      <- mkUGSizedFIFOF(4);
+    FIFOF#(PageFooterRspBits)                                 vsc_ftr_rsp_q      <- mkUGSizedFIFOF(4);
+    FIFOF#(IoFooterBatchReqBits)                              vsc_fb_req_q       <- mkUGSizedFIFOF(2);
+    FIFOF#(IoFooterBatchRspBits)                              vsc_fb_rsp_q       <- mkUGSizedFIFOF(2);
+    FIFOF#(Tuple2#(PageSlotId, Bool))                         vsc_rd_req_q       <- mkUGSizedFIFOF(4);
+    FIFOF#(Tuple3#(PageHandle, UInt#(2), Bool))               vsc_chain_rd_req_q <- mkUGSizedFIFOF(2);
+    FIFOF#(Tuple3#(UInt#(6), PageHandle, Maybe#(PageHandle))) vsc_chain_done_q   <- mkUGSizedFIFOF(2);
+    FIFOF#(PMUTaggedTileBits)                                 vsc_ord_rsp_q      <- mkUGSizedFIFOF(4);
 
     // ------------------------------------------------------------------------
     // Combinational Capacity & Context Predicates
@@ -288,7 +326,7 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
     endfunction
 
     function UInt#(32) calcAvailableSlots();
-        return zeroExtend(min(rg_backed_rem, rg_room_rem));
+        return zeroExtend(rg_backed_rem);
     endfunction
 
     Bool fifo_at_end = isValid(rg_output_owner)
@@ -297,156 +335,377 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                     && checkReadCtxAtEnd(readVReg(ctx_closed), readVReg(ctx_tiles), rg_active_read_ctx, rg_read_released[0])
                     && !vsc_ord_rsp_q.notEmpty;
 
+    Bit#(MAX_FIFO_CONTEXTS) ctx_vm_snap = 0;
+    Bit#(MAX_FIFO_CONTEXTS) ctx_cl_snap = 0;
+    for (Integer i = 0; i < valueOf(MAX_FIFO_CONTEXTS); i = i + 1) begin
+        ctx_vm_snap[i] = pack(ctx_valid[i][2]);
+        ctx_cl_snap[i] = pack(ctx_closed[i]);
+    end
+    Maybe#(FifoCtxIdx) m_splice_ctx = findSpliceCtxHelper(
+        ctx_vm_snap, ctx_cl_snap, readVReg(ctx_h_cnt),
+        readVReg(ctx_mid_cnt), readVReg(ctx_t_cnt),
+        isValid(rg_output_owner), rg_active_read_ctx
+    );
+
     // ========================================================================
-    // Rule 1: Canonical Tagless Slab Multi-Deque Pointer & Free-Bitmap Manager
+    // Rule 1: Canonical 1,024-Node Barbell Deque & Freelist Manager
+    //   - Strictly 1 .upd call site per RegFile (node_data, node_next,
+    //     node_prev, free_node) for O(1) fast BSC compilation & 0 conflicts!
     // ========================================================================
     (* fire_when_enabled, no_implicit_conditions *)
-    rule canon_slabs (isValid(rw_q_read_close.wget) || isValid(rw_q_init_ctx.wget)
-                      || isValid(rw_q_push.wget) || isValid(rw_q_spill_push.wget)
-                      || isValid(rw_q_drop_pop.wget) || isValid(rw_q_read_pop.wget));
-        Bit#(64)                             free_bm   = rg_slab_free;
-        Vector#(64, IoSlabId)                nxt_snext = readVReg(slab_next);
-        Vector#(64, IoSlabId)                nxt_sprev = readVReg(slab_prev);
-        Vector#(MAX_FIFO_CONTEXTS, Bool)     has_s     = readVReg(ctx_has_slab);
-        Vector#(MAX_FIFO_CONTEXTS, IoSlabId) h_slab    = readVReg(ctx_head_slab);
-        Vector#(MAX_FIFO_CONTEXTS, UInt#(4)) h_idx     = readVReg(ctx_head_idx);
-        Vector#(MAX_FIFO_CONTEXTS, IoSlabId) t_slab    = readVReg(ctx_tail_slab);
-        Vector#(MAX_FIFO_CONTEXTS, UInt#(4)) t_idx     = readVReg(ctx_tail_idx);
-        Vector#(MAX_FIFO_CONTEXTS, UInt#(11)) q_cnt    = readVReg(ctx_q_cnt);
-        Vector#(MAX_FIFO_CONTEXTS, UInt#(16)) q_sp     = readVReg(ctx_q_spilled);
-        Vector#(MAX_FIFO_CONTEXTS, UInt#(6))  u_cnt    = readVReg(ctx_undo_cnt);
+    rule canon_barbell (isValid(rw_bb_read_close.wget)
+                        || isValid(rw_bb_init_ctx.wget)
+                        || isValid(rw_bb_read_pop.wget)
+                        || isValid(rw_bb_drop_pop.wget)
+                        || isValid(rw_bb_push.wget)
+                        || isValid(rw_bb_fb_load.wget)
+                        || (rg_fb_pend_cnt != 0)
+                        || isValid(rg_defer_free)
+                        || (!rg_fb_inflight && isValid(m_splice_ctx)));
+        Vector#(MAX_FIFO_CONTEXTS, BarbellNodeId) h_fr  = readVReg(ctx_h_front);
+        Vector#(MAX_FIFO_CONTEXTS, BarbellNodeId) h_bk  = readVReg(ctx_h_back);
+        Vector#(MAX_FIFO_CONTEXTS, UInt#(11))     h_cnt = readVReg(ctx_h_cnt);
+        Vector#(MAX_FIFO_CONTEXTS, UInt#(24))     m_cnt = readVReg(ctx_mid_cnt);
+        Vector#(MAX_FIFO_CONTEXTS, BarbellNodeId) t_fr  = readVReg(ctx_t_front);
+        Vector#(MAX_FIFO_CONTEXTS, BarbellNodeId) t_bk  = readVReg(ctx_t_back);
+        Vector#(MAX_FIFO_CONTEXTS, UInt#(11))     t_cnt = readVReg(ctx_t_cnt);
 
-        // 1. Reader EndToken context retirement (frees any attached final partial slab)
-        if (rw_q_read_close.wget matches tagged Valid .rctx) begin
-            if (has_s[rctx])
-                free_bm = free_bm | (64'd1 << h_slab[rctx]);
-            has_s[rctx] = False;
-            h_idx[rctx] = 0;
-            t_idx[rctx] = 0;
-            q_cnt[rctx] = 0;
-            q_sp[rctx]  = 0;
-            u_cnt[rctx] = 0;
+        UInt#(11)                fn_bump  = rg_fn_bump;
+        BarbellNodeId            fn_head  = rg_fn_head;
+        BarbellNodeId            fn_tail  = rg_fn_tail;
+        UInt#(11)                fn_qcnt  = rg_fn_qcnt;
+        Maybe#(BarbellNodeId)    free_0   = rg_defer_free;
+        Maybe#(BarbellNodeId)    free_1   = tagged Invalid;
+
+        UInt#(3)                 pend_cnt   = rg_fb_pend_cnt;
+        UInt#(2)                 pend_idx   = rg_fb_pend_idx;
+        FifoCtxIdx               pend_ctx   = rg_fb_pend_ctx;
+        Bool                     pend_bwd   = rg_fb_pend_bwd;
+        Vector#(4, PageHandle)   pend_links = rg_fb_pend_links;
+
+        Bool          do_data_upd = False;
+        BarbellNodeId upd_data_id = 0;
+        PageHandle    upd_data_pg = unpack(0);
+
+        Bool          do_next_upd = False;
+        BarbellNodeId upd_next_id = 0;
+        BarbellNodeId upd_next_v  = 0;
+
+        Bool          do_prev_upd = False;
+        BarbellNodeId upd_prev_id = 0;
+        BarbellNodeId upd_prev_v  = 0;
+
+        // 1. Reader EndToken context retirement (all pages already drained/popped)
+        if (rw_bb_read_close.wget matches tagged Valid .rctx) begin
+            h_cnt[rctx] = 0;
+            m_cnt[rctx] = 0;
+            t_cnt[rctx] = 0;
+            if (pend_cnt != 0 && pend_ctx == rctx)
+                pend_cnt = 0;
         end
 
         // 2. Fresh writer context allocation
-        if (rw_q_init_ctx.wget matches tagged Valid .zx) begin
-            if (has_s[zx])
-                free_bm = free_bm | (64'd1 << h_slab[zx]);
-            has_s[zx] = False;
-            h_idx[zx] = 0;
-            t_idx[zx] = 0;
-            q_cnt[zx] = 0;
-            q_sp[zx]  = 0;
-            u_cnt[zx] = 0;
+        if (rw_bb_init_ctx.wget matches tagged Valid .zx) begin
+            h_cnt[zx] = 0;
+            m_cnt[zx] = 0;
+            t_cnt[zx] = 0;
+            if (pend_cnt != 0 && pend_ctx == zx)
+                pend_cnt = 0;
         end
 
-        // 3. Writer FIFO push (processed BEFORE same-cycle reader pop on live contexts!)
-        if (rw_q_push.wget matches tagged Valid {.wctx, .alloc_ns, .ns}) begin
-            if (alloc_ns) begin
-                free_bm = free_bm & ~(64'd1 << ns);
-                if (!has_s[wctx]) begin
-                    has_s[wctx]  = True;
-                    h_slab[wctx] = ns;
-                    h_idx[wctx]  = 0;
-                    t_slab[wctx] = ns;
-                    t_idx[wctx]  = 0;
-                end else begin
-                    IoSlabId prev_ts   = t_slab[wctx];
-                    nxt_snext[prev_ts] = ns;
-                    nxt_sprev[ns]      = prev_ts;
-                    t_slab[wctx]       = ns;
-                    t_idx[wctx]        = 0;
-                end
-            end else begin
-                t_idx[wctx] = t_idx[wctx] + 1;
+        // 3. Reader FIFO pop_front from Head Window (0 node_{data,next,prev} .upd!)
+        if (rw_bb_read_pop.wget matches tagged Valid .pctx) begin
+            if (h_cnt[pctx] != 0) begin
+                BarbellNodeId old_hf = h_fr[pctx];
+                BarbellNodeId nxt_hf = node_next_rf.sub(old_hf);
+                h_fr[pctx]  = nxt_hf;
+                h_cnt[pctx] = h_cnt[pctx] - 1;
+                if (isValid(free_0)) free_1 = tagged Valid old_hf;
+                else                 free_0 = tagged Valid old_hf;
             end
-            q_cnt[wctx] = q_cnt[wctx] + 1;
         end
 
-        // 4. Writer spilled push (beyond 1,024 queued pages)
-        if (rw_q_spill_push.wget matches tagged Valid .sctx) begin
-            q_sp[sctx] = q_sp[sctx] + 1;
-            if (u_cnt[sctx] < 32)
-                u_cnt[sctx] = u_cnt[sctx] + 1;
-        end
-
-        // 5. OoO tail-drop LIFO pop from tail of non-reading victim context
-        if (rw_q_drop_pop.wget matches tagged Valid {.vc, .only_pg}) begin
+        // 4. OoO tail-drop LIFO pop_back from Tail Window (or Head Window when m==0 && t==0)
+        if (rw_bb_drop_pop.wget matches tagged Valid {.vc, .only_pg}) begin
             if (only_pg) begin
-                if (has_s[vc])
-                    free_bm = free_bm | (64'd1 << h_slab[vc]);
-                has_s[vc] = False;
-                h_idx[vc] = 0;
-                t_idx[vc] = 0;
-                q_cnt[vc] = 0;
-                q_sp[vc]  = 0;
-                u_cnt[vc] = 0;
-            end else if (q_sp[vc] > 0) begin
-                q_sp[vc] = q_sp[vc] - 1;
-                if (u_cnt[vc] > 0)
-                    u_cnt[vc] = u_cnt[vc] - 1;
-            end else if (q_cnt[vc] != 0) begin
-                if (q_cnt[vc] == 1) begin
-                    free_bm   = free_bm | (64'd1 << t_slab[vc]);
-                    has_s[vc] = False;
-                    h_idx[vc] = 0;
-                    t_idx[vc] = 0;
-                    q_cnt[vc] = 0;
-                end else if (t_idx[vc] > 0) begin
-                    t_idx[vc] = t_idx[vc] - 1;
-                    q_cnt[vc] = q_cnt[vc] - 1;
+                h_cnt[vc] = 0;
+                m_cnt[vc] = 0;
+                t_cnt[vc] = 0;
+            end else if (t_cnt[vc] != 0) begin
+                BarbellNodeId old_tb = t_bk[vc];
+                BarbellNodeId prv_tb = node_prev_rf.sub(old_tb);
+                t_bk[vc]  = prv_tb;
+                t_cnt[vc] = t_cnt[vc] - 1;
+                if (isValid(free_0)) free_1 = tagged Valid old_tb;
+                else                 free_0 = tagged Valid old_tb;
+            end else if (m_cnt[vc] == 0 && h_cnt[vc] != 0) begin
+                BarbellNodeId old_hb = h_bk[vc];
+                BarbellNodeId prv_hb = node_prev_rf.sub(old_hb);
+                h_bk[vc]  = prv_hb;
+                h_cnt[vc] = h_cnt[vc] - 1;
+                if (isValid(free_0)) free_1 = tagged Valid old_hb;
+                else                 free_0 = tagged Valid old_hb;
+            end
+        end
+
+        // 5. Commit at most 1 freed node to free_node_rf this cycle; defer 2nd if any
+        if (free_0 matches tagged Valid .fid) begin
+            free_node_rf.upd(fn_tail, fid);
+            fn_tail = fn_tail + 1;
+            fn_qcnt = fn_qcnt + 1;
+        end
+        Maybe#(BarbellNodeId) nxt_defer = isValid(free_0) ? free_1 : tagged Invalid;
+
+        // 6. Load newly arrived 4-page footer batch into staging buffer (when pend_cnt == 0)
+        if (pend_cnt == 0 &&& rw_bb_fb_load.wget matches tagged Valid {.fctx, .fbwd, .brsp}) begin
+            if (brsp.count != 0) begin
+                pend_cnt   = brsp.count;
+                pend_idx   = 0;
+                pend_ctx   = fctx;
+                pend_bwd   = fbwd;
+                pend_links = brsp.links;
+            end
+        end
+
+        // Available free nodes after frees above
+        UInt#(11) cur_avail = (1024 - fn_bump) + fn_qcnt;
+        Bool can_alloc_nn   = (cur_avail != 0);
+        BarbellNodeId cand_nn = (fn_bump < 1024)
+            ? truncate(pack(fn_bump))
+            : free_node_rf.sub(fn_head);
+
+        // 7. Single structural insertion / in-place Tail slide / O(1) Splice
+        if (rw_bb_push.wget matches tagged Valid {.wctx, .wpage}) begin
+            Bool push_head = (m_cnt[wctx] == 0) && (t_cnt[wctx] == 0) && (cur_avail > 128);
+            UInt#(11) t_cap = (cur_avail > 80) ? 64 : ((cur_avail > 32) ? 8 : 2);
+
+            if (push_head && can_alloc_nn) begin
+                if (fn_bump < 1024) fn_bump = fn_bump + 1;
+                else begin fn_head = fn_head + 1; fn_qcnt = fn_qcnt - 1; end
+                do_data_upd = True;
+                upd_data_id = cand_nn;
+                upd_data_pg = wpage;
+                if (h_cnt[wctx] == 0) begin
+                    h_fr[wctx]  = cand_nn;
+                    h_bk[wctx]  = cand_nn;
+                    h_cnt[wctx] = 1;
                 end else begin
-                    IoSlabId ps = nxt_sprev[t_slab[vc]];
-                    free_bm     = free_bm | (64'd1 << t_slab[vc]);
-                    t_slab[vc]  = ps;
-                    t_idx[vc]   = 15;
-                    q_cnt[vc]   = q_cnt[vc] - 1;
+                    BarbellNodeId old_hb = h_bk[wctx];
+                    do_next_upd = True; upd_next_id = old_hb;  upd_next_v = cand_nn;
+                    do_prev_upd = True; upd_prev_id = cand_nn; upd_prev_v = old_hb;
+                    h_bk[wctx]  = cand_nn;
+                    h_cnt[wctx] = h_cnt[wctx] + 1;
+                end
+            end else if ((t_cnt[wctx] < t_cap) && can_alloc_nn) begin
+                if (fn_bump < 1024) fn_bump = fn_bump + 1;
+                else begin fn_head = fn_head + 1; fn_qcnt = fn_qcnt - 1; end
+                do_data_upd = True;
+                upd_data_id = cand_nn;
+                upd_data_pg = wpage;
+                if (t_cnt[wctx] == 0) begin
+                    t_fr[wctx]  = cand_nn;
+                    t_bk[wctx]  = cand_nn;
+                    t_cnt[wctx] = 1;
+                end else begin
+                    BarbellNodeId old_tb = t_bk[wctx];
+                    do_next_upd = True; upd_next_id = old_tb;  upd_next_v = cand_nn;
+                    do_prev_upd = True; upd_prev_id = cand_nn; upd_prev_v = old_tb;
+                    t_bk[wctx]  = cand_nn;
+                    t_cnt[wctx] = t_cnt[wctx] + 1;
+                end
+            end else if (t_cnt[wctx] >= 2) begin
+                // O(1) in-place Tail-Window slide: recycle oldest tail node t_fr[wctx] -> new t_bk[wctx]!
+                BarbellNodeId old_tf = t_fr[wctx];
+                BarbellNodeId new_tf = node_next_rf.sub(old_tf);
+                BarbellNodeId old_tb = t_bk[wctx];
+                do_data_upd = True; upd_data_id = old_tf; upd_data_pg = wpage;
+                do_next_upd = True; upd_next_id = old_tb; upd_next_v  = old_tf;
+                do_prev_upd = True; upd_prev_id = old_tf; upd_prev_v  = old_tb;
+                t_fr[wctx]  = new_tf;
+                t_bk[wctx]  = old_tf;
+                m_cnt[wctx] = m_cnt[wctx] + 1;
+            end else if (t_cnt[wctx] == 1) begin
+                BarbellNodeId only_tf = t_fr[wctx];
+                do_data_upd = True; upd_data_id = only_tf; upd_data_pg = wpage;
+                m_cnt[wctx] = m_cnt[wctx] + 1;
+            end
+        end else if (pend_cnt != 0 && can_alloc_nn) begin
+            if (!ctx_valid[pend_ctx][2] || m_cnt[pend_ctx] == 0
+                || (pend_bwd && t_cnt[pend_ctx] == 0)) begin
+                pend_cnt = 0;
+            end else begin
+                if (fn_bump < 1024) fn_bump = fn_bump + 1;
+                else begin fn_head = fn_head + 1; fn_qcnt = fn_qcnt - 1; end
+                PageHandle lpg = pend_links[pend_idx];
+                do_data_upd = True;
+                upd_data_id = cand_nn;
+                upd_data_pg = lpg;
+                if (!pend_bwd) begin
+                    // Forward refill: append lpg to Head Window h_bk[pend_ctx]
+                    if (h_cnt[pend_ctx] == 0) begin
+                        h_fr[pend_ctx]  = cand_nn;
+                        h_bk[pend_ctx]  = cand_nn;
+                        h_cnt[pend_ctx] = 1;
+                    end else begin
+                        BarbellNodeId old_hb = h_bk[pend_ctx];
+                        do_next_upd = True; upd_next_id = old_hb;  upd_next_v = cand_nn;
+                        do_prev_upd = True; upd_prev_id = cand_nn; upd_prev_v = old_hb;
+                        h_bk[pend_ctx]  = cand_nn;
+                        h_cnt[pend_ctx] = h_cnt[pend_ctx] + 1;
+                    end
+                end else begin
+                    // Backward refill: prepend lpg to Tail Window t_fr[pend_ctx]
+                    if (t_cnt[pend_ctx] == 0) begin
+                        t_fr[pend_ctx]  = cand_nn;
+                        t_bk[pend_ctx]  = cand_nn;
+                        t_cnt[pend_ctx] = 1;
+                    end else begin
+                        BarbellNodeId old_tf = t_fr[pend_ctx];
+                        do_next_upd = True; upd_next_id = cand_nn; upd_next_v = old_tf;
+                        do_prev_upd = True; upd_prev_id = old_tf;  upd_prev_v = cand_nn;
+                        t_fr[pend_ctx]  = cand_nn;
+                        t_cnt[pend_ctx] = t_cnt[pend_ctx] + 1;
+                    end
+                end
+                m_cnt[pend_ctx] = m_cnt[pend_ctx] - 1;
+                if (pend_cnt == 1 || m_cnt[pend_ctx] == 0) begin
+                    pend_cnt = 0;
+                    pend_idx = 0;
+                end else begin
+                    pend_cnt = pend_cnt - 1;
+                    pend_idx = pend_idx + 1;
+                end
+            end
+        end else if (!rg_fb_inflight && pend_cnt == 0
+                     &&& m_splice_ctx matches tagged Valid .sctx) begin
+            // O(1) Splice: mid_cnt[sctx] == 0 && t_cnt[sctx] > 0 -> merge Tail onto Head Window!
+            if (m_cnt[sctx] == 0 && t_cnt[sctx] != 0) begin
+                if (h_cnt[sctx] == 0) begin
+                    h_fr[sctx]  = t_fr[sctx];
+                    h_bk[sctx]  = t_bk[sctx];
+                    h_cnt[sctx] = t_cnt[sctx];
+                    t_cnt[sctx] = 0;
+                end else begin
+                    BarbellNodeId old_hb = h_bk[sctx];
+                    BarbellNodeId old_tf = t_fr[sctx];
+                    do_next_upd = True; upd_next_id = old_hb; upd_next_v = old_tf;
+                    do_prev_upd = True; upd_prev_id = old_tf; upd_prev_v = old_hb;
+                    h_bk[sctx]  = t_bk[sctx];
+                    h_cnt[sctx] = h_cnt[sctx] + t_cnt[sctx];
+                    t_cnt[sctx] = 0;
                 end
             end
         end
 
-        // 6. Reader FIFO pop from front of active read context
-        if (rw_q_read_pop.wget matches tagged Valid .pctx) begin
-            if (q_cnt[pctx] != 0) begin
-                if (h_idx[pctx] < 15) begin
-                    h_idx[pctx] = h_idx[pctx] + 1;
-                    q_cnt[pctx] = q_cnt[pctx] - 1;
-                end else if (q_cnt[pctx] >= 2) begin
-                    IoSlabId cur_hs = h_slab[pctx];
-                    IoSlabId nxt_hs = nxt_snext[cur_hs];
-                    free_bm         = free_bm | (64'd1 << cur_hs);
-                    h_slab[pctx]    = nxt_hs;
-                    h_idx[pctx]     = 0;
-                    q_cnt[pctx]     = q_cnt[pctx] - 1;
-                end else begin
-                    free_bm     = free_bm | (64'd1 << h_slab[pctx]);
-                    has_s[pctx] = False;
-                    h_idx[pctx] = 0;
-                    t_idx[pctx] = 0;
-                    q_cnt[pctx] = 0;
-                end
-            end
-        end
+        if (do_data_upd) node_data_rf.upd(upd_data_id, upd_data_pg);
+        if (do_next_upd) node_next_rf.upd(upd_next_id, upd_next_v);
+        if (do_prev_upd) node_prev_rf.upd(upd_prev_id, upd_prev_v);
 
-        rg_slab_free <= free_bm;
-        writeVReg(slab_next,     nxt_snext);
-        writeVReg(slab_prev,     nxt_sprev);
-        writeVReg(ctx_has_slab,  has_s);
-        writeVReg(ctx_head_slab, h_slab);
-        writeVReg(ctx_head_idx,  h_idx);
-        writeVReg(ctx_tail_slab, t_slab);
-        writeVReg(ctx_tail_idx,  t_idx);
-        writeVReg(ctx_q_cnt,     q_cnt);
-        writeVReg(ctx_q_spilled, q_sp);
-        writeVReg(ctx_undo_cnt,  u_cnt);
+        rg_fn_bump       <= fn_bump;
+        rg_fn_head       <= fn_head;
+        rg_fn_tail       <= fn_tail;
+        rg_fn_qcnt       <= fn_qcnt;
+        rg_defer_free    <= nxt_defer;
+        rg_fb_pend_cnt   <= pend_cnt;
+        rg_fb_pend_idx   <= pend_idx;
+        rg_fb_pend_ctx   <= pend_ctx;
+        rg_fb_pend_bwd   <= pend_bwd;
+        rg_fb_pend_links <= pend_links;
+
+        writeVReg(ctx_h_front, h_fr);
+        writeVReg(ctx_h_back,  h_bk);
+        writeVReg(ctx_h_cnt,   h_cnt);
+        writeVReg(ctx_mid_cnt, m_cnt);
+        writeVReg(ctx_t_front, t_fr);
+        writeVReg(ctx_t_back,  t_bk);
+        writeVReg(ctx_t_cnt,   t_cnt);
     endrule
 
     // ========================================================================
-    // Rule 2: Ingest, Context Input Config, Eviction Tracking & OoO Tail-Drop
+    // Rule 1b: Background 4-Page Forward & Backward Footer-Batch Walker
+    //   - Strictly Client -> Donor -> Client (0 d2d relay!)
     // ========================================================================
+    Bool rewind_quiescent = rg_ooo_tail_drop_en && rg_can_rewind
+                         && (rg_in_order_demand || rg_reg_mode_pressure)
+                         && rg_vsc_status.local_sram_below_reserve
+                         && (!rg_fifo_reservations || rg_shared_write == rg_shared_reserved)
+                         && !in_beat_q.notEmpty
+                         && !vsc_wr_q.notEmpty
+                         && !vsc_lseal_q.notEmpty;
+
+    FifoCtxIdx fb_rctx = rg_active_read_ctx;
+    FifoCtxIdx fb_vctx = fromMaybe(0, rg_vic_idx);
+
+    Bool want_fwd_fb = isValid(rg_output_owner)
+                    && !isValid(rw_cfg_output.wget)
+                    && !pw_ack_end_beat
+                    && (ctx_mid_cnt[fb_rctx] != 0)
+                    && (ctx_h_cnt[fb_rctx] < 512)
+                    && (avail_free_nodes >= 8);
+
+    Bool want_bwd_fb = rewind_quiescent
+                    && isValid(rg_vic_idx)
+                    && ctx_valid[fb_vctx][0]
+                    && (ctx_mid_cnt[fb_vctx] != 0)
+                    && (ctx_t_cnt[fb_vctx] != 0)
+                    && (ctx_t_cnt[fb_vctx] < 32)
+                    && (avail_free_nodes >= 8);
+
+    rule step_fb_walker (vsc_fb_rsp_q.notEmpty
+                         || (!rg_fb_inflight && rg_fb_pend_cnt == 0 && vsc_fb_req_q.notFull
+                             && (want_fwd_fb || want_bwd_fb)));
+        if (vsc_fb_rsp_q.notEmpty) begin
+            IoFooterBatchRsp brsp = unpack(vsc_fb_rsp_q.first);
+            if (!rg_fb_inflight) begin
+                vsc_fb_rsp_q.deq;
+            end else if (rg_fb_pend_cnt == 0) begin
+                vsc_fb_rsp_q.deq;
+                rg_fb_inflight <= False;
+                if (brsp.start_page == rg_fb_anchor && brsp.is_bwd == rg_fb_is_bwd && brsp.count != 0)
+                    rw_bb_fb_load.wset(tuple3(rg_fb_ctx, rg_fb_is_bwd, brsp));
+            end
+        end else if (!rg_fb_inflight && rg_fb_pend_cnt == 0 && vsc_fb_req_q.notFull) begin
+            Bool do_bwd = want_bwd_fb && (!want_fwd_fb || rg_fb_rr);
+            if (do_bwd) begin
+                PageHandle anc = node_data_rf.sub(ctx_t_front[fb_vctx]);
+                UInt#(24) rem_m = ctx_mid_cnt[fb_vctx];
+                UInt#(24) h_n   = (rem_m >= 4) ? 4 : rem_m;
+                UInt#(2)  hm1   = truncate(h_n - 1);
+                vsc_fb_req_q.enq(pack(IoFooterBatchReq {
+                    start_page: anc, is_bwd: True, hops_m1: hm1
+                }));
+                rg_fb_inflight <= True;
+                rg_fb_ctx      <= fb_vctx;
+                rg_fb_is_bwd   <= True;
+                rg_fb_anchor   <= anc;
+                rg_fb_rr       <= False;
+            end else if (want_fwd_fb) begin
+                PageHandle cur_rpg = rg_read_page_loaded ? rg_read_page : selCtxPage(readVReg(ctx_head_page), fb_rctx);
+                PageHandle anc = (ctx_h_cnt[fb_rctx] != 0)
+                    ? node_data_rf.sub(ctx_h_back[fb_rctx])
+                    : cur_rpg;
+                UInt#(24) rem_m = ctx_mid_cnt[fb_rctx];
+                UInt#(24) h_n   = (rem_m >= 4) ? 4 : rem_m;
+                UInt#(2)  hm1   = truncate(h_n - 1);
+                vsc_fb_req_q.enq(pack(IoFooterBatchReq {
+                    start_page: anc, is_bwd: False, hops_m1: hm1
+                }));
+                rg_fb_inflight <= True;
+                rg_fb_ctx      <= fb_rctx;
+                rg_fb_is_bwd   <= False;
+                rg_fb_anchor   <= anc;
+                rg_fb_rr       <= True;
+            end
+        end
+    endrule
+
+    // ========================================================================
+    // Rule 2: Ingest, Context Input Config, In-Band prev_ref & OoO Tail-Drop
+    // ========================================================================
+    Bool bwd_refill_busy = (rg_fb_inflight && rg_fb_is_bwd) || (rg_fb_pend_cnt != 0 && rg_fb_pend_bwd);
+
     rule step_ingest_and_drop (isValid(rw_cfg_input.wget)
-                               || evicted_vp_q.notEmpty
-                               || (!rg_shared_closed && in_beat_q.notEmpty)
+                               || (!rg_shared_closed && in_beat_q.notEmpty && !bwd_refill_busy)
                                || (rg_ooo_tail_drop_en && rg_can_rewind && isValid(rg_vic_idx)
                                    && rg_vsc_status.local_sram_below_reserve));
         UInt#(32) inc_write    = 0;
@@ -464,33 +723,20 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
             end else if (has_free) begin
                 for (Integer i = 0; i < valueOf(MAX_FIFO_CONTEXTS); i = i + 1) begin
                     if (zx == fromInteger(i)) begin
-                        ctx_valid[i][1]     <= True;
-                        ctx_sid[i]          <= owner.sid;
-                        ctx_tail_off[i]     <= 0;
-                        ctx_tiles[i]        <= 0;
-                        ctx_has_page[i]     <= False;
-                        ctx_head_is_sram[i] <= False;
-                        ctx_tail_is_sram[i] <= False;
-                        ctx_closed[i]       <= False;
+                        ctx_valid[i][1] <= True;
+                        ctx_sid[i]      <= owner.sid;
+                        ctx_tail_off[i] <= 0;
+                        ctx_tiles[i]    <= 0;
+                        ctx_has_page[i] <= False;
+                        ctx_closed[i]   <= False;
                     end
                 end
-                rw_q_init_ctx.wset(zx);
+                rw_bb_init_ctx.wset(zx);
                 rg_active_write_ctx <= zx;
             end
             rg_input_owner   <= tagged Valid owner;
             rg_shared_closed <= False;
-        end else if (evicted_vp_q.notEmpty) begin
-            PageHandle ev_pg = evicted_vp_q.first;
-            evicted_vp_q.deq;
-            for (Integer i = 0; i < valueOf(MAX_FIFO_CONTEXTS); i = i + 1) begin
-                if (ctx_valid[i][1] && ctx_has_page[i]) begin
-                    if (ctx_head_page[i] == ev_pg)
-                        ctx_head_is_sram[i] <= False;
-                    if (ctx_tail_page[i] == ev_pg)
-                        ctx_tail_is_sram[i] <= False;
-                end
-            end
-        end else if (!rg_shared_closed && in_beat_q.notEmpty) begin
+        end else if (!rg_shared_closed && in_beat_q.notEmpty && !bwd_refill_busy) begin
             ChannelMessage cm = unpack(in_beat_q.first);
             FifoCtxIdx wctx = rg_active_write_ctx;
             if (cm.body matches tagged Tag_EndToken) begin
@@ -526,47 +772,23 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                 Bool need_new_pg = (woff == 0);
                 Bool need_link   = need_new_pg && ctx_has_page[wctx];
                 Bool pg_avail    = !need_new_pg || (rg_ready_cnt[0] > 0);
+                Bool node_avail  = !need_link || (avail_free_nodes != 0) || (ctx_t_cnt[wctx] != 0);
                 Bool q_avail     = vsc_wr_q.notFull && (!need_link || vsc_lseal_q.notFull);
 
-                if (pg_avail && q_avail) begin
+                if (pg_avail && node_avail && q_avail) begin
                     in_beat_q.deq;
-                    let {rdy_pg, rdy_sram} = ready_pages_buf[rg_ready_head];
+                    let {rdy_pg, .*} = ready_pages_buf[rg_ready_head];
                     PageHandle prev_tail_pg = selCtxPage(readVReg(ctx_tail_page), wctx);
                     PageHandle wpage = need_new_pg ? rdy_pg : prev_tail_pg;
-                    Bool wsram       = need_new_pg ? rdy_sram : ctx_tail_is_sram[wctx];
 
                     if (need_new_pg) begin
                         rg_ready_head   <= rg_ready_head + 1;
                         rg_ready_cnt[0] <= rg_ready_cnt[0] - 1;
                         if (need_link) begin
-                            PageHandle prev_pg = prev_tail_pg;
-                            Bool prev_sram     = ctx_tail_is_sram[wctx];
-                            UInt#(16) w_spilled = ctx_q_spilled[wctx];
-                            Bool w_has_slab     = ctx_has_slab[wctx];
-                            UInt#(4) w_tidx     = ctx_tail_idx[wctx];
-                            Maybe#(IoSlabId) m_free_slab = firstFreeSlabHelper(rg_slab_free);
-
-                            if (w_spilled == 0 && w_has_slab && w_tidx < 15) begin
-                                UInt#(4) n_tidx = w_tidx + 1;
-                                q_data_rf.upd({ ctx_tail_slab[wctx], pack(n_tidx) }, tuple2(wpage, wsram));
-                                rw_q_push.wset(tuple3(wctx, False, 0));
-                            end else if (w_spilled == 0 && (!w_has_slab || w_tidx == 15)
-                                         &&& m_free_slab matches tagged Valid .ns) begin
-                                q_data_rf.upd({ ns, 4'd0 }, tuple2(wpage, wsram));
-                                rw_q_push.wset(tuple3(wctx, True, ns));
-                            end else begin
-                                if (wsram) begin
-                                    Bit#(7) s7 = truncate(pack(wpage.vp));
-                                    ooo_prev_sram.upd(s7, tuple2(prev_pg, prev_sram));
-                                end
-                                Bit#(5) uidx = pack(w_spilled)[4:0];
-                                ctx_spill_undo_rf.upd({ wctx, uidx }, tuple2(prev_pg, prev_sram));
-                                rw_q_spill_push.wset(wctx);
-                            end
-
+                            rw_bb_push.wset(tuple2(wctx, wpage));
                             do_lseal_enq = True;
                             lseal_bits   = pack(VSCIOLinkSealReq {
-                                page:          prev_pg,
+                                page:          prev_tail_pg,
                                 idx:           7,
                                 next_page:     tagged Valid wpage,
                                 terminal_none: False,
@@ -575,25 +797,25 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                         end
                     end
 
+                    // Zero-bit piggyback: on Tile 0 (woff == 0) of a linked page, carry prev_tail_pg
+                    // in next_page so Local/Donor PhysicalTileBankServer records bank_prev_rf[wpage]!
                     PMUTaggedTile ptt = PMUTaggedTile { t: t_val, st: st_val, t_st: tst_val, et: 0 };
                     vsc_wr_q.enq(pack(VSCIOWriteReq {
                         slot:          PageSlotId { page: wpage, offset: woff },
                         tile:          ptt,
                         page_complete: (woff == 7),
                         terminal_none: False,
-                        next_page:     tagged Invalid
+                        next_page:     need_link ? tagged Valid prev_tail_pg : tagged Invalid
                     }));
 
                     for (Integer i = 0; i < valueOf(MAX_FIFO_CONTEXTS); i = i + 1) begin
                         if (wctx == fromInteger(i)) begin
                             if (need_new_pg) begin
                                 if (!ctx_has_page[i]) begin
-                                    ctx_head_page[i]    <= wpage;
-                                    ctx_head_is_sram[i] <= wsram;
-                                    ctx_has_page[i]     <= True;
+                                    ctx_head_page[i] <= wpage;
+                                    ctx_has_page[i]  <= True;
                                 end
-                                ctx_tail_page[i]    <= wpage;
-                                ctx_tail_is_sram[i] <= wsram;
+                                ctx_tail_page[i] <= wpage;
                             end
                             ctx_tail_off[i] <= woff + 1;
                             ctx_tiles[i]    <= ctx_tiles[i] + 1;
@@ -615,6 +837,8 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                      && !in_beat_q.notEmpty
                      && !ooo_dropped_q.notEmpty
                      && drop_free_q.notFull
+                     && !isValid(rg_defer_free)
+                     && !(rg_fb_pend_cnt != 0 && rg_fb_pend_bwd)
                      && isValid(rg_vic_idx)) begin
             FifoCtxIdx vc = fromMaybe(0, rg_vic_idx);
             UInt#(32) vc_tiles = selCtxTiles(readVReg(ctx_tiles), vc);
@@ -624,27 +848,25 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                 && ctx_has_page[vc] && (vc_tiles > 0);
 
             if (vic_still_ok) begin
-                PageHandle wpage    = selCtxPage(readVReg(ctx_tail_page), vc);
-                Bool wsram          = ctx_tail_is_sram[vc];
-                UInt#(16) drop_t    = (ctx_tail_off[vc] == 0) ? 8 : unpack(zeroExtend(ctx_tail_off[vc]));
-                Bool only_page      = (vc_tiles <= zeroExtend(drop_t));
-                UInt#(16) v_spilled = ctx_q_spilled[vc];
-                UInt#(11) v_qcnt    = ctx_q_cnt[vc];
+                PageHandle wpage  = selCtxPage(readVReg(ctx_tail_page), vc);
+                UInt#(16)  drop_t = (ctx_tail_off[vc] == 0) ? 8 : unpack(zeroExtend(ctx_tail_off[vc]));
+                Bool only_page    = (vc_tiles <= zeroExtend(drop_t));
+                UInt#(11) v_tcnt  = ctx_t_cnt[vc];
+                UInt#(24) v_mcnt  = ctx_mid_cnt[vc];
+                UInt#(11) v_hcnt  = ctx_h_cnt[vc];
 
-                IoSlabId cur_ts = ctx_tail_slab[vc];
-                UInt#(4) cur_ti = ctx_tail_idx[vc];
-                IoSlabSlot prev_q_slot = (cur_ti > 0)
-                    ? { cur_ts, pack(cur_ti - 1) }
-                    : { slab_prev[cur_ts], 4'd15 };
-                let {q_prev_pg,    q_prev_sr}    = q_data_rf.sub(prev_q_slot);
-                Bit#(7) s7                       = truncate(pack(wpage.vp));
-                let {sram_prev_pg, sram_prev_sr} = ooo_prev_sram.sub(s7);
-                Bit#(5) uidx                     = pack(v_spilled - 1)[4:0];
-                let {undo_prev_pg, undo_prev_sr} = ctx_spill_undo_rf.sub({ vc, uidx });
+                // Single shared LUTRAM read for predecessor PageHandle across Tail / Head Windows
+                BarbellNodeId back_id   = (v_tcnt != 0) ? ctx_t_back[vc] : ctx_h_back[vc];
+                BarbellNodeId prev_id   = node_prev_rf.sub(back_id);
+                BarbellNodeId lookup_id = (v_tcnt == 1) ? ctx_h_back[vc] : prev_id;
+                PageHandle cand_prev_pg = node_data_rf.sub(lookup_id);
 
+                // When v_mcnt > 0, keep at least 1 anchor node in Tail Window (v_tcnt >= 2 to pop)
+                // so step_fb_walker always has t_front[vc] to fetch 4-page prev_ref batches!
                 Bool can_rewind_pg = only_page
-                                  || (v_spilled == 0 && v_qcnt != 0)
-                                  || (v_spilled > 0 && (wsram || ctx_undo_cnt[vc] > 0));
+                                  || (v_tcnt >= 2)
+                                  || (v_tcnt == 1 && v_mcnt == 0)
+                                  || (v_tcnt == 0 && v_mcnt == 0 && v_hcnt != 0);
 
                 if (can_rewind_pg) begin
                     if (!ctx_closed[vc] && ctx_tail_off[vc] != 0) begin
@@ -654,40 +876,28 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                     end
 
                     PageHandle prev_pg = unpack(0);
-                    Bool       prev_sr = False;
                     if (!only_page) begin
-                        if (v_spilled == 0) begin
-                            if (v_qcnt == 1) begin
-                                prev_pg = selCtxPage(readVReg(ctx_head_page), vc);
-                                prev_sr = ctx_head_is_sram[vc];
-                            end else begin
-                                prev_pg = q_prev_pg;
-                                prev_sr = q_prev_sr;
-                            end
-                        end else if (wsram) begin
-                            prev_pg = sram_prev_pg;
-                            prev_sr = sram_prev_sr;
+                        if (v_tcnt >= 2) begin
+                            prev_pg = cand_prev_pg;
+                        end else if (v_tcnt == 1) begin
+                            prev_pg = (v_hcnt != 0) ? cand_prev_pg : selCtxPage(readVReg(ctx_head_page), vc);
                         end else begin
-                            prev_pg = undo_prev_pg;
-                            prev_sr = undo_prev_sr;
+                            prev_pg = (v_hcnt >= 2) ? cand_prev_pg : selCtxPage(readVReg(ctx_head_page), vc);
                         end
                     end
 
-                    rw_q_drop_pop.wset(tuple2(vc, only_page));
+                    rw_bb_drop_pop.wset(tuple2(vc, only_page));
                     drop_free_q.enq(wpage);
                     ooo_dropped_q.enq(tuple2(ctx_sid[vc], drop_t));
                     rw_drop_release.wset(drop_t);
                     for (Integer i = 0; i < valueOf(MAX_FIFO_CONTEXTS); i = i + 1) begin
                         if (vc == fromInteger(i)) begin
                             if (only_page) begin
-                                ctx_has_page[i]     <= False;
-                                ctx_tiles[i]        <= 0;
-                                ctx_head_is_sram[i] <= False;
-                                ctx_tail_is_sram[i] <= False;
+                                ctx_has_page[i] <= False;
+                                ctx_tiles[i]    <= 0;
                             end else begin
-                                ctx_tail_page[i]    <= prev_pg;
-                                ctx_tail_is_sram[i] <= prev_sr;
-                                ctx_tiles[i]        <= ctx_tiles[i] - zeroExtend(drop_t);
+                                ctx_tail_page[i] <= prev_pg;
+                                ctx_tiles[i]     <= ctx_tiles[i] - zeroExtend(drop_t);
                             end
                             ctx_tail_off[i] <= 0;
                             ctx_closed[i]   <= False;
@@ -705,7 +915,7 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
     endrule
 
     // ========================================================================
-    // Rule 3: Output Config, Read Issue (Tagless Deque + Refill) & Retire
+    // Rule 3: Output Config, Read Issue (32-Slot ROB + Barbell Head) & Retire
     // ========================================================================
     rule step_read_and_retire (isValid(rw_cfg_output.wget)
                                || page_free_after_rel_q.notEmpty
@@ -769,7 +979,7 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                     do_ret_free = True;
                     ret_free_pg = selCtxPage(readVReg(ctx_tail_page), rctx);
                 end
-                rw_q_read_close.wset(rctx);
+                rw_bb_read_close.wset(rctx);
                 for (Integer i = 0; i < valueOf(MAX_FIFO_CONTEXTS); i = i + 1) begin
                     if (rctx == fromInteger(i))
                         ctx_valid[i][0] <= False;
@@ -779,10 +989,10 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                 eff_fetched_next = tagged Invalid;
                 eff_ftr_wait     = False;
             end else if (isValid(rg_output_owner)) begin
-                // 3. Issue ordered CH_IO reads & pop cross-page transitions from tagless deque
+                // 3. Issue ordered 32-slot ROB CH_IO reads & pop cross-page transitions from Barbell Head Window
                 UInt#(32) rctx_tiles = selCtxTiles(readVReg(ctx_tiles), rctx);
-                Bool q_has_next      = (ctx_q_cnt[rctx] != 0);
-                let {q_nxt_pg, .*}   = q_data_rf.sub({ ctx_head_slab[rctx], pack(ctx_head_idx[rctx]) });
+                Bool q_has_next      = (ctx_h_cnt[rctx] != 0);
+                PageHandle q_nxt_pg  = node_data_rf.sub(ctx_h_front[rctx]);
                 Bool has_nxt_pg      = q_has_next || isValid(eff_fetched_next);
                 PageHandle nxt_pg    = q_has_next ? q_nxt_pg : fromMaybe(unpack(0), eff_fetched_next);
 
@@ -804,20 +1014,21 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                         rg_read_need_next <= True;
                     end
                 end else if (rg_chain_inflight) begin
-                    // Waiting for donor-side chained burst final beat
+                    // Waiting for chained burst completion
                 end else if (rg_read_need_next) begin
                     if (rg_read_issued < rctx_tiles) begin
                         if (has_nxt_pg && page_free_after_rel_q.notFull) begin
                             do_pfrel_enq      = True;
                             pfrel_val         = tuple2(rg_read_issued, cur_pg);
                             if (q_has_next)
-                                rw_q_read_pop.wset(rctx);
+                                rw_bb_read_pop.wset(rctx);
                             rg_read_page      <= nxt_pg;
                             rg_read_off       <= 0;
                             rg_read_need_next <= False;
                             eff_fetched_next   = tagged Invalid;
                             eff_ftr_wait       = False;
-                        end else if (!has_nxt_pg && !eff_ftr_wait && vsc_ftr_req_q.notFull) begin
+                        end else if (!has_nxt_pg && ctx_mid_cnt[rctx] == 0 && ctx_t_cnt[rctx] == 0
+                                     && !eff_ftr_wait && vsc_ftr_req_q.notFull) begin
                             vsc_ftr_req_q.enq(cur_pg);
                             eff_ftr_wait = True;
                         end
@@ -829,50 +1040,18 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                         eff_ftr_wait       = False;
                     end
                 end else if ((rg_read_issued < rctx_tiles)
-                             && (rg_read_off == 0)
-                             && !isLocalPageHandle(cur_pg, rg_ox, rg_oy)
-                             && !has_nxt_pg
-                             && (ctx_closed[rctx] ? ((rctx_tiles - rg_read_issued) >= 8)
-                                                  : (rctx_tiles >= rg_read_issued + 16))) begin
-                    // Spilled remote overflow (> 1,024 queued pages): donor-side chained burst read
-                    UInt#(32) safe_rem = ctx_closed[rctx]
-                                       ? (rctx_tiles - rg_read_issued)
-                                       : (rctx_tiles - rg_read_issued - 8);
-                    UInt#(32) in_fl    = rg_read_issued - rg_read_released[1];
-                    UInt#(32) free_rob = (in_fl < 32) ? (32 - in_fl) : 0;
-                    if (vsc_chain_rd_req_q.notFull
-                        && !vsc_rd_req_q.notEmpty
-                        && (free_rob >= 24 || (free_rob >= 16 && safe_rem < 24) || (free_rob >= 8 && safe_rem < 16))) begin
-                        UInt#(32) pages_n = min(4, min(safe_rem >> 3, free_rob >> 3));
-                        UInt#(2)  pm1     = truncate(pages_n - 1);
-                        vsc_chain_rd_req_q.enq(tuple3(cur_pg, pm1, True));
-                        rg_read_page        <= cur_pg;
-                        rg_read_page_loaded <= True;
-                        rg_chain_inflight   <= True;
-                    end
-                end else if ((rg_read_issued < rctx_tiles)
                              && ((rg_read_issued - rg_read_released[1]) < 32)
                              && vsc_rd_req_q.notFull) begin
                     vsc_rd_req_q.enq(tuple2(PageSlotId { page: cur_pg, offset: rg_read_off }, False));
                     rg_read_page_loaded <= True;
                     rg_read_issued      <= rg_read_issued + 1;
 
-                    // Early local footer prefetch when spilled (> 1,024 pages) for 0-bubble page hop
-                    if (rg_read_off < 7 && !has_nxt_pg && !eff_ftr_wait
-                        && isLocalPageHandle(cur_pg, rg_ox, rg_oy) && vsc_ftr_req_q.notFull) begin
-                        UInt#(32) cur_pg_end = (rg_read_issued - zeroExtend(unpack(rg_read_off))) + 8;
-                        if (rctx_tiles >= cur_pg_end + 8) begin
-                            vsc_ftr_req_q.enq(cur_pg);
-                            eff_ftr_wait = True;
-                        end
-                    end
-
                     if (rg_read_off == 7) begin
                         if ((rg_read_issued + 1 < rctx_tiles) && has_nxt_pg && page_free_after_rel_q.notFull) begin
                             do_pfrel_enq      = True;
                             pfrel_val         = tuple2(rg_read_issued + 1, cur_pg);
                             if (q_has_next)
-                                rw_q_read_pop.wset(rctx);
+                                rw_bb_read_pop.wset(rctx);
                             rg_read_page      <= nxt_pg;
                             rg_read_off       <= 0;
                             rg_read_need_next <= False;
@@ -913,7 +1092,7 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
     endrule
 
     // ========================================================================
-    // Rule 5: Canonical Reservation & Release Counter Reconciliation
+    // Rule 5: Canonical Unbounded Physical-SRAM Reservation Reconciliation
     // ========================================================================
     (* fire_when_enabled, no_implicit_conditions *)
     rule canon_counters (pw_reserve_frame || pw_ack_data_beat || pw_page_leased
@@ -935,16 +1114,8 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
         UInt#(24) b_tmp = rg_backed_rem + b_add;
         UInt#(24) nxt_backed = (b_tmp > b_sub) ? (b_tmp - b_sub) : 0;
 
-        UInt#(24) r_add = truncate(rel_inc);
-        UInt#(24) r_sub = pw_reserve_frame ? 1 : 0;
-        UInt#(24) max_e = fromInteger(valueOf(FIFO_MAX_ENTRIES));
-        UInt#(24) r_tmp = rg_room_rem + r_add;
-        UInt#(24) r_dec = (r_tmp > r_sub) ? (r_tmp - r_sub) : 0;
-        UInt#(24) nxt_room = (r_dec > max_e) ? max_e : r_dec;
-
         rg_backed_rem  <= nxt_backed;
-        rg_room_rem    <= nxt_room;
-        rg_can_reserve <= (nxt_backed != 0) && (nxt_room != 0);
+        rg_can_reserve <= (nxt_backed != 0);
 
         Bit#(MAX_FIFO_CONTEXTS) vm2 = 0;
         Bit#(MAX_FIFO_CONTEXTS) hpm = 0;
@@ -1103,10 +1274,7 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
         endmethod
 
         method Action notify_evicted_vp(Maybe#(PageHandle) ev_vp);
-            if (ev_vp matches tagged Valid .pg) begin
-                if (evicted_vp_q.notFull)
-                    evicted_vp_q.enq(pg);
-            end
+            noAction;
         endmethod
 
         method Bool can_accept_leased_io_page() = (rg_ready_cnt[1] < 16);
@@ -1138,6 +1306,12 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
         method Bool can_put_io_footer_rsp() = vsc_ftr_rsp_q.notFull;
         method Action put_io_footer_rsp(PageFooterRspBits rsp_bits) if (vsc_ftr_rsp_q.notFull);
             vsc_ftr_rsp_q.enq(rsp_bits);
+        endmethod
+
+        interface footer_batch_req = oooFifofToGet(vsc_fb_req_q);
+        method Bool can_put_io_footer_batch_rsp() = vsc_fb_rsp_q.notFull;
+        method Action put_io_footer_batch_rsp(IoFooterBatchRspBits rsp_bits) if (vsc_fb_rsp_q.notFull);
+            vsc_fb_rsp_q.enq(rsp_bits);
         endmethod
 
         method Bool has_io_rd_req() = vsc_rd_req_q.notEmpty;

@@ -76,6 +76,11 @@ typedef struct {
     VPReference next_ref;
 } BankLinkEntry deriving (Bits, Eq, FShow);
 
+typedef struct {
+    Bit#(24)    gen;
+    VPReference prev_ref;
+} BankPrevEntry deriving (Bits, Eq, FShow);
+
 typedef enum {
     PB_LOCAL_RD  = 2'd0,
     PB_DONOR_RD  = 2'd1,
@@ -265,6 +270,8 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
     RegFile#(BankHandle, Bit#(24))      alloc_gen_rf         <- mkRegFileFull;
     RegFile#(BankHandle, BankProgEntry) bank_prog_rf         <- mkRegFileFull;
     RegFile#(BankHandle, BankLinkEntry) bank_link_rf         <- mkRegFileFull;
+    Reg#(Bit#(SETS))                    rg_prev_init_bmap    <- mkConfigReg(0);
+    RegFile#(Bit#(SETS_LOG), BankPrevEntry) bank_prev_rf     <- mkRegFileFull;
     Reg#(Bit#(24))                      rg_alloc_epoch       <- mkReg(24'd1);
 
     // O(1) 8-rank bitmap eviction directory over 128 on-chip SRAM sets (0 multi-cycle patches!)
@@ -305,6 +312,8 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
     Reg#(UInt#(3))                                     rg_l_rsp_cnt[2]   <- mkCReg(2, 0);
     FIFOF#(Tuple2#(BankHandle, Bool))                  l_ftr_req_q       <- mkUGSizedFIFOF(4);
     FIFOF#(Tuple3#(BankHandle, Bool, BankPageFooterBits)) l_ftr_rsp_q    <- mkUGSizedFIFOF(4);
+    FIFOF#(IoFooterBatchReqBits)                       l_fb_req_q        <- mkUGSizedFIFOF(2);
+    FIFOF#(IoFooterBatchRspBits)                       l_fb_rsp_q        <- mkUGSizedFIFOF(2);
     FIFOF#(BankHandle)                                 evicted_h_q       <- mkUGSizedFIFOF(4);
 
     // PortN (Donor) stages -- demuxed at put_noc_msg so Store / Close / Accum never contend
@@ -318,6 +327,18 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
     Reg#(UInt#(3))                                     rg_n_rep_cnt[2]   <- mkCReg(2, 0);
     FIFOF#(PMUAccumCompletionBits)                     n_accum_ack_q     <- mkUGSizedFIFOF(8);
     FIFOF#(PMUNocBits)                                 donor_ftr_rep_q   <- mkUGSizedFIFOF(2);
+    FIFOF#(PMUNocBits)                                 donor_fb_rep_q    <- mkUGSizedFIFOF(2);
+    RWire#(Tuple5#(PMUCoord, PMUCoord, PageHandle, Bool, UInt#(3))) rw_start_rem_fb <- mkRWire;
+    Reg#(Bool)                                         rg_fb_active      <- mkConfigReg(False);
+    Reg#(Bool)                                         rg_fb_is_local    <- mkReg(False);
+    Reg#(Bool)                                         rg_fb_is_bwd      <- mkReg(False);
+    Reg#(PMUCoord)                                     rg_fb_cli_x       <- mkReg(0);
+    Reg#(PMUCoord)                                     rg_fb_cli_y       <- mkReg(0);
+    Reg#(PageHandle)                                   rg_fb_start_pg    <- mkRegU;
+    Reg#(BankHandle)                                   rg_fb_cur_h       <- mkReg(0);
+    Reg#(UInt#(3))                                     rg_fb_rem         <- mkReg(0);
+    Reg#(UInt#(3))                                     rg_fb_cnt         <- mkReg(0);
+    Reg#(Vector#(4, PageHandle))                       rg_fb_links       <- mkReg(replicate(VPReference { x: 0, y: 0, vp: 0 }));
     Reg#(Bool)                                         rg_leg_active     <- mkReg(False);
     Reg#(FrameOffset)                                  rg_leg_idx        <- mkReg(0);
     Reg#(UInt#(8))                                     rg_leg_left       <- mkReg(0);
@@ -448,6 +469,17 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
             commit_idx:    prog_ok ? pe.commit_idx : 0,
             terminal_none: prog_ok ? pe.terminal_none : False
         };
+    endfunction
+
+    function Tuple2#(Bool, VPReference) readEffectivePrev(BankHandle h);
+        BankHandle sh = clampBankHandle(h);
+        Bool hval = testBankBit(rg_handle_valid_bmap, h);
+        VPMapping m = bank_map.sub(sh);
+        Bit#(24) exp_g = alloc_gen_rf.sub(sh);
+        Bit#(SETS_LOG) s7 = truncate(pack(m.set));
+        BankPrevEntry pe = bank_prev_rf.sub(s7);
+        Bool ok = hval && (m.kind == LOC_ONCHIP) && (rg_prev_init_bmap[s7] == 1'b1) && (pe.gen == exp_g);
+        return tuple2(ok, ok ? pe.prev_ref : VPReference { x: 0, y: 0, vp: 0 });
     endfunction
 
     function Bit#(8) readEffectiveFrameValid(BankHandle h);
@@ -709,7 +741,8 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
         end else if (n_req_data_q.notEmpty) begin
             PMUReqDataMsg rmsg = unpack(n_req_data_q.first);
             BankHandle dh = zeroExtend(pack(rmsg.body.loc.vp));
-            if (!isRemoteFooterPrefetchReq(rmsg.body) && dh < fromInteger(valueOf(LOCAL_BANK_HANDLES))) begin
+            if (!isRemoteFooterPrefetchReq(rmsg.body) && !isRemoteFooterBatchReq(rmsg.body)
+                && dh < fromInteger(valueOf(LOCAL_BANK_HANDLES))) begin
                 has_cand_rd = True;
                 cand_rd_h   = dh;
             end
@@ -855,6 +888,8 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
         Bit#(8)       cfv0 = cpok ? cpe.frame_valid : 8'd0;
         Bool          ctn0 = cpok ? cpe.terminal_none : False;
         Bool          mark_prog = False;
+        Bit#(SETS)    nxt_prev_bmap = rg_prev_init_bmap;
+        Bool          mark_prev = False;
 
         if (sel == 1) begin
             match {.*, .roff, .rtt, .rtn} = fromMaybe(?, rw_rmw_sram_commit.wget);
@@ -900,8 +935,17 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
                         terminal_none: reset_reuse ? lreq.terminal_none : (ctn0 || lreq.terminal_none),
                         frame_valid: base_fv | (8'd1 << lreq.offset)
                     });
-                    if (isValid(lreq.next_page) || lreq.terminal_none || reset_reuse)
-                        rw_inband_link.wset(tuple3(cand_h, lreq.offset, lreq.next_page));
+                    if (isValid(lreq.next_page) || lreq.terminal_none || reset_reuse) begin
+                        Bool is_prev_piggy = (lreq.offset == 0) && !lreq.terminal_none && isValid(lreq.next_page);
+                        if (is_prev_piggy) begin
+                            Bit#(SETS_LOG) ps7 = truncate(pack(cm.set));
+                            bank_prev_rf.upd(ps7, BankPrevEntry { gen: ceg, prev_ref: fromMaybe(?, lreq.next_page) });
+                            nxt_prev_bmap[ps7] = 1'b1;
+                            mark_prev = True;
+                        end
+                        if ((!is_prev_piggy && isValid(lreq.next_page)) || lreq.terminal_none || reset_reuse)
+                            rw_inband_link.wset(tuple3(cand_h, lreq.offset, is_prev_piggy ? tagged Invalid : lreq.next_page));
+                    end
                     if ((lreq.page_complete || lreq.offset == 7) && lreq.evict_pri < 7)
                         rw_ec_insert_wr.wset(tuple3(truncate(pack(cm.set)), lreq.evict_pri, cand_h));
                 end else if (cm.kind == LOC_OFFCHIP && !used_oc_a && w_oc_wr_grant) begin
@@ -919,8 +963,17 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
                         terminal_none: reset_reuse ? lreq.terminal_none : (ctn0 || lreq.terminal_none),
                         frame_valid: base_fv | (8'd1 << lreq.offset)
                     });
-                    if (isValid(lreq.next_page) || lreq.terminal_none || reset_reuse)
-                        rw_inband_link.wset(tuple3(cand_h, lreq.offset, lreq.next_page));
+                    if (isValid(lreq.next_page) || lreq.terminal_none || reset_reuse) begin
+                        Bool is_prev_piggy = (lreq.offset == 0) && !lreq.terminal_none && isValid(lreq.next_page);
+                        if (is_prev_piggy) begin
+                            Bit#(SETS_LOG) ps7 = truncate(pack(cm.set));
+                            bank_prev_rf.upd(ps7, BankPrevEntry { gen: ceg, prev_ref: fromMaybe(?, lreq.next_page) });
+                            nxt_prev_bmap[ps7] = 1'b1;
+                            mark_prev = True;
+                        end
+                        if ((!is_prev_piggy && isValid(lreq.next_page)) || lreq.terminal_none || reset_reuse)
+                            rw_inband_link.wset(tuple3(cand_h, lreq.offset, is_prev_piggy ? tagged Invalid : lreq.next_page));
+                    end
                 end
             end
         end else if (sel == 4) begin
@@ -946,8 +999,19 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
                         terminal_none: reset_reuse ? nm.body.eos : (ctn0 || nm.body.eos),
                         frame_valid: base_fv | (8'd1 << idx)
                     });
-                    if (isValid(m_np) || nm.body.eos || reset_reuse)
-                        rw_inband_link.wset(tuple3(cand_h, idx, m_np));
+                    if (isValid(m_np) || nm.body.eos || reset_reuse) begin
+                        Bool is_prev_piggy = False;
+                        if (nm.body.next matches tagged Valid .nl &&& pack(nl.idx) == 3'd7 && idx == 0 && !nm.body.eos)
+                            is_prev_piggy = True;
+                        if (is_prev_piggy) begin
+                            Bit#(SETS_LOG) ps7 = truncate(pack(cm.set));
+                            bank_prev_rf.upd(ps7, BankPrevEntry { gen: ceg, prev_ref: fromMaybe(?, m_np) });
+                            nxt_prev_bmap[ps7] = 1'b1;
+                            mark_prev = True;
+                        end
+                        if ((!is_prev_piggy && isValid(m_np)) || nm.body.eos || reset_reuse)
+                            rw_inband_link.wset(tuple3(cand_h, idx, is_prev_piggy ? tagged Invalid : m_np));
+                    end
                     EvictPri pri = truncate(pack(nm.body.store_rank));
                     if ((nm.body.eos || idx == 7) && pri < 7)
                         rw_ec_insert_wr.wset(tuple3(truncate(pack(cm.set)), pri, cand_h));
@@ -966,8 +1030,19 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
                         terminal_none: reset_reuse ? nm.body.eos : (ctn0 || nm.body.eos),
                         frame_valid: base_fv | (8'd1 << idx)
                     });
-                    if (isValid(m_np) || nm.body.eos || reset_reuse)
-                        rw_inband_link.wset(tuple3(cand_h, idx, m_np));
+                    if (isValid(m_np) || nm.body.eos || reset_reuse) begin
+                        Bool is_prev_piggy = False;
+                        if (nm.body.next matches tagged Valid .nl &&& pack(nl.idx) == 3'd7 && idx == 0 && !nm.body.eos)
+                            is_prev_piggy = True;
+                        if (is_prev_piggy) begin
+                            Bit#(SETS_LOG) ps7 = truncate(pack(cm.set));
+                            bank_prev_rf.upd(ps7, BankPrevEntry { gen: ceg, prev_ref: fromMaybe(?, m_np) });
+                            nxt_prev_bmap[ps7] = 1'b1;
+                            mark_prev = True;
+                        end
+                        if ((!is_prev_piggy && isValid(m_np)) || nm.body.eos || reset_reuse)
+                            rw_inband_link.wset(tuple3(cand_h, idx, is_prev_piggy ? tagged Invalid : m_np));
+                    end
                 end
             end
         end else if (sel == 5) begin
@@ -981,6 +1056,8 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
         end
         if (mark_prog)
             rg_prog_init_bmap <= updBankBit(rg_prog_init_bmap, cand_h, True);
+        if (mark_prev)
+            rg_prev_init_bmap <= nxt_prev_bmap;
     endrule
 
     // ------------------------------------------------------------------------
@@ -1003,6 +1080,7 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
                                                 || isValid(rg_oc_pb_stage)
                                                 || isValid(rg_oc_lat_hold[0])
                                                 || donor_ftr_rep_q.notEmpty
+                                                || donor_fb_rep_q.notEmpty
                                                 || rg_rmw_state[0] == RMW_WAIT_OCWR));
         Bool used_l_rsp  = False;
         Bool used_n_rep  = False;
@@ -1129,11 +1207,17 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
             end
         end
 
-        // 2b. Zero-BRAM donor footer-prefetch reply
-        if (!used_n_rep && donor_ftr_rep_q.notEmpty && n_reply_q.notFull) begin
-            n_reply_q.enq(donor_ftr_rep_q.first);
-            donor_ftr_rep_q.deq;
-            used_n_rep = True;
+        // 2b. Zero-BRAM donor footer-prefetch / 4-page footer-batch reply
+        if (!used_n_rep && n_reply_q.notFull) begin
+            if (donor_ftr_rep_q.notEmpty) begin
+                n_reply_q.enq(donor_ftr_rep_q.first);
+                donor_ftr_rep_q.deq;
+                used_n_rep = True;
+            end else if (donor_fb_rep_q.notEmpty) begin
+                n_reply_q.enq(donor_fb_rep_q.first);
+                donor_fb_rep_q.deq;
+                used_n_rep = True;
+            end
         end
 
         // 3. Complete Off-Chip RMW writeback once oc_wr_grant arrives
@@ -1156,13 +1240,102 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
     endrule
 
     // ------------------------------------------------------------------------
-    // 0-BRAM-Port Local Footer Read Server (Link-TLB Refill)
+    // 0-BRAM-Port Local Footer Read Server & 4-Page Intra-Donor Batch Walker
+    // (Shares 1 unified lookup port across single local footer & 4-hop batch!)
     // ------------------------------------------------------------------------
-    rule exec_local_footer_rd (rg_inited && l_ftr_req_q.notEmpty && l_ftr_rsp_q.notFull);
-        let {h, is_io} = l_ftr_req_q.first;
-        l_ftr_req_q.deq;
-        BankPageFooter ftr = readEffectiveFooter(h);
-        l_ftr_rsp_q.enq(tuple3(h, is_io, pack(ftr)));
+    rule exec_local_and_batch_footer_rd (rg_inited && (rg_fb_active
+                                                       || isValid(rw_start_rem_fb.wget)
+                                                       || (l_ftr_req_q.notEmpty && l_ftr_rsp_q.notFull)
+                                                       || l_fb_req_q.notEmpty));
+        Bool do_single = !rg_fb_active && !isValid(rw_start_rem_fb.wget)
+                      && l_ftr_req_q.notEmpty && l_ftr_rsp_q.notFull;
+        BankHandle fh  = do_single ? tpl_1(l_ftr_req_q.first) : rg_fb_cur_h;
+        BankHandle fsh = clampBankHandle(fh);
+        Bool fh_val    = (fh < fromInteger(valueOf(LOCAL_BANK_HANDLES))) && testBankBit(rg_handle_valid_bmap, fh);
+        VPMapping fm   = bank_map.sub(fsh);
+        Bit#(24) feg   = alloc_gen_rf.sub(fsh);
+        BankProgEntry fpe = bank_prog_rf.sub(fsh);
+        BankLinkEntry fle = bank_link_rf.sub(fsh);
+        Bit#(SETS_LOG) fs7 = truncate(pack(fm.set));
+        BankPrevEntry fprv = bank_prev_rf.sub(fs7);
+
+        Bool prog_ok = fh_val && testBankBit(rg_prog_init_bmap, fh) && (fpe.gen == feg);
+        Bool link_ok = fh_val && testBankBit(rg_link_init_bmap, fh) && (fle.gen == feg);
+        Bool prev_ok = fh_val && (fm.kind == LOC_ONCHIP) && (rg_prev_init_bmap[fs7] == 1'b1) && (fprv.gen == feg);
+        BankPageFooter ftr = BankPageFooter {
+            has_link:      link_ok,
+            next_ref:      link_ok ? fle.next_ref : VPReference { x: 0, y: 0, vp: 0 },
+            link_idx:      link_ok ? fle.link_idx : 0,
+            commit_idx:    prog_ok ? fpe.commit_idx : 0,
+            terminal_none: prog_ok ? fpe.terminal_none : False
+        };
+        VPReference prev_pg = prev_ok ? fprv.prev_ref : VPReference { x: 0, y: 0, vp: 0 };
+
+        if (!rg_fb_active) begin
+            if (rw_start_rem_fb.wget matches tagged Valid {.cx, .cy, .spg, .bwd, .mh}) begin
+                rg_fb_active   <= True;
+                rg_fb_is_local <= False;
+                rg_fb_is_bwd   <= bwd;
+                rg_fb_cli_x    <= cx;
+                rg_fb_cli_y    <= cy;
+                rg_fb_start_pg <= spg;
+                rg_fb_cur_h    <= clampBankHandle(zeroExtend(pack(spg.vp)));
+                rg_fb_rem      <= mh;
+                rg_fb_cnt      <= 0;
+                rg_fb_links    <= replicate(VPReference { x: 0, y: 0, vp: 0 });
+            end else if (do_single) begin
+                let {sh0, is_io} = l_ftr_req_q.first;
+                l_ftr_req_q.deq;
+                l_ftr_rsp_q.enq(tuple3(sh0, is_io, pack(ftr)));
+            end else if (l_fb_req_q.notEmpty) begin
+                IoFooterBatchReq lreq = unpack(l_fb_req_q.first);
+                l_fb_req_q.deq;
+                rg_fb_active   <= True;
+                rg_fb_is_local <= True;
+                rg_fb_is_bwd   <= lreq.is_bwd;
+                rg_fb_cli_x    <= px;
+                rg_fb_cli_y    <= py;
+                rg_fb_start_pg <= lreq.start_page;
+                rg_fb_cur_h    <= pageHandleToBank(lreq.start_page);
+                rg_fb_rem      <= zeroExtend(lreq.hops_m1) + 1;
+                rg_fb_cnt      <= 0;
+                rg_fb_links    <= replicate(VPReference { x: 0, y: 0, vp: 0 });
+            end
+        end else begin
+            Bool step_ok = rg_fb_is_bwd ? prev_ok : link_ok;
+            PageHandle lpg = rg_fb_is_bwd ? prev_pg : ftr.next_ref;
+            Vector#(4, PageHandle) nlinks = rg_fb_links;
+            if (step_ok && rg_fb_cnt < 4)
+                nlinks[rg_fb_cnt] = lpg;
+            UInt#(3) ncnt = (step_ok && rg_fb_cnt < 4) ? (rg_fb_cnt + 1) : rg_fb_cnt;
+            Bool same_pmu = step_ok && (lpg.x == px) && (lpg.y == py);
+            Bool more     = same_pmu && (rg_fb_rem > 1);
+            if (more) begin
+                rg_fb_cur_h <= clampBankHandle(zeroExtend(pack(lpg.vp)));
+                rg_fb_rem   <= rg_fb_rem - 1;
+                rg_fb_cnt   <= ncnt;
+                rg_fb_links <= nlinks;
+            end else begin
+                IoFooterBatchRsp brsp = IoFooterBatchRsp {
+                    start_page: rg_fb_start_pg,
+                    is_bwd:     rg_fb_is_bwd,
+                    count:      ncnt,
+                    links:      nlinks
+                };
+                if (rg_fb_is_local) begin
+                    if (l_fb_rsp_q.notFull) begin
+                        l_fb_rsp_q.enq(pack(brsp));
+                        rg_fb_active <= False;
+                    end
+                end else begin
+                    if (donor_fb_rep_q.notFull) begin
+                        PMUNocMsg rep = encodeRemoteFooterBatchRsp(px, py, rg_fb_cli_x, rg_fb_cli_y, brsp);
+                        donor_fb_rep_q.enq(pack(rep));
+                        rg_fb_active <= False;
+                    end
+                end
+            end
+        end
     endrule
 
     // ------------------------------------------------------------------------
@@ -1255,6 +1428,17 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
                             is_chain_burst: False, chain_is_last: False
                         }));
                     end
+                end
+            end else if (rsel == 2 && !wr_haz && isRemoteFooterBatchReq(dmsg.body)) begin
+                if (!rg_fb_active && donor_fb_rep_q.notFull) begin
+                    n_req_data_q.deq;
+                    PageHandle spg = VPReference { x: px, y: py, vp: dmsg.body.loc.vp };
+                    rw_start_rem_fb.wset(tuple5(
+                        dmsg.hdr.origin_x, dmsg.hdr.origin_y, spg,
+                        decodeRemoteFooterBatchIsBwd(dmsg.body),
+                        decodeRemoteFooterBatchMaxHops(dmsg.body)
+                    ));
+                    rg_n_rep_cnt[1] <= rg_n_rep_cnt[1] + 1;
                 end
             end else if (rsel == 2 && !wr_haz && isRemoteFooterPrefetchReq(dmsg.body)) begin
                 // Speculative lookahead footer prefetch: if handle was already retired/freed (!h_valid),
@@ -1604,6 +1788,16 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
         method Tuple3#(BankHandle, Bool, BankPageFooterBits) peek_footer_rsp() = l_ftr_rsp_q.first;
         method Action ack_footer_rsp() if (l_ftr_rsp_q.notEmpty);
             l_ftr_rsp_q.deq;
+        endmethod
+
+        method Bool can_put_footer_batch_req() = l_fb_req_q.notFull;
+        method Action put_footer_batch_req(IoFooterBatchReqBits req_bits) if (l_fb_req_q.notFull);
+            l_fb_req_q.enq(req_bits);
+        endmethod
+        method Bool has_footer_batch_rsp() = l_fb_rsp_q.notEmpty;
+        method IoFooterBatchRspBits peek_footer_batch_rsp() = l_fb_rsp_q.first;
+        method Action ack_footer_batch_rsp() if (l_fb_rsp_q.notEmpty);
+            l_fb_rsp_q.deq;
         endmethod
 
         method Bool has_evicted_handle() = evicted_h_q.notEmpty;

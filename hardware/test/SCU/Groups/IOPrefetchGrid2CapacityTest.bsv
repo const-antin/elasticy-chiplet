@@ -55,7 +55,6 @@ endmodule
 (* synthesize *)
 module mkIOPrefetchGrid2CapacityTest(Empty);
     staticAssert(valueOf(GRID_N)==2 && valueOf(NUM_SPILL_ENDPOINTS)==28,"grid_n=2 needs 28 PMU endpoints");
-    staticAssert(valueOf(FIFO_MAX_ENTRIES)>28*1024,"logical leases must not cap physical grid capacity");
     Integer n=valueOf(GRID_N);
     function Integer spill_x(Integer e);
         if (e < valueOf(NUM_PMU)) begin

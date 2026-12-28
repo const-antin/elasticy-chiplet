@@ -92,6 +92,22 @@ typedef struct {
 } PageFooterRsp deriving (Bits, Eq, FShow);
 typedef Bit#(SizeOf#(PageFooterRsp)) PageFooterRspBits;
 
+// 4-page intra-donor forward (next_ref) / backward (prev_ref) footer batch
+typedef struct {
+    PageHandle start_page;
+    Bool       is_bwd;
+    UInt#(2)   hops_m1; // 0..3 -> 1..4 intra-donor hops
+} IoFooterBatchReq deriving (Bits, Eq, FShow);
+typedef Bit#(SizeOf#(IoFooterBatchReq)) IoFooterBatchReqBits;
+
+typedef struct {
+    PageHandle             start_page;
+    Bool                   is_bwd;
+    UInt#(3)               count; // 0..4 resolved links in links[0..count-1]
+    Vector#(4, PageHandle) links;
+} IoFooterBatchRsp deriving (Bits, Eq, FShow);
+typedef Bit#(SizeOf#(IoFooterBatchRsp)) IoFooterBatchRspBits;
+
 function PageSlotId makePageSlot(PageHandle p, FrameOffset off);
     return PageSlotId { page: p, offset: off };
 endfunction
@@ -213,6 +229,33 @@ function Bool isRemoteFooterPrefetchReq(MsgReqLoad req);
     return (req.frame_limit == 0 && req.discard_successor);
 endfunction
 
+// 4-page intra-donor forward/backward footer batch request (Client -> Donor):
+//   frame_limit = { 2'b01, 3'b000, hops_m1[1:0], is_bwd }, discard_successor = True.
+function PMUReqDataMsg encodeRemoteFooterBatchReq(PMUCoord ox, PMUCoord oy,
+                                                  IoFooterBatchReq breq);
+    Bit#(8) fl = { 2'b01, 3'b000, pack(breq.hops_m1), pack(breq.is_bwd) };
+    VPStorageLoc loc = VPStorageLoc {
+        x: breq.start_page.x, y: breq.start_page.y, vp: breq.start_page.vp, idx: 1
+    };
+    return PMUReqDataMsg {
+        hdr: mkHdr(ox, oy, breq.start_page.x, breq.start_page.y),
+        body: MsgReqLoad { loc: loc, frame_limit: unpack(fl), discard_successor: True }
+    };
+endfunction
+
+function Bool isRemoteFooterBatchReq(MsgReqLoad req);
+    return (pack(req.frame_limit)[7:6] == 2'b01) && req.discard_successor;
+endfunction
+
+function Bool decodeRemoteFooterBatchIsBwd(MsgReqLoad req);
+    return (pack(req.frame_limit)[0] == 1'b1);
+endfunction
+
+function UInt#(3) decodeRemoteFooterBatchMaxHops(MsgReqLoad req);
+    UInt#(2) hm1 = unpack(pack(req.frame_limit)[2:1]);
+    return zeroExtend(hm1) + 1;
+endfunction
+
 function Bool decodeRemoteFooterReqIsIO(MsgReqLoad req);
     return (pack(req.loc.idx)[0] == 1'b1);
 endfunction
@@ -277,7 +320,48 @@ function PMUNocMsg encodeRemoteFooterPrefetchRsp(PMUCoord donor_x, PMUCoord dono
 endfunction
 
 function Bool isRemoteFooterPrefetchRsp(PMUNocMsg msg);
-    return (msg.is_load && msg.operation == NocClose);
+    return msg.is_load && (msg.operation == NocClose) && (pack(msg.body.store_rank)[1] == 1'b0);
+endfunction
+
+function PMUNocMsg encodeRemoteFooterBatchRsp(PMUCoord donor_x, PMUCoord donor_y,
+                                              PMUCoord cli_x, PMUCoord cli_y,
+                                              IoFooterBatchRsp brsp);
+    Bit#(SizeOf#(Vector#(4, PageHandle))) lbits = pack(brsp.links);
+    PMUTaggedTile payload = unpack(0);
+    payload.t = zeroExtend(lbits);
+    VPStorageLoc loc = VPStorageLoc {
+        x: brsp.start_page.x, y: brsp.start_page.y,
+        vp: brsp.start_page.vp, idx: unpack(pack(brsp.count))
+    };
+    Bit#(4) sr = { 1'b0, pack(brsp.is_bwd), 2'b11 };
+    return PMUNocMsg {
+        hdr: mkHdr(donor_x, donor_y, cli_x, cli_y),
+        operation: NocClose,
+        needs_successor: True,
+        is_load: True,
+        body: MsgStoreLoad {
+            data: payload,
+            loc: loc,
+            next: tagged Invalid,
+            eos: False,
+            store_rank: unpack(sr)
+        }
+    };
+endfunction
+
+function Bool isRemoteFooterBatchRsp(PMUNocMsg msg);
+    return msg.is_load && (msg.operation == NocClose) && (pack(msg.body.store_rank)[1] == 1'b1);
+endfunction
+
+function IoFooterBatchRsp decodeRemoteFooterBatchRsp(PMUNocMsg msg);
+    Bit#(4) sr = pack(msg.body.store_rank);
+    Bit#(SizeOf#(Vector#(4, PageHandle))) lbits = truncate(pack(msg.body.data.t));
+    return IoFooterBatchRsp {
+        start_page: VPReference { x: msg.body.loc.x, y: msg.body.loc.y, vp: msg.body.loc.vp },
+        is_bwd:     (sr[2] == 1'b1),
+        count:      unpack(pack(msg.body.loc.idx)),
+        links:      unpack(lbits)
+    };
 endfunction
 
 // Donor-side chained load reply:
@@ -530,6 +614,12 @@ interface LocalBankServerPortIfc;
     (* always_ready *) method Bool has_footer_rsp();
     (* always_ready *) method Tuple3#(BankHandle, Bool, BankPageFooterBits) peek_footer_rsp();
     method Action ack_footer_rsp();
+    // 0-BRAM-port 4-page local forward/backward footer batch walk for Barbell Deque
+    (* always_ready *) method Bool can_put_footer_batch_req();
+    method Action put_footer_batch_req(IoFooterBatchReqBits req_bits);
+    (* always_ready *) method Bool has_footer_batch_rsp();
+    (* always_ready *) method IoFooterBatchRspBits peek_footer_batch_rsp();
+    method Action ack_footer_batch_rsp();
     // Emits handles lazily evicted LOC_ONCHIP -> LOC_OFFCHIP so VSC updates its local SRAM bitmap
     (* always_ready *) method Bool has_evicted_handle();
     (* always_ready *) method BankHandle peek_evicted_handle();
@@ -559,6 +649,9 @@ interface LocalBankClientPortIfc;
     interface Get#(Tuple2#(BankHandle, Bool))        footer_rd_req;
     (* always_ready *) method Bool can_put_footer_rsp();
     method Action put_footer_rsp(Tuple3#(BankHandle, Bool, BankPageFooterBits) rsp);
+    interface Get#(IoFooterBatchReqBits)             footer_batch_rd_req;
+    (* always_ready *) method Bool can_put_footer_batch_rsp();
+    method Action put_footer_batch_rsp(IoFooterBatchRspBits rsp_bits);
     (* always_ready *)
     method Action notify_evicted_handle(BankHandle ev_h);
 endinterface
@@ -748,6 +841,14 @@ instance Connectable#(LocalBankClientPortIfc, PhysicalTileBankServerIfc);
             cli.put_footer_rsp(srv.portL.peek_footer_rsp());
             srv.portL.ack_footer_rsp();
         endrule
+        rule fwd_footer_batch_req (srv.portL.can_put_footer_batch_req());
+            let breq <- cli.footer_batch_rd_req.get();
+            srv.portL.put_footer_batch_req(breq);
+        endrule
+        rule fwd_footer_batch_rsp (srv.portL.has_footer_batch_rsp() && cli.can_put_footer_batch_rsp());
+            cli.put_footer_batch_rsp(srv.portL.peek_footer_batch_rsp());
+            srv.portL.ack_footer_batch_rsp();
+        endrule
     endmodule
 endinstance
 
@@ -884,6 +985,12 @@ interface VSCIOServerPortIfc;
     (* always_ready *) method Bool has_io_footer_rsp();
     (* always_ready *) method PageFooterRspBits peek_io_footer_rsp();
     method Action ack_io_footer_rsp();
+    // 4-page forward (next_ref) / backward (prev_ref) Barbell footer batch channel
+    (* always_ready *) method Bool can_request_io_footer_batch();
+    method Action request_io_footer_batch(IoFooterBatchReqBits req_bits);
+    (* always_ready *) method Bool has_io_footer_batch_rsp();
+    (* always_ready *) method IoFooterBatchRspBits peek_io_footer_batch_rsp();
+    method Action ack_io_footer_batch_rsp();
     // Ordered CH_IO ROB (slots 32..63) read issue, donor-chained bursts & in-order head retirement
     (* always_ready *) method Bool can_issue_io_read(PageHandle page);
     method Action issue_io_read(PageSlotId slot, Bool free_page_on_retire);
@@ -915,6 +1022,9 @@ interface VSCIOClientPortIfc;
     interface Get#(PageHandle)                       footer_prefetch_req;
     (* always_ready *) method Bool can_put_io_footer_rsp();
     method Action put_io_footer_rsp(PageFooterRspBits rsp_bits);
+    interface Get#(IoFooterBatchReqBits)             footer_batch_req;
+    (* always_ready *) method Bool can_put_io_footer_batch_rsp();
+    method Action put_io_footer_batch_rsp(IoFooterBatchRspBits rsp_bits);
     (* always_ready *) method Bool has_io_rd_req();
     (* always_ready *) method Tuple2#(PageSlotId, Bool) peek_io_rd_req();
     method Action ack_io_rd_req();
@@ -958,6 +1068,14 @@ instance Connectable#(VSCIOClientPortIfc, VSCIOServerPortIfc);
         rule fwd_io_footer_rsp (srv.has_io_footer_rsp() && cli.can_put_io_footer_rsp());
             cli.put_io_footer_rsp(srv.peek_io_footer_rsp());
             srv.ack_io_footer_rsp();
+        endrule
+        rule fwd_io_footer_batch_req (srv.can_request_io_footer_batch());
+            let breq <- cli.footer_batch_req.get();
+            srv.request_io_footer_batch(breq);
+        endrule
+        rule fwd_io_footer_batch_rsp (srv.has_io_footer_batch_rsp() && cli.can_put_io_footer_batch_rsp());
+            cli.put_io_footer_batch_rsp(srv.peek_io_footer_batch_rsp());
+            srv.ack_io_footer_batch_rsp();
         endrule
         rule fwd_io_rd_req (cli.has_io_rd_req() && srv.can_issue_io_read(unpack(0)));
             let {slot, free_on_ret} = cli.peek_io_rd_req();
