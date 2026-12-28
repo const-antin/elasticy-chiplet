@@ -708,7 +708,7 @@ module mkPhysicalTileBankServer#(PMUCoord px_loc, PMUCoord py_loc)(PhysicalTileB
             cand_rd_h   = ri.handle;
         end else if (n_req_data_q.notEmpty) begin
             PMUReqDataMsg rmsg = unpack(n_req_data_q.first);
-            BankHandle dh = zeroExtend(pack(rmsg.body.loc.vp));
+            BankHandle dh = (rg_ch_active && isRemoteChainReadReq(rmsg.body)) ? rg_ch_handle : zeroExtend(pack(rmsg.body.loc.vp));
             if (!isRemoteFooterPrefetchReq(rmsg.body) && dh < fromInteger(valueOf(LOCAL_BANK_HANDLES))) begin
                 has_cand_rd = True;
                 cand_rd_h   = dh;
