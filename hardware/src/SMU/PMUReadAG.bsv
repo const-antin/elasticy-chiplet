@@ -35,9 +35,10 @@ import PMUModularIfcs::*;
 import PMUPatternCore::*;
 
 typedef struct {
-    PageHandle page;
-    Bool       dealloc;
-    StopToken  st;
+    PageHandle  page;
+    QSlotTicket qslot;
+    Bool        dealloc;
+    StopToken   st;
 } RagTokEntry deriving (Bits, Eq, FShow);
 
 function PageSlotId ragRtVaddrToSlot(UInt#(14) vaddr);
@@ -91,10 +92,12 @@ module mkReadAG(ReadAGIfc);
 
     Reg#(Bool)               rg_seq_active          <- mkConfigReg(False);
     Reg#(PageSlotId)         rg_cur_slot            <- mkConfigReg(unpack(0));
+    Reg#(QSlotTicket)        rg_cur_qslot           <- mkConfigReg(0);
     Reg#(Bool)               rg_cur_dealloc         <- mkConfigReg(True);
     Reg#(StopToken)          rg_cur_tok_st          <- mkConfigReg(0);
 
     Reg#(PageHandle)         rg_repeat_base_pg      <- mkConfigReg(unpack(0));
+    Reg#(QSlotTicket)        rg_repeat_base_qslot   <- mkConfigReg(0);
     Reg#(Bool)               rg_repeat_orig_dealloc <- mkConfigReg(True);
     Reg#(StopToken)          rg_repeat_orig_st      <- mkConfigReg(0);
     Reg#(UInt#(16))          rg_loads_initiated     <- mkConfigReg(0);
@@ -112,8 +115,8 @@ module mkReadAG(ReadAGIfc);
     // ------------------------------------------------------------------------
     // 256-Head Parallel L2B / B2L & Section-Repeat State
     // ------------------------------------------------------------------------
-    RegFile#(Bit#(8), PageSlotId) cur_cursor_rf  <- mkRegFileFull;
-    RegFile#(Bit#(8), PageSlotId) sect_cursor_rf <- mkRegFileFull;
+    RegFile#(Bit#(8), Tuple2#(PageSlotId, QSlotTicket)) cur_cursor_rf  <- mkRegFileFull;
+    RegFile#(Bit#(8), Tuple2#(PageSlotId, QSlotTicket)) sect_cursor_rf <- mkRegFileFull;
     Reg#(Bit#(256))  rg_cur_valid             <- mkConfigReg(0);
     Reg#(Bit#(256))  rg_cur_from_sect         <- mkConfigReg(0);
     Reg#(Bit#(256))  rg_sect_valid            <- mkConfigReg(0);
@@ -168,10 +171,10 @@ module mkReadAG(ReadAGIfc);
     RWire#(PMUModeConfig)                                    w_reconfig       <- mkRWire;
     RWire#(PMUTokenDescBits)                                 w_accept_tok     <- mkRWire;
     PulseWire                                                pw_accept_end    <- mkPulseWire;
-    RWire#(PageHandle)                                       w_notify_pt_head <- mkRWire;
+    RWire#(Tuple2#(PageHandle, QSlotTicket))                 w_notify_pt_head <- mkRWire;
     RWire#(Maybe#(PageSlotId))                               w_notify_end_loc <- mkRWire;
     RWire#(RT2DBatchDesc)                                    w_push_batch     <- mkRWire;
-    RWire#(Tuple3#(NextKind, Maybe#(PageHandle), PageSlotId)) w_commit        <- mkRWire;
+    RWire#(Tuple5#(NextKind, Maybe#(PageHandle), QSlotTicket, PageSlotId, QSlotTicket)) w_commit <- mkRWire;
     RWire#(ModeRetireEntry)                                  w_retire         <- mkRWire;
     PulseWire                                                pw_ack_self_tok  <- mkPulseWire;
 
@@ -214,16 +217,16 @@ module mkReadAG(ReadAGIfc);
         end
     endfunction
 
-    // Resolves starting slot for current Parallel row (or ongoing frame within row)
-    function PageSlotId resolveParSlot(Bit#(8) h8, PageSlotId head_slot);
+    // Resolves starting slot & qslot for current Parallel row (or ongoing frame within row)
+    function Tuple2#(PageSlotId, QSlotTicket) resolveParSlot(Bit#(8) h8, PageSlotId head_slot, QSlotTicket head_qslot);
         if (rg_pr_tile_in_chk != 0) begin
-            return rg_cur_slot;
+            return tuple2(rg_cur_slot, rg_cur_qslot);
         end else if (rg_cur_valid[h8] == 1) begin
             return cur_cursor_rf.sub(h8);
         end else if (rg_cur_from_sect[h8] == 1) begin
             return sect_cursor_rf.sub(h8);
         end else begin
-            return head_slot;
+            return tuple2(head_slot, head_qslot);
         end
     endfunction
 
@@ -243,11 +246,16 @@ module mkReadAG(ReadAGIfc);
     // ------------------------------------------------------------------------
     function Maybe#(ReadIssuePlan) computeIssue(Bool payload_ready, NextKind nk,
                                                 Maybe#(PageHandle) next_page,
-                                                PageSlotId head_slot);
+                                                QSlotTicket next_qslot,
+                                                PageSlotId head_slot,
+                                                QSlotTicket head_qslot);
+        let _unused_np  = next_page;
+        let _unused_nqs = next_qslot;
         PMUModeConfig c = rg_cfg;
         ReadIssuePlan plan = ReadIssuePlan {
             op: TRAV_SEQ_NEXT,
             target_slot: rg_cur_slot,
+            target_qslot: rg_cur_qslot,
             dealloc_page: False,
             is_final_chunk_read: False,
             is_final_par_tile: False,
@@ -302,6 +310,7 @@ module mkReadAG(ReadAGIfc);
 
                 plan.op              = TRAV_SEEK_OFFSET;
                 plan.target_slot     = ragRtVaddrToSlot(raddr);
+                plan.target_qslot    = 0;
                 plan.synthetic_zero  = oob;
                 plan.dealloc_page    = (t_last && b_last && rep_last);
                 plan.is_et_last_beat = (t_last && b_last && rep_last)
@@ -320,19 +329,21 @@ module mkReadAG(ReadAGIfc);
             if (!rg_shuf_draining || !rg_shuf_reading) begin
                 return tagged Invalid;
             end else begin
-                Bit#(7) b7       = pack(rg_shuf_bucket);
-                PageSlotId cur   = rg_shuf_use_head ? head_slot : rg_cur_slot;
-                PageSlotId tail  = shuf_tail_rf.sub(b7);
-                PageSlotId fts   = shuf_final_rf.sub(b7);
-                Bool at_tail     = (cur == tail);
-                Bool in_ft       = rg_shuf_in_final || (cur == fts);
-                NextKind eff_nk  = at_tail ? NEXT_NONE : nk;
+                Bit#(7) b7         = pack(rg_shuf_bucket);
+                PageSlotId cur     = rg_shuf_use_head ? head_slot : rg_cur_slot;
+                QSlotTicket cur_qs = rg_shuf_use_head ? head_qslot : rg_cur_qslot;
+                PageSlotId tail    = shuf_tail_rf.sub(b7);
+                PageSlotId fts     = shuf_final_rf.sub(b7);
+                Bool at_tail       = (cur == tail);
+                Bool in_ft         = rg_shuf_in_final || (cur == fts);
+                NextKind eff_nk    = at_tail ? NEXT_NONE : nk;
 
                 if (payload_ready && eff_nk == NEXT_PENDING) begin
                     return tagged Invalid;
                 end else begin
                     plan.op               = rg_shuf_use_head ? TRAV_SEEK_HEAD : TRAV_SEQ_NEXT;
                     plan.target_slot      = cur;
+                    plan.target_qslot     = cur_qs;
                     plan.dealloc_page     = (eff_nk != NEXT_FRAME);
                     plan.use_st_override  = at_tail;
                     plan.out_st_override  = rg_shuf_out_st;
@@ -349,8 +360,8 @@ module mkReadAG(ReadAGIfc);
             if (!rg_pr_reading) begin
                 return tagged Invalid;
             end else begin
-                Bit#(8) h8     = currentHeadIdx();
-                PageSlotId cur = resolveParSlot(h8, head_slot);
+                Bit#(8) h8 = currentHeadIdx();
+                match {.cur, .cur_qs} = resolveParSlot(h8, head_slot, head_qslot);
                 if (payload_ready && nk == NEXT_PENDING) begin
                     return tagged Invalid;
                 end else begin
@@ -379,6 +390,7 @@ module mkReadAG(ReadAGIfc);
                     Bool is_term = (et_out == 1);
                     plan.op                   = (rg_pr_tile_in_chk == 0) ? TRAV_SEEK_HEAD : TRAV_SEQ_NEXT;
                     plan.target_slot          = cur;
+                    plan.target_qslot         = cur_qs;
                     plan.dealloc_page         = is_last_rpt && (nk != NEXT_FRAME);
                     plan.is_final_par_tile    = is_last_rpt;
                     plan.is_final_matrix_beat = is_term;
@@ -397,9 +409,9 @@ module mkReadAG(ReadAGIfc);
             if (!rg_seq_active) begin
                 return tagged Invalid;
             end else if (!payload_ready) begin
-                // Return target_slot so top-level aligns probe_slot / refills TLB
-                plan.op          = TRAV_SEQ_NEXT;
-                plan.target_slot = rg_cur_slot;
+                plan.op           = TRAV_SEQ_NEXT;
+                plan.target_slot  = rg_cur_slot;
+                plan.target_qslot = rg_cur_qslot;
                 return tagged Valid plan;
             end else begin
                 Bool link_settled = (nk == NEXT_FRAME) || (nk == NEXT_SET)
@@ -408,6 +420,7 @@ module mkReadAG(ReadAGIfc);
                     if (!rg_pt_tail_sent) begin
                         plan.op           = TRAV_PT_PREVIEW;
                         plan.target_slot  = rg_cur_slot;
+                        plan.target_qslot = rg_cur_qslot;
                         plan.dealloc_page = False;
                         return tagged Valid plan;
                     end else begin
@@ -416,6 +429,7 @@ module mkReadAG(ReadAGIfc);
                 end else begin
                     plan.op              = rg_pt_tail_sent ? TRAV_PT_RESOLVE : TRAV_SEQ_NEXT;
                     plan.target_slot     = rg_cur_slot;
+                    plan.target_qslot    = rg_cur_qslot;
                     plan.dealloc_page    = (nk != NEXT_FRAME);
                     plan.is_et_last_beat = rg_data_stream_closed && (nk == NEXT_NONE);
                     return tagged Valid plan;
@@ -449,6 +463,7 @@ module mkReadAG(ReadAGIfc);
 
                     plan.op                  = TRAV_SEQ_NEXT;
                     plan.target_slot         = rg_cur_slot;
+                    plan.target_qslot        = rg_cur_qslot;
                     plan.dealloc_page        = eff_dealloc && (eff_nk != NEXT_FRAME);
                     plan.is_final_chunk_read = eff_dealloc && is_chunk_end;
                     plan.is_et_last_beat     = eff_dealloc && is_chunk_end && rg_data_stream_closed
@@ -529,9 +544,11 @@ module mkReadAG(ReadAGIfc);
             rg_et_last_slot         <= tagged Invalid;
             rg_seq_active           <= False;
             rg_cur_slot             <= unpack(0);
+            rg_cur_qslot            <= 0;
             rg_cur_dealloc          <= True;
             rg_cur_tok_st           <= 0;
             rg_repeat_base_pg       <= unpack(0);
+            rg_repeat_base_qslot    <= 0;
             rg_repeat_orig_dealloc  <= True;
             rg_repeat_orig_st       <= 0;
             rg_loads_initiated      <= 0;
@@ -588,9 +605,11 @@ module mkReadAG(ReadAGIfc);
 
             Bool               next_seq_active     = rg_seq_active;
             PageSlotId         next_cur_slot       = rg_cur_slot;
+            QSlotTicket        next_cur_qslot      = rg_cur_qslot;
             Bool               next_cur_dealloc    = rg_cur_dealloc;
             StopToken          next_cur_tok_st     = rg_cur_tok_st;
             PageHandle         next_rep_base_pg    = rg_repeat_base_pg;
+            QSlotTicket        next_rep_base_qslot = rg_repeat_base_qslot;
             Bool               next_rep_orig_deall = rg_repeat_orig_dealloc;
             StopToken          next_rep_orig_st    = rg_repeat_orig_st;
             UInt#(16)          next_loads_init     = rg_loads_initiated;
@@ -728,7 +747,7 @@ module mkReadAG(ReadAGIfc);
             end
 
             // 5. Passthrough stream head notification
-            if (w_notify_pt_head.wget matches tagged Valid .pt_pg) begin
+            if (w_notify_pt_head.wget matches tagged Valid {.pt_pg, .pt_qs}) begin
                 if (c.passthrough && !rg_pt_reading && !rg_seq_active) begin
                     if (next_data_closed && !isValid(w_notify_end_loc.wget)) begin
                         next_data_closed  = False;
@@ -738,6 +757,7 @@ module mkReadAG(ReadAGIfc);
                     next_pt_reading   = True;
                     next_pt_tail_sent = False;
                     next_cur_slot     = PageSlotId { page: pt_pg, offset: 0 };
+                    next_cur_qslot    = pt_qs;
                     next_cur_dealloc  = True;
                     next_cur_tok_st   = 0;
                 end
@@ -749,7 +769,7 @@ module mkReadAG(ReadAGIfc);
             end
 
             // 7. Commit issue step
-            if (w_commit.wget matches tagged Valid {.nk, .next_page, .head_slot}) begin
+            if (w_commit.wget matches tagged Valid {.nk, .next_page, .next_qslot, .head_slot, .head_qslot}) begin
                 next_small_wait = 0;
 
                 // 7a. 2D RetileTranspose advance
@@ -779,20 +799,23 @@ module mkReadAG(ReadAGIfc);
 
                 // 7b. 128-Bucket Shuffle advance
                 else if (c.shuffle_enabled) begin
-                    Bit#(7) b7      = pack(rg_shuf_bucket);
-                    PageSlotId cur  = rg_shuf_use_head ? head_slot : rg_cur_slot;
-                    PageSlotId tail = shuf_tail_rf.sub(b7);
-                    PageSlotId fts  = shuf_final_rf.sub(b7);
-                    Bool at_tail    = (cur == tail);
-                    Bool in_ft      = rg_shuf_in_final || (cur == fts);
-                    NextKind eff_nk = at_tail ? NEXT_NONE : nk;
+                    Bit#(7) b7         = pack(rg_shuf_bucket);
+                    PageSlotId cur     = rg_shuf_use_head ? head_slot : rg_cur_slot;
+                    QSlotTicket cur_qs = rg_shuf_use_head ? head_qslot : rg_cur_qslot;
+                    PageSlotId tail    = shuf_tail_rf.sub(b7);
+                    PageSlotId fts     = shuf_final_rf.sub(b7);
+                    Bool at_tail       = (cur == tail);
+                    Bool in_ft         = rg_shuf_in_final || (cur == fts);
+                    NextKind eff_nk    = at_tail ? NEXT_NONE : nk;
 
                     next_shuf_use_head = False;
                     next_shuf_in_final = in_ft;
                     if (eff_nk == NEXT_FRAME) begin
-                        next_cur_slot = PageSlotId { page: cur.page, offset: cur.offset + 1 };
+                        next_cur_slot  = PageSlotId { page: cur.page, offset: cur.offset + 1 };
+                        next_cur_qslot = cur_qs;
                     end else if (eff_nk == NEXT_SET &&& next_page matches tagged Valid .npg) begin
-                        next_cur_slot = PageSlotId { page: npg, offset: 0 };
+                        next_cur_slot  = PageSlotId { page: npg, offset: 0 };
+                        next_cur_qslot = next_qslot;
                     end else begin
                         // End of bucket chain; wait for on_retire(shuffle_bucket_done)
                         next_shuf_reading = False;
@@ -801,31 +824,33 @@ module mkReadAG(ReadAGIfc);
 
                 // 7c. 256-Head Parallel L2B / B2L advance
                 else if (rg_par_active) begin
-                    Bit#(8) h8     = currentHeadIdx();
-                    PageSlotId cur = resolveParSlot(h8, head_slot);
+                    Bit#(8) h8 = currentHeadIdx();
+                    match {.cur, .cur_qs} = resolveParSlot(h8, head_slot, head_qslot);
                     Bit#(256) one256 = 1;
                     Bit#(256) hmask  = one256 << h8;
 
                     if (rg_par_capturing_sect && rg_pr_tile_in_chk == 0 && rg_pr_chunk_col != 0) begin
-                        sect_cursor_rf.upd(h8, cur);
+                        sect_cursor_rf.upd(h8, tuple2(cur, cur_qs));
                         next_sect_valid = next_sect_valid | hmask;
                     end
 
-                    Maybe#(PageSlotId) m_nxt_slot = tagged Invalid;
+                    Maybe#(Tuple2#(PageSlotId, QSlotTicket)) m_nxt_slot = tagged Invalid;
                     if (nk == NEXT_FRAME)
-                        m_nxt_slot = tagged Valid PageSlotId { page: cur.page, offset: cur.offset + 1 };
+                        m_nxt_slot = tagged Valid tuple2(PageSlotId { page: cur.page, offset: cur.offset + 1 }, cur_qs);
                     else if (nk == NEXT_SET &&& next_page matches tagged Valid .npg)
-                        m_nxt_slot = tagged Valid PageSlotId { page: npg, offset: 0 };
+                        m_nxt_slot = tagged Valid tuple2(PageSlotId { page: npg, offset: 0 }, next_qslot);
 
                     UInt#(16) next_tile = rg_pr_tile_in_chk + 1;
                     Bool row_done = (next_tile >= rg_par_cols_per_chk);
                     if (!row_done) begin
                         next_pr_tile_in_chk = next_tile;
-                        next_cur_slot       = fromMaybe(cur, m_nxt_slot);
+                        let {ns_cur, nqs_cur} = fromMaybe(tuple2(cur, cur_qs), m_nxt_slot);
+                        next_cur_slot       = ns_cur;
+                        next_cur_qslot      = nqs_cur;
                     end else begin
                         next_pr_tile_in_chk = 0;
-                        if (m_nxt_slot matches tagged Valid .ns) begin
-                            cur_cursor_rf.upd(h8, ns);
+                        if (m_nxt_slot matches tagged Valid .ns_pair) begin
+                            cur_cursor_rf.upd(h8, ns_pair);
                             next_cur_valid = next_cur_valid | hmask;
                         end
                         UInt#(16) next_row = rg_pr_row_in_mg + 1;
@@ -918,9 +943,11 @@ module mkReadAG(ReadAGIfc);
                     end else begin
                         next_pt_tail_sent = False;
                         if (nk == NEXT_FRAME) begin
-                            next_cur_slot = PageSlotId { page: rg_cur_slot.page, offset: rg_cur_slot.offset + 1 };
+                            next_cur_slot  = PageSlotId { page: rg_cur_slot.page, offset: rg_cur_slot.offset + 1 };
+                            next_cur_qslot = rg_cur_qslot;
                         end else if (nk == NEXT_SET &&& next_page matches tagged Valid .npg) begin
-                            next_cur_slot = PageSlotId { page: npg, offset: 0 };
+                            next_cur_slot  = PageSlotId { page: npg, offset: 0 };
+                            next_cur_qslot = next_qslot;
                         end else begin
                             // End of passthrough stream (NEXT_NONE after Tag_EndToken)
                             next_seq_active = False;
@@ -942,9 +969,11 @@ module mkReadAG(ReadAGIfc);
                     end
 
                     if (eff_nk == NEXT_FRAME) begin
-                        next_cur_slot = PageSlotId { page: rg_cur_slot.page, offset: rg_cur_slot.offset + 1 };
+                        next_cur_slot  = PageSlotId { page: rg_cur_slot.page, offset: rg_cur_slot.offset + 1 };
+                        next_cur_qslot = rg_cur_qslot;
                     end else if (eff_nk == NEXT_SET &&& next_page matches tagged Valid .npg) begin
-                        next_cur_slot = PageSlotId { page: npg, offset: 0 };
+                        next_cur_slot  = PageSlotId { page: npg, offset: 0 };
+                        next_cur_qslot = next_qslot;
                     end else begin
                         // Chunk reached NEXT_NONE: replay internal repeat or chain lookahead!
                         if (rg_eff_repeat_max > 1 && rg_loads_initiated < rg_eff_repeat_max) begin
@@ -952,14 +981,17 @@ module mkReadAG(ReadAGIfc);
                             Bool is_last     = (n_init >= rg_eff_repeat_max);
                             next_loads_init  = n_init;
                             next_cur_slot    = PageSlotId { page: rg_repeat_base_pg, offset: 0 };
+                            next_cur_qslot   = rg_repeat_base_qslot;
                             next_cur_dealloc = is_last ? rg_repeat_orig_dealloc : False;
                             next_cur_tok_st  = rg_repeat_orig_st;
                         end else if (rg_la_cnt > 0) begin
                             RagTokEntry la = tok_la_rf.sub(rg_la_rptr);
-                            la_deq = True;
-                            next_cur_slot = PageSlotId { page: la.page, offset: 0 };
+                            la_deq         = True;
+                            next_cur_slot  = PageSlotId { page: la.page, offset: 0 };
+                            next_cur_qslot = la.qslot;
                             if (rg_eff_repeat_max > 1) begin
                                 next_rep_base_pg    = la.page;
+                                next_rep_base_qslot = la.qslot;
                                 next_rep_orig_deall = la.dealloc;
                                 next_rep_orig_st    = la.st;
                                 next_loads_init     = 1;
@@ -993,12 +1025,14 @@ module mkReadAG(ReadAGIfc);
                         end
                     end
                 end else if (!next_seq_active) begin
-                    RagTokEntry la = tok_la_rf.sub(rg_la_rptr);
+                    RagTokEntry la  = tok_la_rf.sub(rg_la_rptr);
                     la_deq          = True;
                     next_seq_active = True;
                     next_cur_slot   = PageSlotId { page: la.page, offset: 0 };
+                    next_cur_qslot  = la.qslot;
                     if (rg_eff_repeat_max > 1) begin
                         next_rep_base_pg    = la.page;
+                        next_rep_base_qslot = la.qslot;
                         next_rep_orig_deall = la.dealloc;
                         next_rep_orig_st    = la.st;
                         next_loads_init     = 1;
@@ -1016,8 +1050,9 @@ module mkReadAG(ReadAGIfc);
             if (w_accept_tok.wget matches tagged Valid .tok_bits) begin
                 PMUTokenDescriptor td = unpack(tok_bits);
                 if (td.payload matches tagged Reference {.ref_bits, .deall}) begin
+                    QSlotTicket qslot = ref_bits[55:44];
                     Bit#(64) clean_ref = ref_bits;
-                    clean_ref[63:56]   = 0;
+                    clean_ref[63:44]   = 0;
                     PageHandle pg      = unpack(truncate(clean_ref));
                     if (rg_par_active && ref_bits[60] == 1) begin
                         next_par_mat_hst = unpack(ref_bits[59:56]);
@@ -1035,15 +1070,17 @@ module mkReadAG(ReadAGIfc);
                                 next_sect_start_cc  = 0;
                             end
                         end else if (!la_clear) begin
-                            tok_la_rf.upd(rg_la_wptr, RagTokEntry { page: pg, dealloc: deall, st: td.stop });
+                            tok_la_rf.upd(rg_la_wptr, RagTokEntry { page: pg, qslot: qslot, dealloc: deall, st: td.stop });
                             la_enq = True;
                         end
                     end else begin
                         if (!next_seq_active && rem_la == 0) begin
                             next_seq_active = True;
                             next_cur_slot   = PageSlotId { page: pg, offset: 0 };
+                            next_cur_qslot  = qslot;
                             if (rg_eff_repeat_max > 1) begin
                                 next_rep_base_pg    = pg;
+                                next_rep_base_qslot = qslot;
                                 next_rep_orig_deall = deall;
                                 next_rep_orig_st    = td.stop;
                                 next_loads_init     = 1;
@@ -1055,7 +1092,7 @@ module mkReadAG(ReadAGIfc);
                                 next_cur_tok_st  = td.stop;
                             end
                         end else begin
-                            tok_la_rf.upd(rg_la_wptr, RagTokEntry { page: pg, dealloc: deall, st: td.stop });
+                            tok_la_rf.upd(rg_la_wptr, RagTokEntry { page: pg, qslot: qslot, dealloc: deall, st: td.stop });
                             la_enq = True;
                         end
                     end
@@ -1068,9 +1105,11 @@ module mkReadAG(ReadAGIfc);
             rg_et_last_slot         <= next_et_last_slot;
             rg_seq_active           <= next_seq_active;
             rg_cur_slot             <= next_cur_slot;
+            rg_cur_qslot            <= next_cur_qslot;
             rg_cur_dealloc          <= next_cur_dealloc;
             rg_cur_tok_st           <= next_cur_tok_st;
             rg_repeat_base_pg       <= next_rep_base_pg;
+            rg_repeat_base_qslot    <= next_rep_base_qslot;
             rg_repeat_orig_dealloc  <= next_rep_orig_deall;
             rg_repeat_orig_st       <= next_rep_orig_st;
             rg_loads_initiated      <= next_loads_init;
@@ -1147,8 +1186,8 @@ module mkReadAG(ReadAGIfc);
         pw_accept_end.send();
     endmethod
 
-    method Action notify_passthrough_head(PageHandle head_page);
-        w_notify_pt_head.wset(head_page);
+    method Action notify_passthrough_head(PageHandle head_page, QSlotTicket head_qslot);
+        w_notify_pt_head.wset(tuple2(head_page, head_qslot));
     endmethod
 
     method Action notify_stream_end_loc(Maybe#(PageSlotId) final_slot);
@@ -1172,15 +1211,19 @@ module mkReadAG(ReadAGIfc);
 
     method Maybe#(ReadIssuePlanBits) peek_issue(Bool payload_ready, NextKind nk,
                                                 Maybe#(PageHandle) next_page,
-                                                PageSlotId head_slot);
-        case (computeIssue(payload_ready, nk, next_page, head_slot)) matches
+                                                QSlotTicket next_qslot,
+                                                PageSlotId head_slot,
+                                                QSlotTicket head_qslot);
+        case (computeIssue(payload_ready, nk, next_page, next_qslot, head_slot, head_qslot)) matches
             tagged Valid .p: return tagged Valid pack(p);
             tagged Invalid:  return tagged Invalid;
         endcase
     endmethod
 
-    method Action commit_issue(NextKind nk, Maybe#(PageHandle) next_page, PageSlotId head_slot);
-        w_commit.wset(tuple3(nk, next_page, head_slot));
+    method Action commit_issue(NextKind nk, Maybe#(PageHandle) next_page,
+                               QSlotTicket next_qslot, PageSlotId head_slot,
+                               QSlotTicket head_qslot);
+        w_commit.wset(tuple5(nk, next_page, next_qslot, head_slot, head_qslot));
     endmethod
 
     method Action on_retire(ModeRetireEntryBits retired_bits);

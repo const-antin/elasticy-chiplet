@@ -10,12 +10,13 @@ package PMUOoOPrefetchAG;
 //   2. 16-entry ready_pages ring (128-tile multi-hop lease cushion) counted
 //      monotonically in pages_allocated() for exact Total (K=0) & Total - K
 //      tile quotas with Reconfigurable_IO_3META_PMU.
-//   3. Unbounded forward VPReference chains across BFS_DEPTH = 1..64 via a
-//      512-entry O(1) sliding Link-TLB backed by seamless BankPageFooter
-//      prefetch refill for chains > 512 pages.
-//   4. Dynamic OoO Removal (do_ooo_tail_drop + fifo_ooo_dropped rewind) across
-//      BOTH local on-chip SRAM (128-entry collision-free ooo_prev_sram) and
-//      remote multi-hop neighbor donor pages (512-entry tlb_prev_rf).
+//   3. Tagless 64-Slab x 16-Page (1,024-Page = 8,192-Tile) Shared Multi-Deque
+//      with 0 hash functions, 0 tags, 0 cache ways, and 0 conflict misses,
+//      dynamically shared across active contexts and backed by BankPageFooter
+//      prefetch + donor-side chained burst reads for streams > 1,024 pages.
+//   4. Deterministic Dynamic OoO Removal (do_ooo_tail_drop + fifo_ooo_dropped
+//      rewind) directly popping the tail of the tagless per-context deque
+//      (plus ooo_prev_sram & tagless ctx_spill_undo_rf beyond 1,024 pages).
 //
 // Pure ASCII comments only. Zero manual urgency pragmas.
 // ============================================================================
@@ -33,7 +34,8 @@ import MemoryBackendIfc::*;
 import PMUModularIfcs::*;
 
 typedef Bit#(4)  FifoCtxIdx;
-typedef Bit#(9)  IoTlbIdx;
+typedef Bit#(6)  IoSlabId;
+typedef Bit#(10) IoSlabSlot;
 
 function Get#(t) oooFifofToGet(FIFOF#(t) f) provisos (Bits#(t, wt));
     return interface Get;
@@ -44,12 +46,17 @@ function Get#(t) oooFifofToGet(FIFOF#(t) f) provisos (Bits#(t, wt));
     endinterface;
 endfunction
 
-function IoTlbIdx ioTlbHash(PageHandle pg);
-    Bit#(9) vx = zeroExtend(pack(pg.x));
-    Bit#(9) vy = zeroExtend(pack(pg.y));
-    Bit#(9) vv = truncate(pack(pg.vp));
-    Bit#(9) vh = zeroExtend(pack(pg.vp)[10:9]);
-    return vv ^ (vx << 5) ^ (vy << 2) ^ (vh << 7);
+(* noinline *)
+function Maybe#(IoSlabId) firstFreeSlabHelper(Bit#(64) free_bm);
+    Bool found   = False;
+    IoSlabId sid = 0;
+    for (Integer i = 0; i < 64; i = i + 1) begin
+        if (!found && free_bm[i] == 1'b1) begin
+            found = True;
+            sid   = fromInteger(i);
+        end
+    end
+    return found ? tagged Valid sid : tagged Invalid;
 endfunction
 
 (* noinline *)
@@ -133,21 +140,6 @@ function PageHandle selCtxPage(Vector#(MAX_FIFO_CONTEXTS, PageHandle) pg_v, Fifo
     return pg_v[idx];
 endfunction
 
-(* noinline *)
-function Bool testIoTlbBit(Bit#(512) bmap, IoTlbIdx idx);
-    return (bmap[idx] == 1'b1);
-endfunction
-
-(* noinline *)
-function Bit#(512) setIoTlbBit(Bit#(512) bmap, IoTlbIdx idx);
-    return bmap | (512'd1 << idx);
-endfunction
-
-(* noinline *)
-function Bit#(512) clrIoTlbBit(Bit#(512) bmap, IoTlbIdx idx);
-    return bmap & ~(512'd1 << idx);
-endfunction
-
 (* synthesize *)
 module mkOoOPrefetchAG(OoOPrefetchAGIfc);
 
@@ -180,25 +172,33 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
     Reg#(UInt#(32)) rg_pages_allocated  <- mkConfigReg(0);
 
     // ------------------------------------------------------------------------
-    // 512-Entry Forward/Backward Link-TLB + 128-Entry Local SRAM ooo_prev_sram
-    // (0-cycle ConfigReg valid bitmaps for <= 128-cc SRAM boot!)
+    // Tagless 64-Slab x 16-Page (1,024-Page) Multi-Deque + Overflow Rewind
+    //   - 0 hash functions, 0 tags, 0 cache ways, 0 boot init cycles!
     // ------------------------------------------------------------------------
-    Reg#(Bit#(512))                              rg_tlb_fwd_valid  <- mkConfigReg(0);
-    RegFile#(IoTlbIdx, PageHandle)               tlb_fwd_tag_rf    <- mkRegFileFull;
-    RegFile#(IoTlbIdx, PageHandle)               tlb_fwd_next_rf   <- mkRegFileFull;
+    RegFile#(IoSlabSlot, Tuple2#(PageHandle, Bool)) q_data_rf         <- mkRegFileFull;
+    RegFile#(Bit#(9),    Tuple2#(PageHandle, Bool)) ctx_spill_undo_rf <- mkRegFileFull;
+    RegFile#(Bit#(7),    Tuple2#(PageHandle, Bool)) ooo_prev_sram     <- mkRegFileFull;
 
-    Reg#(Bit#(512))                              rg_tlb_prev_valid <- mkConfigReg(0);
-    RegFile#(IoTlbIdx, PageHandle)               tlb_prev_tag_rf   <- mkRegFileFull;
-    RegFile#(IoTlbIdx, Tuple2#(PageHandle, Bool)) tlb_prev_val_rf  <- mkRegFileFull;
+    Reg#(Bit#(64))                 rg_slab_free <- mkConfigReg(maxBound);
+    Vector#(64, Reg#(IoSlabId))    slab_next    <- replicateM(mkConfigReg(0));
+    Vector#(64, Reg#(IoSlabId))    slab_prev    <- replicateM(mkConfigReg(0));
 
-    RegFile#(Bit#(7), Tuple2#(PageHandle, Bool)) ooo_prev_sram     <- mkRegFileFull;
+    Vector#(MAX_FIFO_CONTEXTS, Reg#(Bool))     ctx_has_slab  <- replicateM(mkConfigReg(False));
+    Vector#(MAX_FIFO_CONTEXTS, Reg#(IoSlabId)) ctx_head_slab <- replicateM(mkConfigReg(0));
+    Vector#(MAX_FIFO_CONTEXTS, Reg#(UInt#(4))) ctx_head_idx  <- replicateM(mkConfigReg(0));
+    Vector#(MAX_FIFO_CONTEXTS, Reg#(IoSlabId)) ctx_tail_slab <- replicateM(mkConfigReg(0));
+    Vector#(MAX_FIFO_CONTEXTS, Reg#(UInt#(4))) ctx_tail_idx  <- replicateM(mkConfigReg(0));
+    Vector#(MAX_FIFO_CONTEXTS, Reg#(UInt#(11))) ctx_q_cnt    <- replicateM(mkConfigReg(0));
+    Vector#(MAX_FIFO_CONTEXTS, Reg#(UInt#(16))) ctx_q_spilled <- replicateM(mkConfigReg(0));
+    Vector#(MAX_FIFO_CONTEXTS, Reg#(UInt#(6)))  ctx_undo_cnt  <- replicateM(mkConfigReg(0));
 
-    Bool rg_tlb_inited = True;
-
-    // 4-tuple link event: { prev_page, prev_is_sram, new_page, new_is_sram }
-    RWire#(Tuple4#(PageHandle, Bool, PageHandle, Bool)) rw_tlb_link_ins    <- mkRWire;
-    RWire#(IoTlbIdx)                                    rw_tlb_fwd_inval   <- mkRWire;
-    RWire#(PageHandle)                                  rw_tlb_alloc_inval <- mkRWire;
+    // Disjoint rule -> canon_slabs command wires (100% CF between ingest & read!)
+    RWire#(FifoCtxIdx)                           rw_q_init_ctx   <- mkRWire;
+    RWire#(Tuple3#(FifoCtxIdx, Bool, IoSlabId))  rw_q_push       <- mkRWire;
+    RWire#(FifoCtxIdx)                           rw_q_spill_push <- mkRWire;
+    RWire#(Tuple2#(FifoCtxIdx, Bool))            rw_q_drop_pop   <- mkRWire;
+    RWire#(FifoCtxIdx)                           rw_q_read_pop   <- mkRWire;
+    RWire#(FifoCtxIdx)                           rw_q_read_close <- mkRWire;
 
     // ------------------------------------------------------------------------
     // 16 Persistent OoO Contexts
@@ -206,6 +206,7 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
     Vector#(MAX_FIFO_CONTEXTS, Array#(Reg#(Bool))) ctx_valid        <- replicateM(mkCReg(3, False));
     Vector#(MAX_FIFO_CONTEXTS, Reg#(StreamID))     ctx_sid          <- replicateM(mkConfigReg(unpack(0)));
     Vector#(MAX_FIFO_CONTEXTS, Reg#(PageHandle))   ctx_head_page    <- replicateM(mkConfigReg(unpack(0)));
+    Vector#(MAX_FIFO_CONTEXTS, Reg#(Bool))         ctx_head_is_sram <- replicateM(mkConfigReg(False));
     Vector#(MAX_FIFO_CONTEXTS, Reg#(PageHandle))   ctx_tail_page    <- replicateM(mkConfigReg(unpack(0)));
     Vector#(MAX_FIFO_CONTEXTS, Reg#(Bool))         ctx_tail_is_sram <- replicateM(mkConfigReg(False));
     Vector#(MAX_FIFO_CONTEXTS, Reg#(FrameOffset))  ctx_tail_off     <- replicateM(mkConfigReg(0));
@@ -225,6 +226,7 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
     Reg#(FrameOffset)          rg_read_off         <- mkConfigReg(0);
     Reg#(Bool)                 rg_read_page_loaded <- mkConfigReg(False);
     Reg#(Bool)                 rg_read_need_next   <- mkConfigReg(False);
+    Reg#(Maybe#(PageHandle))   rg_fetched_next     <- mkConfigReg(tagged Invalid);
     Reg#(Bool)                 rg_ftr_wait         <- mkConfigReg(False);
     Reg#(Bool)                 rg_chain_inflight   <- mkConfigReg(False);
     Reg#(UInt#(32))            rg_read_issued      <- mkConfigReg(0);
@@ -260,15 +262,15 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
     FIFOF#(Tuple2#(UInt#(32), PageHandle)) page_free_after_rel_q <- mkUGSizedFIFOF(8);
 
     // VSCIOClientPortIfc staging queues
-    FIFOF#(PageHandle)                   vsc_free_q      <- mkUGSizedFIFOF(8);
-    FIFOF#(VSCIOWriteReqBits)            vsc_wr_q        <- mkUGSizedFIFOF(4);
-    FIFOF#(VSCIOLinkSealReqBits)         vsc_lseal_q     <- mkUGSizedFIFOF(4);
-    FIFOF#(PageHandle)                   vsc_ftr_req_q   <- mkUGSizedFIFOF(4);
-    FIFOF#(PageFooterRspBits)            vsc_ftr_rsp_q   <- mkUGSizedFIFOF(4);
-    FIFOF#(Tuple2#(PageSlotId, Bool))                 vsc_rd_req_q       <- mkUGSizedFIFOF(4);
-    FIFOF#(Tuple3#(PageHandle, UInt#(2), Bool))       vsc_chain_rd_req_q <- mkUGSizedFIFOF(2);
+    FIFOF#(PageHandle)                   vsc_free_q         <- mkUGSizedFIFOF(8);
+    FIFOF#(VSCIOWriteReqBits)            vsc_wr_q           <- mkUGSizedFIFOF(4);
+    FIFOF#(VSCIOLinkSealReqBits)         vsc_lseal_q        <- mkUGSizedFIFOF(4);
+    FIFOF#(PageHandle)                   vsc_ftr_req_q      <- mkUGSizedFIFOF(4);
+    FIFOF#(PageFooterRspBits)            vsc_ftr_rsp_q      <- mkUGSizedFIFOF(4);
+    FIFOF#(Tuple2#(PageSlotId, Bool))    vsc_rd_req_q       <- mkUGSizedFIFOF(4);
+    FIFOF#(Tuple3#(PageHandle, UInt#(2), Bool)) vsc_chain_rd_req_q <- mkUGSizedFIFOF(2);
     FIFOF#(Tuple3#(UInt#(6), PageHandle, Maybe#(PageHandle))) vsc_chain_done_q <- mkUGSizedFIFOF(2);
-    FIFOF#(PMUTaggedTileBits)                         vsc_ord_rsp_q      <- mkUGSizedFIFOF(4);
+    FIFOF#(PMUTaggedTileBits)            vsc_ord_rsp_q      <- mkUGSizedFIFOF(4);
 
     // ------------------------------------------------------------------------
     // Combinational Capacity & Context Predicates
@@ -296,48 +298,147 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                     && !vsc_ord_rsp_q.notEmpty;
 
     // ========================================================================
-    // Rule 1: Link-TLB Init, In-Band Link Insert, Invalidate-on-Read & Refill
+    // Rule 1: Canonical Tagless Slab Multi-Deque Pointer & Free-Bitmap Manager
     // ========================================================================
-    rule step_tlb_and_footers (isValid(rw_tlb_link_ins.wget) || vsc_ftr_rsp_q.notEmpty
-                               || isValid(rw_tlb_fwd_inval.wget) || isValid(rw_tlb_alloc_inval.wget));
-        Bit#(512) nxt_fwd_valid = rg_tlb_fwd_valid;
-        if (rw_tlb_fwd_inval.wget matches tagged Valid .ih)
-            nxt_fwd_valid = clrIoTlbBit(nxt_fwd_valid, ih);
-        if (rw_tlb_alloc_inval.wget matches tagged Valid .apg) begin
-            IoTlbIdx ah = ioTlbHash(apg);
-            if (testIoTlbBit(nxt_fwd_valid, ah) && (tlb_fwd_tag_rf.sub(ah) == apg))
-                nxt_fwd_valid = clrIoTlbBit(nxt_fwd_valid, ah);
+    (* fire_when_enabled, no_implicit_conditions *)
+    rule canon_slabs (isValid(rw_q_read_close.wget) || isValid(rw_q_init_ctx.wget)
+                      || isValid(rw_q_push.wget) || isValid(rw_q_spill_push.wget)
+                      || isValid(rw_q_drop_pop.wget) || isValid(rw_q_read_pop.wget));
+        Bit#(64)                             free_bm   = rg_slab_free;
+        Vector#(64, IoSlabId)                nxt_snext = readVReg(slab_next);
+        Vector#(64, IoSlabId)                nxt_sprev = readVReg(slab_prev);
+        Vector#(MAX_FIFO_CONTEXTS, Bool)     has_s     = readVReg(ctx_has_slab);
+        Vector#(MAX_FIFO_CONTEXTS, IoSlabId) h_slab    = readVReg(ctx_head_slab);
+        Vector#(MAX_FIFO_CONTEXTS, UInt#(4)) h_idx     = readVReg(ctx_head_idx);
+        Vector#(MAX_FIFO_CONTEXTS, IoSlabId) t_slab    = readVReg(ctx_tail_slab);
+        Vector#(MAX_FIFO_CONTEXTS, UInt#(4)) t_idx     = readVReg(ctx_tail_idx);
+        Vector#(MAX_FIFO_CONTEXTS, UInt#(11)) q_cnt    = readVReg(ctx_q_cnt);
+        Vector#(MAX_FIFO_CONTEXTS, UInt#(16)) q_sp     = readVReg(ctx_q_spilled);
+        Vector#(MAX_FIFO_CONTEXTS, UInt#(6))  u_cnt    = readVReg(ctx_undo_cnt);
+
+        // 1. Reader EndToken context retirement (frees any attached final partial slab)
+        if (rw_q_read_close.wget matches tagged Valid .rctx) begin
+            if (has_s[rctx])
+                free_bm = free_bm | (64'd1 << h_slab[rctx]);
+            has_s[rctx] = False;
+            h_idx[rctx] = 0;
+            t_idx[rctx] = 0;
+            q_cnt[rctx] = 0;
+            q_sp[rctx]  = 0;
+            u_cnt[rctx] = 0;
         end
 
-        if (rw_tlb_link_ins.wget matches tagged Valid {.prev_pg, .prev_sram, .new_pg, .new_sram}) begin
-            IoTlbIdx fh = ioTlbHash(prev_pg);
-            // Keep-Earliest policy: never evict a different live page's link,
-            // but ALWAYS overwrite if empty or holding a stale link for the same reallocated handle!
-            if (!testIoTlbBit(nxt_fwd_valid, fh) || (tlb_fwd_tag_rf.sub(fh) == prev_pg)) begin
-                nxt_fwd_valid = setIoTlbBit(nxt_fwd_valid, fh);
-                tlb_fwd_tag_rf.upd(fh, prev_pg);
-                tlb_fwd_next_rf.upd(fh, new_pg);
-            end
+        // 2. Fresh writer context allocation
+        if (rw_q_init_ctx.wget matches tagged Valid .zx) begin
+            if (has_s[zx])
+                free_bm = free_bm | (64'd1 << h_slab[zx]);
+            has_s[zx] = False;
+            h_idx[zx] = 0;
+            t_idx[zx] = 0;
+            q_cnt[zx] = 0;
+            q_sp[zx]  = 0;
+            u_cnt[zx] = 0;
+        end
 
-            if (new_sram) begin
-                Bit#(7) s7 = truncate(pack(new_pg.vp));
-                ooo_prev_sram.upd(s7, tuple2(prev_pg, prev_sram));
+        // 3. Writer FIFO push (processed BEFORE same-cycle reader pop on live contexts!)
+        if (rw_q_push.wget matches tagged Valid {.wctx, .alloc_ns, .ns}) begin
+            if (alloc_ns) begin
+                free_bm = free_bm & ~(64'd1 << ns);
+                if (!has_s[wctx]) begin
+                    has_s[wctx]  = True;
+                    h_slab[wctx] = ns;
+                    h_idx[wctx]  = 0;
+                    t_slab[wctx] = ns;
+                    t_idx[wctx]  = 0;
+                end else begin
+                    IoSlabId prev_ts   = t_slab[wctx];
+                    nxt_snext[prev_ts] = ns;
+                    nxt_sprev[ns]      = prev_ts;
+                    t_slab[wctx]       = ns;
+                    t_idx[wctx]        = 0;
+                end
+            end else begin
+                t_idx[wctx] = t_idx[wctx] + 1;
             end
-            IoTlbIdx ph = ioTlbHash(new_pg);
-            rg_tlb_prev_valid <= setIoTlbBit(rg_tlb_prev_valid, ph);
-            tlb_prev_tag_rf.upd(ph, new_pg);
-            tlb_prev_val_rf.upd(ph, tuple2(prev_pg, prev_sram));
-        end else if (vsc_ftr_rsp_q.notEmpty) begin
-            PageFooterRsp frsp = unpack(vsc_ftr_rsp_q.first);
-            vsc_ftr_rsp_q.deq;
-            if (frsp.footer.has_link) begin
-                IoTlbIdx fh = ioTlbHash(frsp.page);
-                nxt_fwd_valid = setIoTlbBit(nxt_fwd_valid, fh);
-                tlb_fwd_tag_rf.upd(fh, frsp.page);
-                tlb_fwd_next_rf.upd(fh, frsp.footer.next_ref);
+            q_cnt[wctx] = q_cnt[wctx] + 1;
+        end
+
+        // 4. Writer spilled push (beyond 1,024 queued pages)
+        if (rw_q_spill_push.wget matches tagged Valid .sctx) begin
+            q_sp[sctx] = q_sp[sctx] + 1;
+            if (u_cnt[sctx] < 32)
+                u_cnt[sctx] = u_cnt[sctx] + 1;
+        end
+
+        // 5. OoO tail-drop LIFO pop from tail of non-reading victim context
+        if (rw_q_drop_pop.wget matches tagged Valid {.vc, .only_pg}) begin
+            if (only_pg) begin
+                if (has_s[vc])
+                    free_bm = free_bm | (64'd1 << h_slab[vc]);
+                has_s[vc] = False;
+                h_idx[vc] = 0;
+                t_idx[vc] = 0;
+                q_cnt[vc] = 0;
+                q_sp[vc]  = 0;
+                u_cnt[vc] = 0;
+            end else if (q_sp[vc] > 0) begin
+                q_sp[vc] = q_sp[vc] - 1;
+                if (u_cnt[vc] > 0)
+                    u_cnt[vc] = u_cnt[vc] - 1;
+            end else if (q_cnt[vc] != 0) begin
+                if (q_cnt[vc] == 1) begin
+                    free_bm   = free_bm | (64'd1 << t_slab[vc]);
+                    has_s[vc] = False;
+                    h_idx[vc] = 0;
+                    t_idx[vc] = 0;
+                    q_cnt[vc] = 0;
+                end else if (t_idx[vc] > 0) begin
+                    t_idx[vc] = t_idx[vc] - 1;
+                    q_cnt[vc] = q_cnt[vc] - 1;
+                end else begin
+                    IoSlabId ps = nxt_sprev[t_slab[vc]];
+                    free_bm     = free_bm | (64'd1 << t_slab[vc]);
+                    t_slab[vc]  = ps;
+                    t_idx[vc]   = 15;
+                    q_cnt[vc]   = q_cnt[vc] - 1;
+                end
             end
         end
-        rg_tlb_fwd_valid <= nxt_fwd_valid;
+
+        // 6. Reader FIFO pop from front of active read context
+        if (rw_q_read_pop.wget matches tagged Valid .pctx) begin
+            if (q_cnt[pctx] != 0) begin
+                if (h_idx[pctx] < 15) begin
+                    h_idx[pctx] = h_idx[pctx] + 1;
+                    q_cnt[pctx] = q_cnt[pctx] - 1;
+                end else if (q_cnt[pctx] >= 2) begin
+                    IoSlabId cur_hs = h_slab[pctx];
+                    IoSlabId nxt_hs = nxt_snext[cur_hs];
+                    free_bm         = free_bm | (64'd1 << cur_hs);
+                    h_slab[pctx]    = nxt_hs;
+                    h_idx[pctx]     = 0;
+                    q_cnt[pctx]     = q_cnt[pctx] - 1;
+                end else begin
+                    free_bm     = free_bm | (64'd1 << h_slab[pctx]);
+                    has_s[pctx] = False;
+                    h_idx[pctx] = 0;
+                    t_idx[pctx] = 0;
+                    q_cnt[pctx] = 0;
+                end
+            end
+        end
+
+        rg_slab_free <= free_bm;
+        writeVReg(slab_next,     nxt_snext);
+        writeVReg(slab_prev,     nxt_sprev);
+        writeVReg(ctx_has_slab,  has_s);
+        writeVReg(ctx_head_slab, h_slab);
+        writeVReg(ctx_head_idx,  h_idx);
+        writeVReg(ctx_tail_slab, t_slab);
+        writeVReg(ctx_tail_idx,  t_idx);
+        writeVReg(ctx_q_cnt,     q_cnt);
+        writeVReg(ctx_q_spilled, q_sp);
+        writeVReg(ctx_undo_cnt,  u_cnt);
     endrule
 
     // ========================================================================
@@ -353,7 +454,6 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
         Bool do_lseal_enq      = False;
         VSCIOLinkSealReqBits lseal_bits = ?;
 
-        // Same-cycle configure_input, lazy eviction tracking, beat ingest, or OoO tail-drop
         if (rw_cfg_input.wget matches tagged Valid .owner) begin
             Bit#(MAX_FIFO_CONTEXTS) vm1 = 0;
             for (Integer i = 0; i < valueOf(MAX_FIFO_CONTEXTS); i = i + 1)
@@ -369,10 +469,12 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                         ctx_tail_off[i]     <= 0;
                         ctx_tiles[i]        <= 0;
                         ctx_has_page[i]     <= False;
+                        ctx_head_is_sram[i] <= False;
                         ctx_tail_is_sram[i] <= False;
                         ctx_closed[i]       <= False;
                     end
                 end
+                rw_q_init_ctx.wset(zx);
                 rg_active_write_ctx <= zx;
             end
             rg_input_owner   <= tagged Valid owner;
@@ -381,33 +483,36 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
             PageHandle ev_pg = evicted_vp_q.first;
             evicted_vp_q.deq;
             for (Integer i = 0; i < valueOf(MAX_FIFO_CONTEXTS); i = i + 1) begin
-                if (ctx_valid[i][1] && ctx_has_page[i] && ctx_tail_page[i] == ev_pg)
-                    ctx_tail_is_sram[i] <= False;
+                if (ctx_valid[i][1] && ctx_has_page[i]) begin
+                    if (ctx_head_page[i] == ev_pg)
+                        ctx_head_is_sram[i] <= False;
+                    if (ctx_tail_page[i] == ev_pg)
+                        ctx_tail_is_sram[i] <= False;
+                end
             end
         end else if (!rg_shared_closed && in_beat_q.notEmpty) begin
             ChannelMessage cm = unpack(in_beat_q.first);
             FifoCtxIdx wctx = rg_active_write_ctx;
             if (cm.body matches tagged Tag_EndToken) begin
-                // Seal open partial page if any, and close input context
                 Bool need_seal = ctx_has_page[wctx] && (ctx_tail_off[wctx] != 0);
                 if (!need_seal || vsc_lseal_q.notFull) begin
                     in_beat_q.deq;
-            if (need_seal) begin
-                FrameOffset last_idx = ctx_tail_off[wctx] - 1;
-                UInt#(8) rem_ts = 8 - unpack(zeroExtend(ctx_tail_off[wctx]));
-                if (!ctx_closed[wctx]) begin
-                    nxt_open_ts = nxt_open_ts - rem_ts;
-                    rw_lost_tail_slots.wset(rem_ts);
-                end
-                do_lseal_enq = True;
-                lseal_bits   = pack(VSCIOLinkSealReq {
-                    page:          selCtxPage(readVReg(ctx_tail_page), wctx),
-                    idx:           last_idx,
-                    next_page:     tagged Invalid,
-                    terminal_none: True,
-                    seal_evict:    True
-                });
-            end
+                    if (need_seal) begin
+                        FrameOffset last_idx = ctx_tail_off[wctx] - 1;
+                        UInt#(8) rem_ts = 8 - unpack(zeroExtend(ctx_tail_off[wctx]));
+                        if (!ctx_closed[wctx]) begin
+                            nxt_open_ts = nxt_open_ts - rem_ts;
+                            rw_lost_tail_slots.wset(rem_ts);
+                        end
+                        do_lseal_enq = True;
+                        lseal_bits   = pack(VSCIOLinkSealReq {
+                            page:          selCtxPage(readVReg(ctx_tail_page), wctx),
+                            idx:           last_idx,
+                            next_page:     tagged Invalid,
+                            terminal_none: True,
+                            seal_evict:    True
+                        });
+                    end
                     for (Integer i = 0; i < valueOf(MAX_FIFO_CONTEXTS); i = i + 1) begin
                         if (wctx == fromInteger(i))
                             ctx_closed[i] <= True;
@@ -433,11 +538,32 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                     if (need_new_pg) begin
                         rg_ready_head   <= rg_ready_head + 1;
                         rg_ready_cnt[0] <= rg_ready_cnt[0] - 1;
-                        rw_tlb_alloc_inval.wset(wpage);
                         if (need_link) begin
                             PageHandle prev_pg = prev_tail_pg;
                             Bool prev_sram     = ctx_tail_is_sram[wctx];
-                            rw_tlb_link_ins.wset(tuple4(prev_pg, prev_sram, wpage, wsram));
+                            UInt#(16) w_spilled = ctx_q_spilled[wctx];
+                            Bool w_has_slab     = ctx_has_slab[wctx];
+                            UInt#(4) w_tidx     = ctx_tail_idx[wctx];
+                            Maybe#(IoSlabId) m_free_slab = firstFreeSlabHelper(rg_slab_free);
+
+                            if (w_spilled == 0 && w_has_slab && w_tidx < 15) begin
+                                UInt#(4) n_tidx = w_tidx + 1;
+                                q_data_rf.upd({ ctx_tail_slab[wctx], pack(n_tidx) }, tuple2(wpage, wsram));
+                                rw_q_push.wset(tuple3(wctx, False, 0));
+                            end else if (w_spilled == 0 && (!w_has_slab || w_tidx == 15)
+                                         &&& m_free_slab matches tagged Valid .ns) begin
+                                q_data_rf.upd({ ns, 4'd0 }, tuple2(wpage, wsram));
+                                rw_q_push.wset(tuple3(wctx, True, ns));
+                            end else begin
+                                if (wsram) begin
+                                    Bit#(7) s7 = truncate(pack(wpage.vp));
+                                    ooo_prev_sram.upd(s7, tuple2(prev_pg, prev_sram));
+                                end
+                                Bit#(5) uidx = pack(w_spilled)[4:0];
+                                ctx_spill_undo_rf.upd({ wctx, uidx }, tuple2(prev_pg, prev_sram));
+                                rw_q_spill_push.wset(wctx);
+                            end
+
                             do_lseal_enq = True;
                             lseal_bits   = pack(VSCIOLinkSealReq {
                                 page:          prev_pg,
@@ -462,8 +588,9 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                         if (wctx == fromInteger(i)) begin
                             if (need_new_pg) begin
                                 if (!ctx_has_page[i]) begin
-                                    ctx_head_page[i] <= wpage;
-                                    ctx_has_page[i]  <= True;
+                                    ctx_head_page[i]    <= wpage;
+                                    ctx_head_is_sram[i] <= wsram;
+                                    ctx_has_page[i]     <= True;
                                 end
                                 ctx_tail_page[i]    <= wpage;
                                 ctx_tail_is_sram[i] <= wsram;
@@ -479,7 +606,6 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                     inc_write = 1;
                 end
             end else begin
-                // Non-tile beat safety discard
                 in_beat_q.deq;
             end
         end else if (rg_ooo_tail_drop_en && rg_can_rewind
@@ -498,16 +624,27 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                 && ctx_has_page[vc] && (vc_tiles > 0);
 
             if (vic_still_ok) begin
-                PageHandle wpage = selCtxPage(readVReg(ctx_tail_page), vc);
-                Bool wsram       = ctx_tail_is_sram[vc];
-                UInt#(16) drop_t = (ctx_tail_off[vc] == 0) ? 8 : unpack(zeroExtend(ctx_tail_off[vc]));
-                Bool only_page   = (vc_tiles <= zeroExtend(drop_t));
-                IoTlbIdx ph      = ioTlbHash(wpage);
-                Bit#(7) s7       = truncate(pack(wpage.vp));
+                PageHandle wpage    = selCtxPage(readVReg(ctx_tail_page), vc);
+                Bool wsram          = ctx_tail_is_sram[vc];
+                UInt#(16) drop_t    = (ctx_tail_off[vc] == 0) ? 8 : unpack(zeroExtend(ctx_tail_off[vc]));
+                Bool only_page      = (vc_tiles <= zeroExtend(drop_t));
+                UInt#(16) v_spilled = ctx_q_spilled[vc];
+                UInt#(11) v_qcnt    = ctx_q_cnt[vc];
+
+                IoSlabId cur_ts = ctx_tail_slab[vc];
+                UInt#(4) cur_ti = ctx_tail_idx[vc];
+                IoSlabSlot prev_q_slot = (cur_ti > 0)
+                    ? { cur_ts, pack(cur_ti - 1) }
+                    : { slab_prev[cur_ts], 4'd15 };
+                let {q_prev_pg,    q_prev_sr}    = q_data_rf.sub(prev_q_slot);
+                Bit#(7) s7                       = truncate(pack(wpage.vp));
                 let {sram_prev_pg, sram_prev_sr} = ooo_prev_sram.sub(s7);
-                let {tlb_prev_pg,  tlb_prev_sr}  = tlb_prev_val_rf.sub(ph);
-                Bool tlb_prev_hit = testIoTlbBit(rg_tlb_prev_valid, ph) && (tlb_prev_tag_rf.sub(ph) == wpage);
-                Bool can_rewind_pg = only_page || wsram || tlb_prev_hit;
+                Bit#(5) uidx                     = pack(v_spilled - 1)[4:0];
+                let {undo_prev_pg, undo_prev_sr} = ctx_spill_undo_rf.sub({ vc, uidx });
+
+                Bool can_rewind_pg = only_page
+                                  || (v_spilled == 0 && v_qcnt != 0)
+                                  || (v_spilled > 0 && (wsram || ctx_undo_cnt[vc] > 0));
 
                 if (can_rewind_pg) begin
                     if (!ctx_closed[vc] && ctx_tail_off[vc] != 0) begin
@@ -515,8 +652,28 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                         nxt_open_ts = nxt_open_ts - rem_ts;
                         rw_lost_tail_slots.wset(rem_ts);
                     end
-                    PageHandle prev_pg = wsram ? sram_prev_pg : tlb_prev_pg;
-                    Bool prev_sr       = wsram ? sram_prev_sr : tlb_prev_sr;
+
+                    PageHandle prev_pg = unpack(0);
+                    Bool       prev_sr = False;
+                    if (!only_page) begin
+                        if (v_spilled == 0) begin
+                            if (v_qcnt == 1) begin
+                                prev_pg = selCtxPage(readVReg(ctx_head_page), vc);
+                                prev_sr = ctx_head_is_sram[vc];
+                            end else begin
+                                prev_pg = q_prev_pg;
+                                prev_sr = q_prev_sr;
+                            end
+                        end else if (wsram) begin
+                            prev_pg = sram_prev_pg;
+                            prev_sr = sram_prev_sr;
+                        end else begin
+                            prev_pg = undo_prev_pg;
+                            prev_sr = undo_prev_sr;
+                        end
+                    end
+
+                    rw_q_drop_pop.wset(tuple2(vc, only_page));
                     drop_free_q.enq(wpage);
                     ooo_dropped_q.enq(tuple2(ctx_sid[vc], drop_t));
                     rw_drop_release.wset(drop_t);
@@ -525,6 +682,7 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                             if (only_page) begin
                                 ctx_has_page[i]     <= False;
                                 ctx_tiles[i]        <= 0;
+                                ctx_head_is_sram[i] <= False;
                                 ctx_tail_is_sram[i] <= False;
                             end else begin
                                 ctx_tail_page[i]    <= prev_pg;
@@ -547,10 +705,11 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
     endrule
 
     // ========================================================================
-    // Rule 3: Output Config, Read Issue (Link-TLB + Refill) & Context Retire
+    // Rule 3: Output Config, Read Issue (Tagless Deque + Refill) & Retire
     // ========================================================================
     rule step_read_and_retire (isValid(rw_cfg_output.wget)
                                || page_free_after_rel_q.notEmpty
+                               || vsc_ftr_rsp_q.notEmpty
                                || isValid(rg_output_owner));
         Bool do_ret_free  = False;
         PageHandle ret_free_pg = ?;
@@ -558,6 +717,8 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
         Tuple2#(UInt#(32), PageHandle) pfrel_val = ?;
 
         if (rw_cfg_output.wget matches tagged Valid {.owner, .replay}) begin
+            if (vsc_ftr_rsp_q.notEmpty)
+                vsc_ftr_rsp_q.deq;
             Bit#(MAX_FIFO_CONTEXTS) vm0 = 0;
             for (Integer i = 0; i < valueOf(MAX_FIFO_CONTEXTS); i = i + 1)
                 vm0[i] = pack(ctx_valid[i][0]);
@@ -568,6 +729,7 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                 rg_read_off         <= 0;
                 rg_read_page_loaded <= False;
                 rg_read_need_next   <= False;
+                rg_fetched_next     <= tagged Invalid;
                 rg_ftr_wait         <= False;
                 rg_chain_inflight   <= False;
                 rg_read_issued      <= 0;
@@ -576,6 +738,21 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                 rg_fifo_replay      <= replay;
             end
         end else begin
+            FifoCtxIdx rctx    = rg_active_read_ctx;
+            PageHandle cur_pg  = rg_read_page_loaded ? rg_read_page : selCtxPage(readVReg(ctx_head_page), rctx);
+            Maybe#(PageHandle) eff_fetched_next = rg_fetched_next;
+            Bool eff_ftr_wait  = rg_ftr_wait;
+
+            if (vsc_ftr_rsp_q.notEmpty) begin
+                PageFooterRsp frsp = unpack(vsc_ftr_rsp_q.first);
+                vsc_ftr_rsp_q.deq;
+                eff_ftr_wait = False;
+                if (isValid(rg_output_owner) && !pw_ack_end_beat
+                    && frsp.page == cur_pg && frsp.footer.has_link) begin
+                    eff_fetched_next = tagged Valid frsp.footer.next_ref;
+                end
+            end
+
             // 1. Drain completed full-page frees once their 8th beat has retired
             if (page_free_after_rel_q.notEmpty && ret_free_q.notFull) begin
                 let {rel_thresh, old_pg} = page_free_after_rel_q.first;
@@ -588,25 +765,26 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
 
             // 2. EndToken beat acknowledged -> free partial tail page (if any) & close output
             if (pw_ack_end_beat && isValid(rg_output_owner)) begin
-                FifoCtxIdx rctx = rg_active_read_ctx;
                 if (!do_ret_free && ctx_has_page[rctx] && (ctx_tail_off[rctx] != 0)) begin
                     do_ret_free = True;
                     ret_free_pg = selCtxPage(readVReg(ctx_tail_page), rctx);
                 end
+                rw_q_read_close.wset(rctx);
                 for (Integer i = 0; i < valueOf(MAX_FIFO_CONTEXTS); i = i + 1) begin
                     if (rctx == fromInteger(i))
                         ctx_valid[i][0] <= False;
                 end
                 rg_output_owner <= tagged Invalid;
                 rg_fifo_replay  <= False;
+                eff_fetched_next = tagged Invalid;
+                eff_ftr_wait     = False;
             end else if (isValid(rg_output_owner)) begin
-                // 3. Issue ordered CH_IO reads & resolve cross-page Link-TLB transitions
-                FifoCtxIdx rctx = rg_active_read_ctx;
+                // 3. Issue ordered CH_IO reads & pop cross-page transitions from tagless deque
                 UInt#(32) rctx_tiles = selCtxTiles(readVReg(ctx_tiles), rctx);
-                PageHandle cur_pg = rg_read_page_loaded ? rg_read_page : selCtxPage(readVReg(ctx_head_page), rctx);
-                IoTlbIdx fh = ioTlbHash(cur_pg);
-                Bool tlb_hit = testIoTlbBit(rg_tlb_fwd_valid, fh) && (tlb_fwd_tag_rf.sub(fh) == cur_pg);
-                PageHandle nxt_pg = tlb_fwd_next_rf.sub(fh);
+                Bool q_has_next      = (ctx_q_cnt[rctx] != 0);
+                let {q_nxt_pg, .*}   = q_data_rf.sub({ ctx_head_slab[rctx], pack(ctx_head_idx[rctx]) });
+                Bool has_nxt_pg      = q_has_next || isValid(eff_fetched_next);
+                PageHandle nxt_pg    = q_has_next ? q_nxt_pg : fromMaybe(unpack(0), eff_fetched_next);
 
                 if (vsc_chain_done_q.notEmpty) begin
                     let {served, last_pg, m_nxt_pg} = vsc_chain_done_q.first;
@@ -614,52 +792,49 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                     UInt#(32) nxt_issued = rg_read_issued + zeroExtend(served);
                     rg_read_issued    <= nxt_issued;
                     rg_chain_inflight <= False;
+                    eff_fetched_next   = tagged Invalid;
+                    eff_ftr_wait       = False;
                     if (m_nxt_pg matches tagged Valid .np) begin
                         rg_read_page      <= np;
                         rg_read_off       <= 0;
                         rg_read_need_next <= False;
-                        rg_ftr_wait       <= False;
                     end else begin
-                        // last_pg was NOT freed on retire by VSC; keep it in rg_read_page
-                        // so rg_read_need_next safely resolves its future link or frees it on ctx_closed.
                         rg_read_page      <= last_pg;
                         rg_read_off       <= 7;
                         rg_read_need_next <= True;
-                        rg_ftr_wait       <= False;
                     end
                 end else if (rg_chain_inflight) begin
                     // Waiting for donor-side chained burst final beat
                 end else if (rg_read_need_next) begin
                     if (rg_read_issued < rctx_tiles) begin
-                        if (tlb_hit && page_free_after_rel_q.notFull) begin
+                        if (has_nxt_pg && page_free_after_rel_q.notFull) begin
                             do_pfrel_enq      = True;
                             pfrel_val         = tuple2(rg_read_issued, cur_pg);
-                            if (!rg_fifo_replay)
-                                rw_tlb_fwd_inval.wset(fh);
+                            if (q_has_next)
+                                rw_q_read_pop.wset(rctx);
                             rg_read_page      <= nxt_pg;
                             rg_read_off       <= 0;
                             rg_read_need_next <= False;
-                            rg_ftr_wait       <= False;
-                        end else if (!tlb_hit && !rg_ftr_wait && vsc_ftr_req_q.notFull) begin
+                            eff_fetched_next   = tagged Invalid;
+                            eff_ftr_wait       = False;
+                        end else if (!has_nxt_pg && !eff_ftr_wait && vsc_ftr_req_q.notFull) begin
                             vsc_ftr_req_q.enq(cur_pg);
-                            rg_ftr_wait <= True;
+                            eff_ftr_wait = True;
                         end
                     end else if (ctx_closed[rctx] && page_free_after_rel_q.notFull) begin
-                        // Stream ended cleanly on an exact 8-tile page boundary!
                         do_pfrel_enq      = True;
                         pfrel_val         = tuple2(rg_read_issued, cur_pg);
                         rg_read_need_next <= False;
-                        rg_ftr_wait       <= False;
+                        eff_fetched_next   = tagged Invalid;
+                        eff_ftr_wait       = False;
                     end
                 end else if ((rg_read_issued < rctx_tiles)
                              && (rg_read_off == 0)
                              && !isLocalPageHandle(cur_pg, rg_ox, rg_oy)
-                             && !tlb_hit
+                             && !has_nxt_pg
                              && (ctx_closed[rctx] ? ((rctx_tiles - rg_read_issued) >= 8)
                                                   : (rctx_tiles >= rg_read_issued + 16))) begin
-                    // Donor-side chained burst read on remote Link-TLB miss:
-                    // issue 1 request for up to 32 tiles (4 pages) so the donor chases local links at 1.0 tile/cc.
-                    // For still-open live streams, keep 1 page of headroom so every burst page is already linked.
+                    // Spilled remote overflow (> 1,024 queued pages): donor-side chained burst read
                     UInt#(32) safe_rem = ctx_closed[rctx]
                                        ? (rctx_tiles - rg_read_issued)
                                        : (rctx_tiles - rg_read_issued - 8);
@@ -670,7 +845,7 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                         && (free_rob >= 24 || (free_rob >= 16 && safe_rem < 24) || (free_rob >= 8 && safe_rem < 16))) begin
                         UInt#(32) pages_n = min(4, min(safe_rem >> 3, free_rob >> 3));
                         UInt#(2)  pm1     = truncate(pages_n - 1);
-                        vsc_chain_rd_req_q.enq(tuple3(cur_pg, pm1, !rg_fifo_replay));
+                        vsc_chain_rd_req_q.enq(tuple3(cur_pg, pm1, True));
                         rg_read_page        <= cur_pg;
                         rg_read_page_loaded <= True;
                         rg_chain_inflight   <= True;
@@ -682,20 +857,30 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                     rg_read_page_loaded <= True;
                     rg_read_issued      <= rg_read_issued + 1;
 
+                    // Early local footer prefetch when spilled (> 1,024 pages) for 0-bubble page hop
+                    if (rg_read_off < 7 && !has_nxt_pg && !eff_ftr_wait
+                        && isLocalPageHandle(cur_pg, rg_ox, rg_oy) && vsc_ftr_req_q.notFull) begin
+                        UInt#(32) cur_pg_end = (rg_read_issued - zeroExtend(unpack(rg_read_off))) + 8;
+                        if (rctx_tiles >= cur_pg_end + 8) begin
+                            vsc_ftr_req_q.enq(cur_pg);
+                            eff_ftr_wait = True;
+                        end
+                    end
+
                     if (rg_read_off == 7) begin
-                        if ((rg_read_issued + 1 < rctx_tiles) && tlb_hit && page_free_after_rel_q.notFull) begin
+                        if ((rg_read_issued + 1 < rctx_tiles) && has_nxt_pg && page_free_after_rel_q.notFull) begin
                             do_pfrel_enq      = True;
                             pfrel_val         = tuple2(rg_read_issued + 1, cur_pg);
-                            if (!rg_fifo_replay)
-                                rw_tlb_fwd_inval.wset(fh);
+                            if (q_has_next)
+                                rw_q_read_pop.wset(rctx);
                             rg_read_page      <= nxt_pg;
                             rg_read_off       <= 0;
                             rg_read_need_next <= False;
-                            rg_ftr_wait       <= False;
+                            eff_fetched_next   = tagged Invalid;
+                            eff_ftr_wait       = False;
                         end else begin
                             rg_read_page      <= cur_pg;
                             rg_read_need_next <= True;
-                            rg_ftr_wait       <= False;
                         end
                     end else begin
                         rg_read_page <= cur_pg;
@@ -703,6 +888,9 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
                     end
                 end
             end
+
+            rg_fetched_next <= eff_fetched_next;
+            rg_ftr_wait     <= eff_ftr_wait;
         end
 
         if (do_pfrel_enq)
@@ -802,15 +990,15 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
         endmethod
 
         method Action configure_input(GlobalPortID owner)
-                if (rg_tlb_inited && !in_beat_q.notEmpty);
+                if (!in_beat_q.notEmpty);
             rw_cfg_input.wset(owner);
         endmethod
 
         method Bool can_configure_input(StreamID sid) =
-            rg_tlb_inited && !in_beat_q.notEmpty && canConfigureInput(sid);
+            !in_beat_q.notEmpty && canConfigureInput(sid);
 
         method Action configure_output(GlobalPortID owner, Bool replay)
-                if (rg_tlb_inited && !isValid(rg_output_owner));
+                if (!isValid(rg_output_owner));
             rw_cfg_output.wset(tuple2(owner, replay));
         endmethod
 
@@ -850,9 +1038,9 @@ module mkOoOPrefetchAG(OoOPrefetchAGIfc);
         method Bool ooo_drop_pending() = ooo_dropped_q.notEmpty;
     endinterface
 
-    method Bool can_put_fifo_beat() = rg_tlb_inited && !rg_shared_closed && in_beat_q.notFull;
+    method Bool can_put_fifo_beat() = !rg_shared_closed && in_beat_q.notFull;
     method Action put_fifo_beat(ChannelMessageBits cm_bits)
-            if (rg_tlb_inited && !rg_shared_closed && in_beat_q.notFull);
+            if (!rg_shared_closed && in_beat_q.notFull);
         in_beat_q.enq(cm_bits);
     endmethod
 

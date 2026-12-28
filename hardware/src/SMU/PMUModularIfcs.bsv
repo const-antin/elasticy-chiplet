@@ -43,6 +43,7 @@ import MemoryBackendIfc::*;
 
 typedef 1152 LOCAL_BANK_HANDLES;
 typedef 512  LINK_TLB_ENTRIES;
+typedef 2048 VPD_QUEUE_SLOTS;
 typedef 48   VTM_ROB_SLOTS;
 typedef 32   VTM_CH_ROB_SLOTS;
 
@@ -51,11 +52,17 @@ typedef 32   VTM_CH_ROB_SLOTS;
 typedef VPReference PageHandle;
 typedef PageHandle  VirtualPageId; // Alias for self-describing PageHandle
 typedef Bit#(11)    BankHandle;    // Local 0..1151 physical page index in BankServer
-typedef Bit#(9)     LinkTlbIdx;    // 0..511 Active Link-TLB index
+typedef Bit#(9)     LinkTlbIdx;    // Legacy 9b index alias
+typedef Bit#(11)    QSlotIdx;      // 0..2047 tagless queue pool slot index
+typedef Bit#(12)    QSlotTicket;   // [11]=1: queued QSlotIdx[10:0]; 12'd0: spilled overflow
 typedef Bit#(3)     FrameOffset;   // 0..7 (FRAMES_PER_SET = 8)
 typedef Bit#(3)     EvictPri;      // 0..7 (7 = pinned / non-evictable)
 typedef Bit#(6)     RobTag;        // [5] = 0: CH_MODE (0..31), [5:4] = 2'b10: CH_IO (32..47)
 typedef Bit#(5)     ChRobSlot;     // CH_MODE 32-slot ROB index (0..31)
+
+function Bool isQueuedTicket(QSlotTicket t) = (t[11] == 1'b1);
+function QSlotIdx ticketToQSlot(QSlotTicket t) = t[10:0];
+function QSlotTicket makeQSlotTicket(QSlotIdx idx) = { 1'b1, idx };
 
 typedef struct {
     PageHandle  page;
@@ -64,8 +71,8 @@ typedef struct {
 typedef PageSlotId VirtualSlotId;
 
 typedef struct {
-    PageHandle page;
-    Bit#(2)    gen;
+    PageHandle  page;
+    QSlotTicket qslot;
 } TaggedPage deriving (Bits, Eq, FShow);
 typedef TaggedPage TaggedVPage;
 
@@ -1059,18 +1066,19 @@ typedef struct {
     Bool               payload_ready; // True  -> frame <= commit_idx is committed and readable
     NextKind           nk;            // NEXT_FRAME / NEXT_SET / NEXT_NONE / NEXT_PENDING
     Maybe#(PageHandle) next_page;     // Valid when nk == NEXT_SET
+    QSlotTicket        next_qslot;    // Queue slot ticket of next_page (12'd0 if spilled)
 } VPTraverseRes deriving (Bits, Eq, FShow);
 typedef Bit#(SizeOf#(VPTraverseRes)) VPTraverseResBits;
 
 interface VPDescriptorCoreIfc;
-    method ActionValue#(Bit#(2)) init_page_gen(PageHandle freshly_leased_page);
+    method ActionValue#(QSlotTicket) init_page_gen(PageHandle freshly_leased_page);
     method Action write_slot(TaggedPage cur, FrameOffset idx, Bool is_chunk_term,
                              Maybe#(Tuple2#(TaggedPage, FrameOffset)) prev_to_link);
     method Action close_open_tail(TaggedPage tail_page, FrameOffset tail_idx);
     method Action install_refilled_footer(PageFooterRspBits rsp_bits);
-    method Action notify_page_retired(PageHandle retired_page);
-    (* always_ready *) method Tuple3#(Bool, Bool, PageHandle) lookup_cached_link(PageHandle page);
-    (* always_ready *) method VPTraverseResBits traverse_next(PageSlotId slot);
+    method Action notify_page_retired(PageHandle retired_page, QSlotTicket retired_qslot);
+    (* always_ready *) method Tuple4#(Bool, Bool, PageHandle, QSlotTicket) lookup_cached_link(PageHandle page, QSlotTicket qslot);
+    (* always_ready *) method VPTraverseResBits traverse_next(PageSlotId slot, QSlotTicket qslot);
     method Action reset_descriptors();
 endinterface
 
@@ -1172,6 +1180,7 @@ typedef enum {
 typedef struct {
     TraversalOp   op;
     PageSlotId    target_slot;
+    QSlotTicket   target_qslot;
     Bool          dealloc_page;         // Frees target_slot.page upon ROB retirement
     Bool          is_final_chunk_read;  // Drives GH #75 chunk refund (local issue or ROB capture)
     Bool          is_final_par_tile;    // Drives GH #75 parallel tile refund
@@ -1198,6 +1207,7 @@ typedef Bit#(SizeOf#(ReadIssuePlan)) ReadIssuePlanBits;
 
 typedef struct {
     PageHandle    page;
+    QSlotTicket   qslot;
     Bool          free_vp;
     Bit#(8)       head_idx;
     Bool          matrix_done;
@@ -1209,6 +1219,7 @@ typedef Bit#(SizeOf#(ModeRetireEntry)) ModeRetireEntryBits;
 
 typedef struct {
     PageSlotId    slot;
+    QSlotTicket   qslot;
     Bool          free_vp;
     Bool          pt_resolve;
     Bool          par_read;
@@ -1235,7 +1246,7 @@ interface ReadAGIfc;
     (* always_ready *) method Bool can_accept_token();
     method Action accept_token(PMUTokenDescBits tok_bits);
     method Action accept_token_end();
-    method Action notify_passthrough_head(PageHandle head_page);
+    method Action notify_passthrough_head(PageHandle head_page, QSlotTicket head_qslot);
     method Action notify_stream_end_loc(Maybe#(PageSlotId) final_slot);
     method Action push_rt2d_batch(Bit#(SizeOf#(RT2DBatchDesc)) batch_bits);
     (* always_ready *) method Bool has_active_read();
@@ -1243,8 +1254,12 @@ interface ReadAGIfc;
     (* always_ready *)
     method Maybe#(ReadIssuePlanBits) peek_issue(Bool payload_ready, NextKind nk,
                                                 Maybe#(PageHandle) next_page,
-                                                PageSlotId head_slot);
-    method Action commit_issue(NextKind nk, Maybe#(PageHandle) next_page, PageSlotId head_slot);
+                                                QSlotTicket next_qslot,
+                                                PageSlotId head_slot,
+                                                QSlotTicket head_qslot);
+    method Action commit_issue(NextKind nk, Maybe#(PageHandle) next_page,
+                               QSlotTicket next_qslot, PageSlotId head_slot,
+                               QSlotTicket head_qslot);
     method Action on_retire(ModeRetireEntryBits retired_bits);
     (* always_ready *) method Maybe#(PMUTokenDescBits) pending_self_token();
     method Action ack_self_token();
