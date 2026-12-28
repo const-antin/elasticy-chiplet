@@ -175,13 +175,10 @@ def main():
     psg_raw = os.environ.get('DAM_PSG_TILES')
     if psg_raw is not None and psg_raw not in ('0', '1'):
         parser.error('DAM_PSG_TILES must be 0 or 1')
-    psg_tiles = (psg_raw == '1') if psg_raw is not None else (
-        args.transport_mode == 'hybrid' and not args.cache_memory and not args.l2_node and not args.composed_service
-    )
     if args.composed_lower:
         if args.design or args.cache_memory or args.l2_node or args.composed_service or args.transport_mode!='hybrid':
             parser.error('composed lower needs regular-PMU hybrid transport and its own layout')
-        if not psg_tiles or os.environ.get('DAM_IO_RAMULATOR')=='1':
+        if psg_raw == '0' or os.environ.get('DAM_IO_RAMULATOR')=='1':
             parser.error('composed lower requires PSG tiles and the separate memory service')
         lower=json.loads(args.composed_lower.read_text())
         if not 0<lower['credit_clients']<=256 or lower['lanes']>1024:
@@ -245,6 +242,10 @@ def main():
     else:
         width, height = 2*args.grid_n+1, 2*args.grid_n+2
     hierarchical=bool(lower or args.composed_service or (design and design.is_hierarchical()))
+    psg_tiles = (psg_raw == '1') if psg_raw is not None else (
+        args.transport_mode == 'hybrid' and not args.cache_memory and not args.l2_node
+        and not args.composed_service and hierarchical and bool(lower or (design and design.uses_io_pmu()))
+    )
     if design and design.mode == 'chiplet' and not args.l2_node and not hierarchical:
         parser.error('chiplet designs require hierarchical routing with a COMM node; '
                      'use non-chiplet (monolithic) mode for fabrics without COMM')

@@ -37,8 +37,8 @@ interface OrdinaryTile;
  method Bool reconfig_applied;
 endinterface
 function HybridMeshEdge ordinaryEdge(OrdinaryHybridVCNode#(slots) node,Integer d,Wire#(Bit#(3)) permissions);
- Vector#(3,FIFOF#(HybridControl)) incoming=newVector;
- Vector#(3,SendCommit#(HybridControl)) outgoing=newVector;
+ Vector#(3,FIFOF#(HybridControlWord)) incoming=newVector;
+ Vector#(3,SendCommit#(HybridControlWord)) outgoing=newVector;
  for(Integer c=0;c<3;c=c+1) begin
   incoming[c]=node.control.planes[c].mesh_in[d];
   outgoing[c]=node.control.planes[c].mesh_out[d];
