@@ -258,7 +258,7 @@ module mkHybridUpperVCRouterCore#(Location initial_location)(HybridUpperVCRouter
                                  destination[o - valueOf(HybridMeshPorts)] == 1;
                 eligible_head[o][i] <= isValid(head) && executable && stream_ready;
                 Bool routed = o < valueOf(HybridMeshPorts) ? route == unpack(fromInteger(o)) :
-                    route == HLocal && f.key.target_port.pid == fromInteger(o-valueOf(HybridMeshPorts));
+                    route == HLocal && (zeroExtend(f.key.target_port.pid) == UInt#(8)'(fromInteger(o-valueOf(HybridMeshPorts))));
                 frontier_head[o][i] <= isValid(head) && routed && f.private_mode && !isValid(route_cache[i]) &&
                     (o>=valueOf(HybridMeshPorts) || !isValid(stream_links[o].free_private));
             endrule
@@ -670,7 +670,7 @@ module mkHybridVCRouterCoreImpl#(Bool twoSlotInputs, Location initial_location)(
                         let owner = destination_identity[lp];
                         Bool owns = !isValid(owner) || owner == tagged Valid hybridConnectionID(f.key);
                         Bool ready = f.kind==HData ? destination[lp]==1 : marker_destination[lp]==1;
-                        executable = route==HLocal && f.key.target_port.pid==fromInteger(lp) && owns && ready;
+                        executable = route==HLocal && (zeroExtend(f.key.target_port.pid)==UInt#(8)'(fromInteger(lp))) && owns && ready;
                     end
                 end
                 Bool elig_i = isValid(head) && executable;
