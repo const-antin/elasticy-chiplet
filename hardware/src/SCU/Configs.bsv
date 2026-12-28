@@ -310,13 +310,14 @@ typedef struct {
     // tile (in AwaitingDiscard) instead of per-step indices, and `Select`
     // does not bump `t_st` on `is_last_step` (t_st-free Reduce mode).
     Bool      emit_final;
-    // When > 0, enables zero-padding ragged Reduce mode with physical tile
-    // fold S_f = ragged_tile_fold (dividing num_contexts = C * S_f). Each
-    // logical invocation consumes one trigger + one ctr_max (raw logical
-    // length N >= 1), emits N * S_f primary tiles on lane 0, and emits
-    // C * S_f finals on lane 1 (min(N, C) * S_f from feedback followed by
-    // max(0, C - N) * S_f neutral init tiles when N < C).
-    UInt#(16) ragged_tile_fold;
+    // When > 0, enables stop-token-triggered zero-padding ragged Reduce mode
+    // (no ctr_max count stream and no trigger lane). Lane 2 (`ctr_max_input_idx`)
+    // carries a lockstep reference tap of the input stream; a sequence ends
+    // whenever `h[2].st >= stop_rank` (shifted +2 by Downtiler for physical tile
+    // axes). Emits `N * S_f` primary tiles on lane 0 and `C * S_f` finals on
+    // lane 1 (min(N, C) * S_f feedback finals followed by max(0, C - N) * S_f
+    // neutral fills when N < C).
+    UInt#(8)  stop_rank;
 } SelectConfig deriving (Bits, FShow, Eq);
 
 // Scan-loop keep/drop gate: consumes `data`+`ctr` pairwise, keeping `data`
@@ -506,7 +507,7 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
             output_indices[0] = tagged Valid x.output_idx;
         end
         tagged Tag_Select .x: begin
-            if (!x.autonomous && x.ragged_tile_fold == 0) input_indices[0] = tagged Valid x.trigger_input_idx;
+            if (!x.autonomous && x.stop_rank == 0) input_indices[0] = tagged Valid x.trigger_input_idx;
             input_indices[1] = tagged Valid x.feedback_input_idx;
             if (!x.autonomous) input_indices[2] = tagged Valid x.ctr_max_input_idx;
             output_indices[0] = tagged Valid x.output_idx;

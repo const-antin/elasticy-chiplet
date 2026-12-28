@@ -147,8 +147,8 @@ def test_serialized_graph_to_bsv(mode, tmp_path, monkeypatch):
                 "tree": 24, "linear": 24}
     assert config.count("emit_final: True") == expected[mode]
     if mode in ("count", "masked"):
-        folds = [int(f) for f in re.findall(r"ragged_tile_fold: (\d+)", config)]
-        assert sum(f > 0 for f in folds) == 3, f"expected 3 ragged stage-1 Selects, got {folds}"
+        ranks = [int(r) for r in re.findall(r"stop_rank: (\d+)", config)]
+        assert sum(r > 0 for r in ranks) == 3, f"expected 3 stop-token stage-1 Selects, got {ranks}"
     if mode == "static":
         assert "3 complete recurrences reserved" in result.stderr
 

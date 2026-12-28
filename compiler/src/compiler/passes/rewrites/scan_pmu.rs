@@ -23,7 +23,7 @@ pub fn fold_controls(mut graph: NodeVec) -> NodeVec {
     let mut removed=HashSet::new(); let mut replacements=Vec::new();
     for (i,n) in graph.iter().enumerate() {
         let Some(s)=n.as_any().downcast_ref::<nodes::Select>() else {continue};
-        if s.static_scan.is_some() || s.ragged_tile_fold > 0 {continue;}
+        if s.static_scan.is_some() || s.stop_rank > 0 {continue;}
         let (Some(&a),Some(&b))=(producers.get(&s.trigger),producers.get(&s.ctr_max)) else {continue};
         let (Some(c),Some(l))=(graph[a].as_any().downcast_ref::<nodes::Counter>(),graph[b].as_any().downcast_ref::<nodes::Literal>()) else {continue};
         if c.input.is_some() || consumers[&s.trigger]!=1 || consumers[&s.ctr_max]!=1 ||
@@ -48,11 +48,47 @@ pub fn recurrences(graph: &NodeVec) -> Vec<Vec<usize>> {
     let mut g=petgraph::graph::DiGraph::<(),()>::new();
     let ids:Vec<_>=(0..graph.len()).map(|_|g.add_node(())).collect();
     let producers:HashMap<_,_>=graph.iter().enumerate().flat_map(|(i,n)|n.get_outputs().into_iter().map(move |c|(c,i))).collect();
-    for (i,n) in graph.iter().enumerate() {for c in n.get_inputs() {if let Some(&p)=producers.get(&c) {g.add_edge(ids[p],ids[i],());}}}
+    let mut consumers:HashMap<_,Vec<usize>>=HashMap::new();
+    for (i,n) in graph.iter().enumerate() {
+        for c in n.get_inputs() {
+            consumers.entry(c).or_default().push(i);
+            if let Some(&p)=producers.get(&c) {g.add_edge(ids[p],ids[i],());}
+        }
+    }
     let mut result:Vec<_>=petgraph::algo::kosaraju_scc(&g).into_iter().filter_map(|scc| {
         let mut ns:Vec<_>=scc.into_iter().map(|n|n.index()).collect(); ns.sort_unstable();
-        (ns.len()>1 && ns.iter().filter(|&&i|graph[i].as_any().is::<nodes::Select>()).count()==1 &&
-            ns.iter().filter(|&&i|graph[i].as_any().is::<nodes::Bufferize>()).count()==1).then_some(ns)
+        if !(ns.len()>1 && ns.iter().filter(|&&i|graph[i].as_any().is::<nodes::Select>()).count()==1 &&
+            ns.iter().filter(|&&i|graph[i].as_any().is::<nodes::Bufferize>()).count()==1) {
+            return None;
+        }
+        // Pull in any Broadcast whose consumers all live inside this SCC
+        // (e.g. a local stop-token tap feeding Select.ref and the fold Map)
+        // so it packs into PMU_SCAN's M0 stage instead of sending duplicate
+        // full-rate copies across the NoC!
+        let set: HashSet<usize> = ns.iter().copied().collect();
+        let sel_idx = *ns.iter().find(|&&i| graph[i].as_any().is::<nodes::Select>()).unwrap();
+        let sel_meta = graph[sel_idx].get_meta();
+        let mut extras = Vec::new();
+        for &node_idx in &ns {
+            for edge in graph[node_idx].get_inputs() {
+                if let Some(&p) = producers.get(&edge) {
+                    if !set.contains(&p)
+                        && !extras.contains(&p)
+                        && graph[p].as_any().is::<nodes::Broadcast>()
+                        && graph[p].get_meta().context == sel_meta.context
+                        && graph[p].get_meta().chiplet_placement == sel_meta.chiplet_placement
+                        && graph[p].get_outputs().iter().all(|o| {
+                            consumers.get(o).is_some_and(|cs| !cs.is_empty() && cs.iter().all(|c| set.contains(c)))
+                        })
+                    {
+                        extras.push(p);
+                    }
+                }
+            }
+        }
+        ns.extend(extras);
+        ns.sort_unstable();
+        Some(ns)
     }).collect(); result.sort();result
 }
 

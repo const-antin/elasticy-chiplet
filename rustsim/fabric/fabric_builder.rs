@@ -331,7 +331,7 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
             num_contexts,
             index_output_idx,
             emit_final,
-            ragged_tile_fold,
+            stop_rank,
         } => {
             assert!(static_scan.is_none(), "autonomous Scan PMU requires the BSV/DAM hardware backend");
             ReconfigurableMetaUnitConfig::Select(SelectConfig {
@@ -345,7 +345,7 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
                 num_contexts: *num_contexts,
                 index_output_idx: index_output_idx.map(|v| v as usize),
                 emit_final: *emit_final,
-                ragged_tile_fold: *ragged_tile_fold,
+                stop_rank: *stop_rank,
             })
         }
         MetaCfg::RotateMeta { input_idx, output_idx, reset_rank: _ } => {

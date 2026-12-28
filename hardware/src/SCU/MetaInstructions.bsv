@@ -115,7 +115,7 @@ function Bool validMetaInstruction(MetaInstruction c);
                     if (c.parameters[5] > 0)
                         ok = ok && c.parameters[1] == 0 && ins == 6 &&
                             c.parameters[4] == 1 && outs == 3 &&
-                            lanes > 0 && lanes <= 256 && lanes % c.parameters[5] == 0;
+                            lanes > 0 && lanes <= 256;
                     else
                         ok = ok && c.parameters[1] == 0 && ins == 7;
                 end

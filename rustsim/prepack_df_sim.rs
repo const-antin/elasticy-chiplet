@@ -1621,11 +1621,11 @@ pub fn attach_prepack_df_simulation<'a>(
             let rcv_feedback = take_recv(&mut slots, s.feedback_input)?;
             let snd = take_send(&mut slots, s.output)?;
             match s.index_output {
-                Some(index_edge) if s.emit_final && s.ragged_tile_fold > 0 => {
+                Some(index_edge) if s.emit_final && s.stop_rank > 0 => {
                     let snd_final = take_send(&mut slots, index_edge)?;
-                    program_builder.add_child(DfSelect::new_with_contexts_and_final_ragged(
+                    program_builder.add_child(DfSelect::new_with_contexts_and_final_stop_ref(
                         rcv_ctr_max, init, rcv_feedback, snd,
-                        s.num_contexts, snd_final, s.ragged_tile_fold,
+                        s.num_contexts, snd_final, s.stop_rank,
                     ));
                 }
                 Some(index_edge) if s.emit_final => {

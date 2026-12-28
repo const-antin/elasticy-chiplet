@@ -24,6 +24,7 @@ pub(crate) fn emit_body(
     outputs: &[ChannelID],
     state_tiles: &[[SymTileDim; 2]],
     element_tiles: &[[SymTileDim; 2]],
+    extra_taps: &[(ChannelID, ChannelID)],
     buffers: ForkBuffers,
     meta: &NodeMeta,
     emitted: &mut NodeVec,
@@ -37,6 +38,9 @@ pub(crate) fn emit_body(
     }
     for (edge, outer) in body.outputs.iter().zip(outputs) {
         taps.entry(*edge).or_default().push(*outer);
+    }
+    for &(edge, outer) in extra_taps {
+        taps.entry(edge).or_default().push(outer);
     }
     let bind =
         |edge: ChannelID, src: Option<ChannelID>, size: &[SymTileDim; 2], emitted: &mut NodeVec| {

@@ -2129,6 +2129,11 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let (ctx, mut result) = self.begin_visit(node, ts);
         let mut copy = node.clone();
         ctx.wire_copy(&mut copy, 0);
+        if copy.stop_rank > 0 {
+            // Downtiling appends 2 physical tile dims inside every tensor stream
+            // (matching visit_accum's `rank + 2`).
+            copy.stop_rank += 2;
+        }
         result.push(Box::new(copy) as Box<dyn Node>);
         Box::new(result)
     }
@@ -3228,7 +3233,7 @@ impl<'a> NodeVisitor for Downtiler<'a> {
         let loop_value = ChannelID::new();
         crate::compiler::passes::rewrites::iteration::emit_body(
             &node.body, &[map_input], &elems, &[loop_value], &[tile_size.clone()],
-            &vec![tile_size.clone(); elems.len()],
+            &vec![tile_size.clone(); elems.len()], &[],
             crate::compiler::passes::rewrites::iteration::ForkBuffers::None,
             &node.meta, &mut result,
         );

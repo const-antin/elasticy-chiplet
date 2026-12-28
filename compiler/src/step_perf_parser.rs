@@ -2865,18 +2865,24 @@ fn parse_scope(
                     SymTileDim::Static(n) => *n, _ => 1,
                 }).product::<usize>().max(1);
                 let length = product(axes);
+                // Static lengths fold into autonomous Select via a Literal.
+                // Dynamic/ragged lengths use stop-token-triggered Select
+                // directly from the input stream — no ctr_id required.
+                // If an older protobuf still attaches ctr_id, pass it through
+                // so reduce_lower can retire any unused MetadataGen cleanly.
                 let ctr = if let Some(id) = red.ctr_id {
-                    get_or_create_input!(id, red.ctr_stream_idx.unwrap_or(0))
-                } else {
-                    let count = length.expect("dynamic Reduce requires ctr");
+                    Some(get_or_create_input!(id, red.ctr_stream_idx.unwrap_or(0)))
+                } else if let Some(count) = length {
                     assert!(count > 0 && count <= u32::MAX as usize);
                     let ch = ChannelID::new();
                     nodes.push(Box::new(crate::compiler::graph::nodes::Literal::new_with_count(
                         crate::compiler::graph::tile::Tile::from_scalar(Scalar::U32(count as u32)),
                         ch, [SymTileDim::Static(1), SymTileDim::Static(1)], invocations)));
-                    ch
+                    Some(ch)
+                } else {
+                    None
                 };
-                let mut r = Reduce::new_temporal(inputs, outputs, Some(ctr), body, neutral, tiles, rank);
+                let mut r = Reduce::new_temporal(inputs, outputs, ctr, body, neutral, tiles, rank);
                 r.combine = combine;
                 r.input_tile_sizes = element_types.iter().map(to_symbolic).collect();
                 r.invocations = invocations;

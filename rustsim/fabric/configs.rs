@@ -751,9 +751,9 @@ pub struct SelectConfig {
     /// tile (in AwaitingDiscard) instead of per-step indices (`t_st`-free
     /// Reduce mode).
     pub emit_final: bool,
-    /// When `> 0`, enables zero-padding ragged Reduce mode with physical tile
-    /// fold `S_f = ragged_tile_fold` (dividing `num_contexts = C * S_f`).
-    pub ragged_tile_fold: u16,
+    /// When `> 0`, enables stop-token-triggered zero-padding ragged Reduce
+    /// mode (no `ctr_max` count stream, no `trigger` lane).
+    pub stop_rank: u8,
 }
 frag_struct!(SelectConfig {
     trigger_input_idx,
@@ -766,7 +766,7 @@ frag_struct!(SelectConfig {
     num_contexts,
     index_output_idx,
     emit_final,
-    ragged_tile_fold
+    stop_rank
 });
 
 /// `TakeLastConfig` — keeps the tiles of the last LOGICAL tile on the

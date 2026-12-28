@@ -343,21 +343,87 @@ pub fn choose_reduce_chunking(
     (graph, decisions)
 }
 
+/// Pick a body-internal stream edge carrying stop tokens for `Select[state_idx]`
+/// in stop-token-triggered mode (`stop_rank > 0`):
+/// 1. Prefer an operand of a `Map` inside `state_idx`'s recurrence that does NOT
+///    depend on `body.states[state_idx]` and matches `s_f` (so it already enters
+///    this field's `PMU_SCAN` — zero extra external NoC links!).
+/// 2. Fall back to any `body.elements` input matching `s_f` (or `body.elements[0]`).
+fn pick_stop_ref_edge(
+    body: &IterationBody,
+    state_idx: usize,
+    s_f: usize,
+    field_tiles: &[[SymTileDim; 2]],
+    element_tiles: &[[SymTileDim; 2]],
+    physical_tile_size: usize,
+) -> ChannelID {
+    use std::collections::HashSet;
+    let mut sizes: HashMap<ChannelID, [SymTileDim; 2]> = HashMap::new();
+    for (&id, tile) in body.states.iter().zip(field_tiles) {
+        sizes.insert(id, tile.clone());
+    }
+    for (&id, tile) in body.elements.iter().zip(element_tiles) {
+        sizes.insert(id, tile.clone());
+    }
+    let mut dep_on_f: HashSet<ChannelID> = HashSet::new();
+    dep_on_f.insert(body.states[state_idx]);
+    let mut streamed: HashSet<ChannelID> = body.elements.iter().copied().collect();
+    for m in &body.maps {
+        let size = m.tile_size.clone().unwrap_or_else(|| {
+            let mut size = sizes[&m.inputs[0]].clone();
+            for e in &m.inputs[1..] {
+                for (d, rhs) in size.iter_mut().zip(&sizes[e]) {
+                    if matches!(d, SymTileDim::Static(1)) {
+                        *d = rhs.clone();
+                    }
+                }
+            }
+            size
+        });
+        sizes.insert(m.output, size);
+        if m.inputs.iter().any(|e| dep_on_f.contains(e)) {
+            dep_on_f.insert(m.output);
+        }
+        if m.inputs.iter().any(|e| streamed.contains(e)) {
+            streamed.insert(m.output);
+        }
+    }
+    for m in &body.maps {
+        if dep_on_f.contains(&m.output) {
+            for &e in &m.inputs {
+                if !dep_on_f.contains(&e)
+                    && streamed.contains(&e)
+                    && tile_fold_count(&sizes[&e], physical_tile_size) == s_f
+                {
+                    return e;
+                }
+            }
+        }
+    }
+    for (&e, tile) in body.elements.iter().zip(element_tiles) {
+        if tile_fold_count(tile, physical_tile_size) == s_f {
+            return e;
+        }
+    }
+    body.elements[0]
+}
+
 /// Emit one temporal recurrence over `inputs` -> `finals`
 /// using `Select(emit_final = true)` + `IterationBody` DAG + optional carry
 /// `Bufferize` (zero `TakeLast`, zero `t_st`).
+/// When `stop_rank > 0`, `Select` is triggered directly by stop tokens tapped
+/// from the recurrence's input stream (`ctr` / `ctr_literal` are unused).
 #[allow(clippy::too_many_arguments)]
 fn emit_select_reduce_ring(
     body: &IterationBody,
     inputs: &[ChannelID],
     finals: &[ChannelID],
-    ctr: ChannelID,
     ctr_literal: Option<&nodes::Literal>,
     neutral: &[Scalar],
     field_tiles: &[[SymTileDim; 2]],
     element_tiles: &[[SymTileDim; 2]],
     chunk_factor: usize,
-    ragged: bool,
+    stop_rank: usize,
     feedback_buffer: bool,
     balance_state_taps: bool,
     invocations: usize,
@@ -366,19 +432,36 @@ fn emit_select_reduce_ring(
     emitted: &mut NodeVec,
 ) {
     let arity = body.arity();
-    // Clone a private Literal per Select when `ctr` is a static Literal so
-    // `scan_pmu::fold_controls` can fold `(Counter, Literal)` into autonomous
-    // `Select.static_scan` (saving 2 external input lanes per PMU_SCAN group).
-    let ctr_taps: Vec<ChannelID> = if let Some(lit_proto) = ctr_literal {
+    let stop_driven = stop_rank > 0;
+    let mut extra_taps: Vec<(ChannelID, ChannelID)> = Vec::new();
+    // Static autonomous mode: clone a private Literal per Select so
+    // `scan_pmu::fold_controls` folds `(Counter, Literal)` into autonomous
+    // `Select.static_scan` (0 external control lanes).
+    // Stop-token mode (`stop_rank > 0`): tap a lockstep stop-token stream
+    // directly from the body's input/operand edges (0 ctr_max, 0 trigger).
+    let ctr_taps: Vec<ChannelID> = if stop_driven {
+        (0..arity)
+            .map(|f| {
+                let s_f = tile_fold_count(&field_tiles[f], physical_tile_size);
+                let body_edge = pick_stop_ref_edge(
+                    body,
+                    f,
+                    s_f,
+                    field_tiles,
+                    element_tiles,
+                    physical_tile_size,
+                );
+                let ref_ch = ChannelID::new();
+                extra_taps.push((body_edge, ref_ch));
+                ref_ch
+            })
+            .collect()
+    } else {
+        let lit_proto = ctr_literal.expect("autonomous Select ring requires static Literal ctr");
         (0..arity)
             .map(|f| {
                 let s_f = tile_fold_count(&field_tiles[f], physical_tile_size);
                 let num_contexts = s_f * chunk_factor.max(1);
-                let lit_count = if ragged {
-                    invocations.max(1)
-                } else {
-                    (invocations * num_contexts).max(1)
-                };
                 let ch = ChannelID::new();
                 let mut lit = nodes::Literal::new_with_count(
                     lit_proto.value.clone(),
@@ -386,25 +469,13 @@ fn emit_select_reduce_ring(
                     lit_proto
                         .get_tile_size()
                         .unwrap_or([SymTileDim::Static(1), SymTileDim::Static(1)]),
-                    lit_count,
+                    (invocations * num_contexts).max(1),
                 );
                 lit.meta = meta.clone();
                 emitted.push(Box::new(lit));
                 ch
             })
             .collect()
-    } else if arity == 1 {
-        vec![ctr]
-    } else {
-        let outs: Vec<ChannelID> = (0..arity).map(|_| ChannelID::new()).collect();
-        let mut bc = nodes::Broadcast::new_with_tile_size(
-            ctr,
-            outs.clone(),
-            [SymTileDim::Static(1), SymTileDim::Static(1)],
-        );
-        bc.meta = meta.clone();
-        emitted.push(Box::new(bc));
-        outs
     };
 
     let mut acc_edges = Vec::with_capacity(arity);
@@ -418,31 +489,8 @@ fn emit_select_reduce_ring(
             "Reduce field {f} needs {num_contexts} contexts >= MAX_SCAN_CONTEXTS ({MAX_SCAN_CONTEXTS})"
         );
 
-        // In equal-trip-count mode, an external counter supplies one count per
-        // logical invocation and Select consumes a copy for every physical
-        // context. In ragged mode, Select consumes one count + one trigger per
-        // logical invocation directly (no RepeatStatic/Flatten needed).
-        let ctr_input = if !ragged && ctr_literal.is_none() && num_contexts > 1 {
-            let repeated = ChannelID::new();
-            let flat = ChannelID::new();
-            let one = [SymTileDim::Static(1), SymTileDim::Static(1)];
-            let mut repeat = nodes::RepeatStatic::new_with_tile_size(
-                ctr_taps[f],
-                num_contexts,
-                repeated,
-                one.clone(),
-            );
-            let mut flatten = nodes::Flatten::new_with_tile_size(repeated, flat, vec![1], one);
-            repeat.meta = meta.clone();
-            flatten.meta = meta.clone();
-            emitted.push(Box::new(repeat));
-            emitted.push(Box::new(flatten));
-            flat
-        } else {
-            ctr_taps[f]
-        };
         let trigger = ChannelID::new();
-        if !ragged {
+        if !stop_driven {
             let mut trig_ctr = nodes::Counter::new_with_tile_size(
                 None,
                 trigger,
@@ -464,15 +512,13 @@ fn emit_select_reduce_ring(
             trigger,
             fb_in,
             sel_out,
-            ctr_input,
+            ctr_taps[f],
             field_tiles[f].clone(),
         );
         select.num_contexts = num_contexts;
         select.index_output = Some(finals[f]);
         select.emit_final = true; // t_st-free Reduce mode: emits finals in AwaitingDiscard!
-        if ragged {
-            select.ragged_tile_fold = s_f;
-        }
+        select.stop_rank = stop_rank;
         select.meta = meta.clone();
         emitted.push(Box::new(select));
 
@@ -515,6 +561,7 @@ fn emit_select_reduce_ring(
         &fb_write_edges,
         field_tiles,
         element_tiles,
+        &extra_taps,
         if chunk_factor <= 1 || field_tiles.iter().chain(element_tiles)
             .any(|t| tile_fold_count(t, physical_tile_size) != 1)
             || std::env::var("HWSIM_REDUCE_FORK_FIFO").as_deref() == Ok("0")
@@ -592,26 +639,29 @@ pub fn lower_temporal_reduces(
             continue;
         }
 
-        let ctr = r.ctr.unwrap_or_else(|| {
-            panic!(
-                "Reduce {}: temporal multi-field/chunked Reduce requires `ctr` edge",
-                r.id
-            )
+        let ctr_lit = r.ctr.and_then(|c| literal_producers.get(&c));
+        let static_divisible = ctr_lit.is_some_and(|lit| {
+            !lit.value.data.is_empty()
+                && lit.value.data.iter().flatten().all(|v| match *v {
+                    Scalar::U32(n) => n > 0 && (n as usize) % chunks == 0,
+                    Scalar::U64(n) => n > 0 && (n as usize) % chunks == 0,
+                    Scalar::I32(n) => n > 0 && (n as usize) % chunks == 0,
+                    _ => false,
+                })
         });
+        let stop_rank = if static_divisible { 0 } else { r.reduce_rank.max(1) };
 
-        let ctr_lit = literal_producers.get(&ctr);
         if chunks == 1 {
             emit_select_reduce_ring(
                 &r.body,
                 &r.inputs,
                 &r.outputs,
-                ctr,
-                ctr_lit,
+                if stop_rank == 0 { ctr_lit } else { None },
                 &r.neutral,
                 &field_tiles,
                 element_tiles,
                 1,
-                false,
+                stop_rank,
                 fb,
                 false,
                 r.invocations,
@@ -633,18 +683,8 @@ pub fn lower_temporal_reduces(
             // on each Select's `emit_final` port (t_st-free, zero TakeLast).
             let chunk_finals: Vec<ChannelID> =
                 (0..r.body.arity()).map(|_| ChannelID::new()).collect();
-            let static_divisible = ctr_lit.is_some_and(|lit| {
-                !lit.value.data.is_empty()
-                    && lit.value.data.iter().flatten().all(|v| match *v {
-                        Scalar::U32(n) => n > 0 && (n as usize) % chunks == 0,
-                        Scalar::U64(n) => n > 0 && (n as usize) % chunks == 0,
-                        Scalar::I32(n) => n > 0 && (n as usize) % chunks == 0,
-                        _ => false,
-                    })
-            });
-            let use_ragged = !static_divisible;
-            let stage1_lit = if use_ragged {
-                ctr_lit.cloned()
+            let stage1_lit = if stop_rank > 0 {
+                None
             } else {
                 ctr_lit.map(|lit| {
                     let mut per_c = lit.clone();
@@ -671,13 +711,12 @@ pub fn lower_temporal_reduces(
                 &r.body,
                 &r.inputs,
                 &chunk_finals,
-                ctr,
                 stage1_lit.as_ref(),
                 &r.neutral,
                 &field_tiles,
                 element_tiles,
                 chunks,
-                use_ragged,
+                stop_rank,
                 fb,
                 balance,
                 r.invocations,
@@ -686,7 +725,7 @@ pub fn lower_temporal_reduces(
                 &mut out_graph,
             );
 
-            // The serial epilogue receives partial states, never raw elements.
+            // The serial epilogue receives exactly C partial states per sequence.
             let epilogue_ctr = ChannelID::new();
             let ep_lit = nodes::Literal::new_with_count(
                 Tile::from_scalar(Scalar::U32(chunks as u32)),
@@ -698,13 +737,12 @@ pub fn lower_temporal_reduces(
                 r.combine.as_ref().unwrap_or(&r.body),
                 &chunk_finals,
                 &r.outputs,
-                epilogue_ctr,
                 Some(&ep_lit),
                 &r.neutral,
                 &field_tiles,
                 &field_tiles,
                 1,
-                false,
+                0,
                 balance,
                 false,
                 r.invocations,
@@ -715,16 +753,18 @@ pub fn lower_temporal_reduces(
         }
     }
 
-    // Each Select now owns its private count. Drop only the superseded
-    // literal producers, otherwise codegen sees an IO with no destination.
+    // Drop superseded count producers (both static Literals and legacy
+    // MetadataGen/SelectGen counts that only fed Reduce.ctr).
     let consumed: std::collections::HashSet<_> =
         out_graph.iter().flat_map(|n| n.get_inputs()).collect();
     out_graph.retain(|n| {
-        n.as_any()
-            .downcast_ref::<nodes::Literal>()
-            .map_or(true, |l| {
-                !retired_counts.contains(&l.output) || consumed.contains(&l.output)
-            })
+        if let Some(l) = n.as_any().downcast_ref::<nodes::Literal>() {
+            !retired_counts.contains(&l.output) || consumed.contains(&l.output)
+        } else if let Some(sg) = n.as_any().downcast_ref::<nodes::SelectGen>() {
+            !retired_counts.contains(&sg.output) || consumed.contains(&sg.output)
+        } else {
+            true
+        }
     });
     (out_graph, lowered_count, chunked_count)
 }

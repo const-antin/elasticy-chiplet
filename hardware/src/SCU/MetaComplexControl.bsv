@@ -272,18 +272,19 @@ function MetaDecision metaComplexControl(MetaInstruction c, MetaState s,
             MetaState w = s;
             UInt#(32) count = c.parameters[0] == 0 ? 1 : c.parameters[0];
             Bool emit_final = c.parameters[4] == 1 && outputs[1] == 1;
-            UInt#(32) tile_fold = c.parameters[5];
+            UInt#(32) stop_rank = c.parameters[5];
             for (Integer k = 0; k < 3; k = k + 1) begin
                 if (h[k].valid && h[k].end_token) begin
                     d.idle_consume[k] = 1; w.ended[k] = 1;
                 end
             end
-            if (tile_fold != 0) begin
-                // Zero-padding ragged Reduce mode (emit_final == True):
-                // r0: primary emission index (0..total_out-1; 0 = ready for new invocation)
-                // r1: total_out = N * tile_fold for current invocation
-                // r2: fb_finals_left (min(total_out, count) from prior invocation)
-                // r3: empty_finals_left (count - min(total_out, count) when N < C)
+            if (stop_rank != 0) begin
+                // Stop-token-triggered zero-padding ragged Reduce mode (no ctr_max!):
+                // r0: primary emission index in current sequence (0, 1, ...)
+                // r2: fb_finals_left (min(N * S_f, count) from prior sequence)
+                // r3: empty_finals_left (count - min(N * S_f, count) when N < C)
+                // Lane 2 (h[2]) carries a lockstep stop-token tap of the input stream;
+                // a sequence closes whenever `h[2].st >= stop_rank`.
                 // Lane 1 emits fb_finals_left feedback finals first, then empty_finals_left
                 // neutral fills (deterministic order across all fields regardless of latency).
                 // Lane 0 dual-issues init/carry emissions on disjoint ports for II=1.000.
@@ -322,29 +323,15 @@ function MetaDecision metaComplexControl(MetaInstruction c, MetaState s,
                     d.next_state = w;
                 end
                 Bool finals_clear = w.r[2] == 0 && w.r[3] == 0;
-                Bool is_start = s.r[0] == 0;
                 Bool in_init = s.r[0] < count;
-                Bool lane0_ready = False;
-                UInt#(32) total = s.r[1];
-                if (is_start) begin
-                    if (h[2].valid && h[2].data_token && h[2].tile_payload) begin
-                        UInt#(16) input_max = truncate(h[2].low);
-                        total = zeroExtend(input_max) * tile_fold;
-                        Bool last = total <= 1;
-                        lane0_ready = !last || finals_clear;
-                    end
-                end else if (in_init) begin
-                    Bool last = s.r[0] + 1 == total;
-                    lane0_ready = !last || finals_clear;
-                end else begin
-                    Bool last = s.r[0] + 1 == total;
-                    lane0_ready = s.r[2] == 0 && !final_used_fb && h[1].valid && h[1].data_token && (!last || finals_clear);
-                end
+                Bool last = zeroExtend(h[2].st) >= stop_rank;
+                Bool lane0_ready = h[2].valid && h[2].data_token
+                    && (!last || finals_clear)
+                    && (in_init || (s.r[2] == 0 && !final_used_fb && h[1].valid && h[1].data_token));
                 if (lane0_ready) begin
-                    Bool last = s.r[0] + 1 >= total;
                     d.valid = True;
                     d.offers = emitted_final ? 3 : 1;
-                    Bit#(NUM_PORTS) lane0_consume = is_start ? 4 : (in_init ? 0 : 2);
+                    Bit#(NUM_PORTS) lane0_consume = in_init ? 4 : 6;
                     d.consume = (final_used_fb ? 2 : 0) | lane0_consume;
                     if (in_init) begin
                         d.results[0].payload = MetaFillPayload;
@@ -358,9 +345,9 @@ function MetaDecision metaComplexControl(MetaInstruction c, MetaState s,
                     d.idle_state.locked = True;
                     d.next_state = w;
                     d.next_state.locked = False;
-                    d.next_state.r[1] = total;
                     if (last) begin
-                        UInt#(32) fb_finals = total < count ? total : count;
+                        UInt#(32) next_pos = s.r[0] + 1;
+                        UInt#(32) fb_finals = next_pos < count ? next_pos : count;
                         d.next_state.r[0] = 0;
                         d.next_state.r[2] = fb_finals;
                         d.next_state.r[3] = count - fb_finals;

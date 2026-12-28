@@ -180,12 +180,12 @@ pub(crate) fn emit_meta_union(meta: &MetaCfg) -> (String, bool) {
         // Preserve BF16 bits on the 16-bit datapath; the narrow integer timing
         // model intentionally keeps only the low Scalar-width bits. A sized
         // literal directly assigned to Scalar rejects the 4-bit timing build.
-        MetaCfg::SelectMeta{static_scan, trigger_input_idx, ctr_max_input_idx, feedback_input_idx, output_idx, init_value, init_st, init_t_st, num_contexts, index_output_idx, emit_final, ragged_tile_fold} => {
-            format!("tagged Valid (tagged Tag_Select SelectConfig {{\n autonomous: {}, invocation_count: {}, trip_count: {},\n trigger_input_idx: {}, ctr_max_input_idx: {}, feedback_input_idx: {}, output_idx: {}, init_data: unpack(truncate(16'h{:04x})), init_st: {}, init_t_st: {}, num_contexts: {}, index_output_idx: {}, emit_final: {}, ragged_tile_fold: {} }})",
+        MetaCfg::SelectMeta{static_scan, trigger_input_idx, ctr_max_input_idx, feedback_input_idx, output_idx, init_value, init_st, init_t_st, num_contexts, index_output_idx, emit_final, stop_rank} => {
+            format!("tagged Valid (tagged Tag_Select SelectConfig {{\n autonomous: {}, invocation_count: {}, trip_count: {},\n trigger_input_idx: {}, ctr_max_input_idx: {}, feedback_input_idx: {}, output_idx: {}, init_data: unpack(truncate(16'h{:04x})), init_st: {}, init_t_st: {}, num_contexts: {}, index_output_idx: {}, emit_final: {}, stop_rank: {} }})",
                 bsv_bool(static_scan.is_some()), static_scan.map_or(0, |s|s.0), static_scan.map_or(0, |s|s.1),
                 bsv_i32(*trigger_input_idx), bsv_i32(*ctr_max_input_idx), bsv_i32(*feedback_input_idx), bsv_i32(*output_idx),
                 init_value, bsv_u32(*init_st as u32), bsv_u32(*init_t_st as u32), bsv_u32((*num_contexts).max(1) as u32),
-                bsv_maybe_u32(index_output_idx.map(|v| v as u32)), bsv_bool(*emit_final), bsv_u32(*ragged_tile_fold as u32))
+                bsv_maybe_u32(index_output_idx.map(|v| v as u32)), bsv_bool(*emit_final), bsv_u32(*stop_rank as u32))
         }
         MetaCfg::RotateMeta{input_idx, output_idx, reset_rank: _} => {
             let out_lst = bsv_list(&output_idx.iter().map(|o| bsv_u32(o.unwrap_or(0))).collect::<Vec<_>>());
@@ -1416,7 +1416,7 @@ mod tests {
     /// the meta unit routes no second output.
     #[test]
     fn emit_select_meta_without_index_port_is_invalid() {
-        let (cfg, _) = emit_meta_union(&MetaCfg::SelectMeta { static_scan: None, emit_final: false, ragged_tile_fold: 0,
+        let (cfg, _) = emit_meta_union(&MetaCfg::SelectMeta { static_scan: None, emit_final: false, stop_rank: 0,
             trigger_input_idx: 2, ctr_max_input_idx: 1, feedback_input_idx: 0,
             output_idx: 0, init_value: 0, init_st: 1, init_t_st: 0,
             num_contexts: 2, index_output_idx: None,
@@ -1429,7 +1429,7 @@ mod tests {
 
     #[test]
     fn emit_select_meta_full_256_contexts() {
-        let (cfg,_) = emit_meta_union(&MetaCfg::SelectMeta { static_scan: None, emit_final: false, ragged_tile_fold: 0,
+        let (cfg,_) = emit_meta_union(&MetaCfg::SelectMeta { static_scan: None, emit_final: false, stop_rank: 0,
             trigger_input_idx:2, ctr_max_input_idx:1, feedback_input_idx:0,
             output_idx:0, init_value:0, init_st:1, init_t_st:0,
             num_contexts:256, index_output_idx:None,
@@ -1439,7 +1439,7 @@ mod tests {
 
     #[test]
     fn emit_select_meta_with_index_port_emits_valid_lane() {
-        let (cfg, _) = emit_meta_union(&MetaCfg::SelectMeta { static_scan: None, emit_final: false, ragged_tile_fold: 0,
+        let (cfg, _) = emit_meta_union(&MetaCfg::SelectMeta { static_scan: None, emit_final: false, stop_rank: 0,
             trigger_input_idx: 2, ctr_max_input_idx: 1, feedback_input_idx: 0,
             output_idx: 0, init_value: 0, init_st: 1, init_t_st: 0,
             num_contexts: 2, index_output_idx: Some(3),

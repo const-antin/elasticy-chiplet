@@ -125,9 +125,11 @@ pub struct Select {
     /// tile (emitted in place of discarding it) instead of per-step indices,
     /// and `Select` performs no `t_st` bumping (`t_st`-free Reduce mode).
     emit_final: bool,
-    /// When `> 0`, enables zero-padding ragged Reduce mode with physical tile
-    /// fold `S_f = ragged_tile_fold` (dividing `num_contexts = C * S_f`).
-    ragged_tile_fold: usize,
+    /// When `> 0`, enables stop-token-triggered zero-padding ragged Reduce
+    /// mode (no `ctr_max` count stream, no `trigger` channel). `ctr_max`
+    /// carries a lockstep reference tap of the input stream; sequences close
+    /// when `tile.st as usize >= stop_rank`.
+    stop_rank: usize,
 }
 
 impl Select {
@@ -177,20 +179,21 @@ impl Select {
         )
     }
 
-    /// `Select` in zero-padding ragged `t_st`-free Reduce mode (no trigger channel).
+    /// `Select` in stop-token-triggered zero-padding ragged `t_st`-free Reduce mode
+    /// (no count stream, no trigger channel; `stop_ref` carries input stop tokens).
     #[allow(clippy::too_many_arguments)]
-    pub fn new_with_contexts_and_final_ragged(
-        ctr_max: Receiver<Message>,
+    pub fn new_with_contexts_and_final_stop_ref(
+        stop_ref: Receiver<Message>,
         init: TaggedTile,
         feedback: Receiver<Message>,
         output: Sender<Message>,
         num_contexts: usize,
         final_output: Sender<Message>,
-        ragged_tile_fold: usize,
+        stop_rank: usize,
     ) -> Self {
         Self::build(
-            ctr_max, init, None, feedback, output, num_contexts,
-            Some(final_output), true, ragged_tile_fold,
+            stop_ref, init, None, feedback, output, num_contexts,
+            Some(final_output), true, stop_rank,
         )
     }
 
@@ -215,13 +218,13 @@ impl Select {
         num_contexts: usize,
         index_output: Option<Sender<Message>>,
         emit_final: bool,
-        ragged_tile_fold: usize,
+        stop_rank: usize,
     ) -> Self {
         assert!(num_contexts >= 1, "Select: num_contexts must be at least 1");
-        if ragged_tile_fold > 0 {
+        if stop_rank > 0 {
             assert!(
-                emit_final && num_contexts % ragged_tile_fold == 0,
-                "Select: ragged_tile_fold={ragged_tile_fold} requires emit_final and must divide num_contexts={num_contexts}"
+                emit_final,
+                "Select: stop_rank={stop_rank} requires emit_final"
             );
         }
         let s = Self {
@@ -233,7 +236,7 @@ impl Select {
             num_contexts,
             index_output,
             emit_final,
-            ragged_tile_fold,
+            stop_rank,
             context_info: ContextInfo::default(),
         };
         s.ctr_max.attach_receiver(&s);
@@ -379,16 +382,16 @@ impl Select {
         }
     }
 
-    fn try_dequeue_ctr_max_ragged(&self) -> Option<usize> {
+    fn try_dequeue_stop_ref(&self) -> Option<u8> {
         loop {
             match self.ctr_max.peek() {
                 PeekResult::Something(el) => {
                     wait_until(&self.time, el.time);
                     let m = self.ctr_max.dequeue(&self.time).unwrap().data;
                     match m {
-                        Message::Tile(t) => return Some(t.tile.data as usize),
+                        Message::Tile(t) => return Some(t.st),
                         Message::End => return None,
-                        other => panic!("Select: ragged ctr_max channel: expected Tile or End, got {other:?}"),
+                        other => panic!("Select: stop_ref channel: expected Tile or End, got {other:?}"),
                     }
                 }
                 PeekResult::Nothing(pt) => advance_on_nothing(&self.time, pt),
@@ -426,31 +429,31 @@ impl Context for Select {
     /// to a context performs exactly one of its steps. `S == 1` walks the
     /// identical sequence the original single-loop implementation did.
     fn run(&mut self) {
-        if self.ragged_tile_fold > 0 {
+        if self.stop_rank > 0 {
             let count = self.num_contexts;
-            let tile_fold = self.ragged_tile_fold;
-            while let Some(n) = self.try_dequeue_ctr_max_ragged() {
-                assert!(n > 0, "Select: ragged ctr_max must be at least 1, got 0");
-                let total = n * tile_fold;
-                for p in 0..total {
-                    if p < count {
-                        enqueue_now(&self.time, &self.output, Message::Tile(self.init));
-                    } else {
-                        let t = self.next_feedback_tile();
-                        enqueue_now(&self.time, &self.output, Message::Tile(t));
-                    }
-                    self.time.incr_cycles(1);
+            let mut out_pos = 0usize;
+            while let Some(ref_st) = self.try_dequeue_stop_ref() {
+                if out_pos < count {
+                    enqueue_now(&self.time, &self.output, Message::Tile(self.init));
+                } else {
+                    let t = self.next_feedback_tile();
+                    enqueue_now(&self.time, &self.output, Message::Tile(t));
                 }
-                let fb_finals = total.min(count);
-                for _ in 0..fb_finals {
-                    self.discard_one_feedback();
-                    self.time.incr_cycles(1);
-                }
-                if let Some(out) = &self.index_output {
-                    for _ in fb_finals..count {
-                        enqueue_now(&self.time, out, Message::Tile(self.init));
+                self.time.incr_cycles(1);
+                out_pos += 1;
+                if ref_st as usize >= self.stop_rank {
+                    let fb_finals = out_pos.min(count);
+                    for _ in 0..fb_finals {
+                        self.discard_one_feedback();
                         self.time.incr_cycles(1);
                     }
+                    if let Some(out) = &self.index_output {
+                        for _ in fb_finals..count {
+                            enqueue_now(&self.time, out, Message::Tile(self.init));
+                            self.time.incr_cycles(1);
+                        }
+                    }
+                    out_pos = 0;
                 }
             }
             enqueue_now(&self.time, &self.output, Message::End);

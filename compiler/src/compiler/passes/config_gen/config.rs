@@ -82,7 +82,7 @@ pub enum MetaCfg {
     /// `None` -- the overwhelmingly common case -- emits `tagged Invalid`,
     /// so the meta unit routes no second output and the scan costs what it
     /// costs today.
-    SelectMeta  { static_scan: Option<(u32,u16)>, trigger_input_idx: i32, ctr_max_input_idx: i32, feedback_input_idx: i32, output_idx: i32, init_value: u16, init_st: u8, init_t_st: u8, num_contexts: u16, index_output_idx: Option<i32>, emit_final: bool, ragged_tile_fold: u16 },
+    SelectMeta  { static_scan: Option<(u32,u16)>, trigger_input_idx: i32, ctr_max_input_idx: i32, feedback_input_idx: i32, output_idx: i32, init_value: u16, init_st: u8, init_t_st: u8, num_contexts: u16, index_output_idx: Option<i32>, emit_final: bool, stop_rank: u8 },
     RotateMeta  { input_idx: i32, output_idx: Vec<Option<u32>>, reset_rank: Option<u32> },
     StreamifyMeta { input_idx: i32, output_idx: i32 },
     ParallelizeMeta { input_idx: i32, output_idx: Vec<Option<u32>>, par_factor: u32, grid_rows: u32, grid_cols: u32 },
@@ -526,7 +526,7 @@ fn collect_meta_cfg_for_group_inner(
             continue;
         }
         if let Some(sel) = n.as_any().downcast_ref::<nodes::Select>() {
-            let ti = if sel.static_scan.is_some() || sel.ragged_tile_fold > 0 {0} else {*in_lane.get(&sel.trigger).expect("port missing") as i32};
+            let ti = if sel.static_scan.is_some() || sel.stop_rank > 0 {0} else {*in_lane.get(&sel.trigger).expect("port missing") as i32};
             let ci = if sel.static_scan.is_some() {0} else {*in_lane.get(&sel.ctr_max).expect("port missing") as i32};
             let fi = *in_lane.get(&sel.feedback_input).expect("port missing") as i32;
             let oo = *ch_k.get(&sel.output).expect("port missing") as i32;
@@ -549,7 +549,7 @@ fn collect_meta_cfg_for_group_inner(
                 num_contexts: checked_select_contexts(sel.num_contexts),
                 index_output_idx: xo,
                 emit_final: sel.emit_final,
-                ragged_tile_fold: sel.ragged_tile_fold as u16,
+                stop_rank: sel.stop_rank as u8,
             });
             continue;
         }
