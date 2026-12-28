@@ -32,18 +32,7 @@ def main():
         key=lambda p: int(p.stem.rsplit('_', 1)[1]),
     )
     if m_part or sib_parts or ('static void schedule_posedge_CLK(' not in source.read_text(errors='ignore')):
-        call_args = list(args)
-        if os.environ.get('DAM_CXX_TAIL_O0') == '1':
-            if 'clang' not in Path(compiler).name:
-                raise RuntimeError('DAM_CXX_TAIL_O0 requires Clang with GlobalISel CSE flags')
-            is_head = not m_part
-            is_tail = bool(sib_parts) and (source.name == sib_parts[-1].name)
-            if is_head or is_tail:
-                call_args = [x for x in call_args if not x.startswith('-O')] + [
-                    '-O0', '-mllvm', '-enable-cse-in-irtranslator=false',
-                    '-mllvm', '-enable-cse-in-legalizer=false',
-                ]
-        subprocess.run([compiler, *call_args], check=True)
+        subprocess.run([compiler, *args], check=True)
         return
     jobs = max(1, int(os.environ.get('DAM_BUILD_JOBS', '1')))
     parts = max(jobs, (sum(1 for _ in source.open()) + 79999) // 80000)
