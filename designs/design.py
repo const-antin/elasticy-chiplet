@@ -223,6 +223,24 @@ class Design:
             raise DesignError(f'{self.name}: chiplet column boundaries must align with partition col_widths')
         if not cuts(self.chiplet_row_heights).issubset(cuts(self.row_heights)):
             raise DesignError(f'{self.name}: chiplet row boundaries must align with partition row_heights')
+        if self.mode == 'chiplet':
+            if not self.is_hierarchical():
+                raise DesignError(
+                    f'{self.name}: chiplet designs require hierarchical routing with a COMM node; '
+                    'use non-chiplet (monolithic) mode for fabrics without COMM')
+            for chip in self.chiplets():
+                has_comm = any(
+                    self.grid[y][x] == 'COMM'
+                    for y in range(chip.y0, chip.y0 + chip.height)
+                    for x in range(chip.x0, chip.x0 + chip.width)
+                )
+                if not has_comm:
+                    raise DesignError(
+                        f'{self.name}: chiplet ({chip.cx},{chip.cy}) is missing a COMM node; '
+                        'every chiplet must use hierarchical routing with a COMM node')
+        elif self.is_hierarchical():
+            raise DesignError(
+                f'{self.name}: non-chiplet (monolithic) designs must not use hierarchical COMM nodes')
 
     def _validate_inter_chiplet(self) -> None:
         if self.inter_chiplet is None:

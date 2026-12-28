@@ -1,5 +1,5 @@
 {
-  "name": "chiplet-4x4-n1",
+  "name": "chiplet-4x4-n1-hierarchical",
   "description": "4x4 separate chiplets, each a local GRID_N=1 (3x4) tile with its own IO ring.",
   "mode": "chiplet",
   "generator": {
@@ -13,22 +13,23 @@
       "top",
       "left",
       "bottom"
-    ]
+    ],
+    "hierarchical": true
   },
   "grid": [
-    ["Rsv",  "IO", "Rsv", "Rsv",  "IO", "Rsv", "Rsv",  "IO", "Rsv", "Rsv",  "IO", "Rsv"],
+    ["COMM",  "IO", "Rsv", "COMM",  "IO", "Rsv", "COMM",  "IO", "Rsv", "COMM",  "IO", "Rsv"],
     [ "IO", "MMU", "PMU",  "IO", "MMU", "PMU",  "IO", "MMU", "PMU",  "IO", "MMU", "PMU"],
     ["Rsv", "PMU",  "CU", "Rsv", "PMU",  "CU", "Rsv", "PMU",  "CU", "Rsv", "PMU",  "CU"],
     ["Rsv",  "IO", "PMU", "Rsv",  "IO", "PMU", "Rsv",  "IO", "PMU", "Rsv",  "IO", "PMU"],
-    ["Rsv",  "IO", "Rsv", "Rsv",  "IO", "Rsv", "Rsv",  "IO", "Rsv", "Rsv",  "IO", "Rsv"],
+    ["COMM",  "IO", "Rsv", "COMM",  "IO", "Rsv", "COMM",  "IO", "Rsv", "COMM",  "IO", "Rsv"],
     [ "IO", "MMU", "PMU",  "IO", "MMU", "PMU",  "IO", "MMU", "PMU",  "IO", "MMU", "PMU"],
     ["Rsv", "PMU",  "CU", "Rsv", "PMU",  "CU", "Rsv", "PMU",  "CU", "Rsv", "PMU",  "CU"],
     ["Rsv",  "IO", "PMU", "Rsv",  "IO", "PMU", "Rsv",  "IO", "PMU", "Rsv",  "IO", "PMU"],
-    ["Rsv",  "IO", "Rsv", "Rsv",  "IO", "Rsv", "Rsv",  "IO", "Rsv", "Rsv",  "IO", "Rsv"],
+    ["COMM",  "IO", "Rsv", "COMM",  "IO", "Rsv", "COMM",  "IO", "Rsv", "COMM",  "IO", "Rsv"],
     [ "IO", "MMU", "PMU",  "IO", "MMU", "PMU",  "IO", "MMU", "PMU",  "IO", "MMU", "PMU"],
     ["Rsv", "PMU",  "CU", "Rsv", "PMU",  "CU", "Rsv", "PMU",  "CU", "Rsv", "PMU",  "CU"],
     ["Rsv",  "IO", "PMU", "Rsv",  "IO", "PMU", "Rsv",  "IO", "PMU", "Rsv",  "IO", "PMU"],
-    ["Rsv",  "IO", "Rsv", "Rsv",  "IO", "Rsv", "Rsv",  "IO", "Rsv", "Rsv",  "IO", "Rsv"],
+    ["COMM",  "IO", "Rsv", "COMM",  "IO", "Rsv", "COMM",  "IO", "Rsv", "COMM",  "IO", "Rsv"],
     [ "IO", "MMU", "PMU",  "IO", "MMU", "PMU",  "IO", "MMU", "PMU",  "IO", "MMU", "PMU"],
     ["Rsv", "PMU",  "CU", "Rsv", "PMU",  "CU", "Rsv", "PMU",  "CU", "Rsv", "PMU",  "CU"],
     ["Rsv",  "IO", "PMU", "Rsv",  "IO", "PMU", "Rsv",  "IO", "PMU", "Rsv",  "IO", "PMU"]

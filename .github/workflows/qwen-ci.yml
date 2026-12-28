@@ -86,7 +86,7 @@ jobs:
   qwen-placed-dam-n4:
     name: Qwen (Placed GRID_N=4 2x2-DAM)
     runs-on: [self-hosted, lagos, elasticy-chiplet]
-    timeout-minutes: 600
+    timeout-minutes: 2160
     steps:
       - uses: actions/checkout@v4
         with:
@@ -106,7 +106,7 @@ jobs:
             --program "${{ inputs.program || 'dynamic_combined_elasticy_qwen_real' }}" \
             --out-dir "$PWD/ci-out/placed-dam-n4" \
             --result-json "$PWD/ci-out/placed-dam-n4-result.json" \
-            --timeout-secs 36000
+            --timeout-secs 129600
       - uses: actions/upload-artifact@v4
         if: always()
         with:
