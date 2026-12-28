@@ -638,11 +638,12 @@ pub fn lower_temporal_reduces(
         });
         let stop_rank = if static_trip.is_some() { 0 } else { r.reduce_rank.max(1) };
 
+        let raw_finals: Vec<ChannelID> = (0..r.outputs.len()).map(|_| ChannelID::new()).collect();
         if chunks == 1 {
             emit_select_reduce_ring(
                 &r.body,
                 &r.inputs,
-                &r.outputs,
+                &raw_finals,
                 static_trip,
                 &r.neutral,
                 &field_tiles,
@@ -693,7 +694,7 @@ pub fn lower_temporal_reduces(
             emit_select_reduce_ring(
                 r.combine.as_ref().unwrap_or(&r.body),
                 &chunk_finals,
-                &r.outputs,
+                &raw_finals,
                 Some(chunks as u16),
                 &r.neutral,
                 &field_tiles,
@@ -707,6 +708,27 @@ pub fn lower_temporal_reduces(
                 &r.meta,
                 &mut out_graph,
             );
+        }
+
+        // Collapse the `reduce_rank` eliminated axes on every final output stream
+        // (`st >= 3 -> st - 1` per reduced axis after downtiling +2), matching
+        // `Accum` and the logical output shape `[outer...]` so downstream
+        // `AccumRetile` / `Map` consumers see aligned stop tokens.
+        let collapse_steps = r.reduce_rank.max(1);
+        for ((&raw, &out_ch), tile) in raw_finals.iter().zip(&r.outputs).zip(&field_tiles) {
+            let mut cur = raw;
+            for step in 0..collapse_steps {
+                let next = if step + 1 == collapse_steps {
+                    out_ch
+                } else {
+                    ChannelID::new()
+                };
+                let mut fl = nodes::Flatten::new(cur, next, vec![1]);
+                fl.tile_size = Some(tile.clone());
+                fl.meta = r.meta.clone();
+                out_graph.push(Box::new(fl));
+                cur = next;
+            }
         }
     }
 
@@ -731,6 +753,23 @@ pub fn lower_temporal_reduces(
 /// For example normalization only consumes mass and numerator.
 pub fn lower_program(nodes: NodeVec, physical_tile_size: usize) -> (NodeVec, ReduceLoweringReport) {
     let (mut graph, report) = lower_reduces(nodes, physical_tile_size);
+    // Drop dead Flatten chains created for unused Reduce output fields (e.g.
+    // FlashDecode's final max `m`) before disabling the Select's emit_final lane.
+    loop {
+        let used: std::collections::HashSet<_> =
+            graph.iter().flat_map(|node| node.get_inputs()).collect();
+        let before = graph.len();
+        graph.retain(|node| {
+            if let Some(fl) = node.as_any().downcast_ref::<nodes::Flatten>() {
+                used.contains(&fl.output)
+            } else {
+                true
+            }
+        });
+        if graph.len() == before {
+            break;
+        }
+    }
     let used: std::collections::HashSet<_> =
         graph.iter().flat_map(|node| node.get_inputs()).collect();
     for node in &mut graph {
