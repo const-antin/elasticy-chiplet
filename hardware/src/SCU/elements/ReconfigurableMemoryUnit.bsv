@@ -739,6 +739,7 @@ module mkMemoryUnit#(
         Bool pmu_repeat_promotes = False;
         Maybe#(ParallelConfig) pmu_parallel = tagged Invalid;
         Bool pmu_accum_reduces_t_st = False;
+        Bool pmu_accum_overwrite = False;
         Bool pmu_token_promotes_t_st = False;
         Bool pmu_passthrough = False;
         if (new_cfg matches tagged Valid .cfg2 &&& cfg2 matches tagged Tag_Bufferize .b2) begin
@@ -759,6 +760,7 @@ module mkMemoryUnit#(
                 pmu_parallel = b2.parallel;
                 pmu_accum_reduces_t_st = b2.accum_reduces_t_st_level;
                 pmu_token_promotes_t_st = b2.token_promotes_t_st_level;
+                pmu_accum_overwrite = b2.accum_overwrite;
             end
         end
         rg_shuffle <= shuffle_enabled;
@@ -773,6 +775,7 @@ module mkMemoryUnit#(
             accum_reduces_t_st_level: pmu_accum_reduces_t_st,
             token_promotes_t_st_level: pmu_token_promotes_t_st,
             passthrough_in: pmu_passthrough,
+            accum_overwrite_in: pmu_accum_overwrite,
             small_enabled: small_pool,
             small_slots: small_slots,
             small_repeats: small_repeats,
@@ -1691,6 +1694,7 @@ module mkMemoryUnitWithPoolPolicy#(
         Bool pmu_repeat_promotes = False;
         Maybe#(ParallelConfig) pmu_parallel = tagged Invalid;
         Bool pmu_accum_reduces_t_st = False;
+        Bool pmu_accum_overwrite = False;
         Bool pmu_token_promotes_t_st = False;
         Bool pmu_passthrough = False;
         if (new_cfg matches tagged Valid .cfg2 &&& cfg2 matches tagged Tag_Bufferize .b2) begin
@@ -1711,6 +1715,7 @@ module mkMemoryUnitWithPoolPolicy#(
                 pmu_parallel = b2.parallel;
                 pmu_accum_reduces_t_st = b2.accum_reduces_t_st_level;
                 pmu_token_promotes_t_st = b2.token_promotes_t_st_level;
+                pmu_accum_overwrite = b2.accum_overwrite;
             end
         end
         rg_shuffle <= shuffle_enabled;
@@ -1725,6 +1730,7 @@ module mkMemoryUnitWithPoolPolicy#(
             accum_reduces_t_st_level: pmu_accum_reduces_t_st,
             token_promotes_t_st_level: pmu_token_promotes_t_st,
             passthrough_in: pmu_passthrough,
+            accum_overwrite_in: pmu_accum_overwrite,
             small_enabled: small_pool,
             small_slots: small_slots,
             small_repeats: small_repeats,

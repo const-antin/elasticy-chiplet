@@ -160,19 +160,7 @@ def test_inner_layer_rejects_unsupported_moe_tensor_parallel(monkeypatch, factor
         build_inner_layer(is_tiny=True, online_softmax=True)
 
 
-@pytest.mark.parametrize("large_scores", [False, True, "negative"])
-def test_complete_inner_layer_sixteen_attention_contexts(tmp_path, monkeypatch, large_scores):
-    monkeypatch.setenv("ELASTICY_FLASH_DECODE_CHUNKS", "16")
-    monkeypatch.setenv("ELASTICY_FLASH_DECODE_MAXSHIFT_MERGE", "1")
-    monkeypatch.setenv("ELASTICY_FLASH_DECODE_BUFFER_FINALS", "1")
-    test_complete_inner_layer_matches_eager_oracle(
-        tmp_path, monkeypatch, online_softmax=True,
-        large_scores=large_scores, tensor_parallel=2,
-    )
-
-
-@pytest.mark.parametrize("maxshift", ["0", "1"])
-def test_complete_inner_layer_sixteen_contexts_multiple_steps(tmp_path, monkeypatch, maxshift):
+def test_complete_inner_layer_multiple_steps(tmp_path, monkeypatch):
     import numpy as np
     import step_perf
     from programs._qwen_inner_common import build_inner_layer
@@ -180,10 +168,7 @@ def test_complete_inner_layer_sixteen_contexts_multiple_steps(tmp_path, monkeypa
     monkeypatch.chdir(tmp_path)
     for key, value in {
         'ELASTICY_BATCH': '1', 'ELASTICY_UNIFORM_TOKENS': '518',
-        'ELASTICY_MOE_TP': '2', 'ELASTICY_FLASH_DECODE_CHUNKS': '16',
-        'ELASTICY_FLASH_DECODE_MAXSHIFT_MERGE': maxshift,
-        'ELASTICY_FLASH_DECODE_BUFFER_FINALS': maxshift,
-        'ELASTICY_FLASH_DECODE_SIMPLE_MERGE': '0',
+        'ELASTICY_MOE_TP': '2',
     }.items():
         monkeypatch.setenv(key, value)
     graph = build_inner_layer(seed=7, online_softmax=True, is_tiny=True)
@@ -194,11 +179,3 @@ def test_complete_inner_layer_sixteen_contexts_multiple_steps(tmp_path, monkeypa
     expected = np.load('qwen_inner_expected.npy')
     actual = np.load('qwen_inner_output.npy').reshape(expected.shape)
     np.testing.assert_allclose(actual, expected, atol=2e-5, rtol=2e-4)
-
-
-def test_qwen_rejects_unweighted_diagnostic(monkeypatch):
-    from programs._qwen_inner_common import build_inner_layer
-    monkeypatch.setenv('ELASTICY_FLASH_DECODE_CHUNKS', '16')
-    monkeypatch.setenv('ELASTICY_FLASH_DECODE_SIMPLE_MERGE', '1')
-    with pytest.raises(ValueError, match='unweighted'):
-        build_inner_layer(is_tiny=True, online_softmax=True)

@@ -10,7 +10,7 @@ import torch
 from networkx import MultiDiGraph
 from end_to_end.gpt_oss import GPTOSSConfig, build_layer, reference_layer, synthetic_weights
 from end_to_end.gpt_oss_flashdecode import build_flashdecode_grid
-from step_py.ops import LinearOffChipLoad, OffChipStore, Scan, BinaryMap
+from step_py.ops import LinearOffChipLoad, OffChipStore, Reduce, BinaryMap
 from step_py.functions import map_fn
 from step_py.kernels import SpatialAttentionConfig, build_spatial_attention
 from rewrite.broadcast import infer_broadcast
@@ -95,6 +95,30 @@ def test_full_layer_matches_gpt_oss_eager(tmp_path,monkeypatch,index,past,chunks
         torch.testing.assert_close(actual,expected[key],atol=4e-5,rtol=4e-4)
 
 
+@pytest.mark.parametrize("topology", ["tree", "linear", "gather"])
+def test_only_local_blocks_use_reduce(topology, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    c = config()
+    graph = MultiDiGraph()
+    def streams(count):
+        return [LinearOffChipLoad(torch.ones(1, c.head_dim), (0,), (1,), 1, c.head_dim, 1)
+                for _ in range(count)]
+    kv = torch.ones(127, c.num_key_value_heads, c.head_dim)
+    result = build_spatial_attention(
+        graph, streams(c.num_attention_heads), streams(c.num_key_value_heads),
+        streams(c.num_key_value_heads), kv, kv,
+        SpatialAttentionConfig(c.num_attention_heads, c.num_key_value_heads, c.head_dim),
+        grid_shape=(2, 2), reduction_topology=topology)
+    for head in result.heads:
+        OffChipStore(graph, head, 1)
+    local = [n for n in graph if isinstance(n, Reduce)]
+    assert len(local) == 4
+    assert {n.chiplet_placement.shard for n in local} == set(range(4))
+    pb = serialize(infer_broadcast(graph), None, False)
+    assert sum(op.HasField("reduce") for op in pb.operators) == 4
+    assert sum(op.HasField("scan") for op in pb.operators) == (3 if topology == "gather" else 0)
+
+
 def test_full_grid_structure_and_independent_chunk_parameter():
     c=GPTOSSConfig();w=synthetic_weights(c)
     x=torch.empty(1,c.hidden_size,device='meta')
@@ -103,14 +127,16 @@ def test_full_grid_structure_and_independent_chunk_parameter():
         attention_grid_shape=(8,8),attention_local_chunks=3,tensor_parallel=64,expert_parallel=1)
     s=result.graph.graph['flashdecode']
     assert len(s['engines'])==64 and s['local_chunks']==3
-    scans=[n for n in result.graph if isinstance(n,Scan)]
-    assert len(scans)==64*3 and all(n.chunk_factor==3 for n in scans)
-    assert all(n.chiplet_placement is not None for n in scans)
+    reduces=[n for n in result.graph if isinstance(n,Reduce)]
+    assert len(reduces)==64 and all(len(n.fold.states)==3 for n in reduces)
+    assert all(n.chiplet_placement is not None for n in reduces)
     assert len(s['global_routes'])==63
     assert sum(e['current_token'] for e in s['engines'])==1
     ranges=[e['token_range'] for e in s['engines']]
     assert ranges[0][0]==0 and ranges[-1][1]==2048
-    assert all(a[1]==b[0] for a,b in zip(ranges,ranges[1:]))
+    # Ownership is round-robin. Verify exact coverage including the live token.
+    assert sorted(i for e in s['engines']
+                  for i in range(*e['token_range'], e['token_stride'])) == list(range(2048))
     assert not any('attn.h' in b['role'] for b in result.graph.graph['reconvergence_buffers'])
     roles=s['node_roles']
     divs=[n for n in result.graph if isinstance(n,BinaryMap) and isinstance(n.fn,map_fn.Div)
@@ -143,7 +169,7 @@ def test_parallel_degrees_cover_kv_once(hp,sp,index,past):
         assert all(e['useful_bytes']+e['padding_bytes']==e['bytes'] for e in local)
         for entry in local:
             lo,hi=entry['token_range'];a,b=entry['kv_head_range']
-            coverage[entry['name'].rsplit('.',1)[1]][lo:hi,a:b]+=1
+            coverage[entry['name'].rsplit('.',1)[1]][lo:hi:entry['token_stride'],a:b]+=1
     lo=max(0,past+1-c.sliding_window) if index%2==0 else 0
     for reads in coverage.values():
         assert (reads[:lo]==0).all() and (reads[lo:]==1).all()
@@ -255,9 +281,9 @@ def test_c8_feedback_and_balanced_projection_structure():
             head_parallel_degree=8,sequence_parallel_degree=8,
             attention_local_chunks=8,attention_feedback_buffer=True,
             balanced_output_reduction=balanced,tensor_parallel=64,expert_parallel=1)
-        scans=[n for n in layer.graph if isinstance(n,Scan)]
-        assert len(scans)==192
-        assert all(n.chunk_factor==8 and n.feedback_buffer is True for n in scans)
+        reduces=[n for n in layer.graph if isinstance(n,Reduce)]
+        assert len(reduces)==64
+        assert all(n.commutative and len(n.fold.states)==3 for n in reduces)
         assert layer.graph.graph['flashdecode']['feedback_buffer'] is True
         tree=layer.graph.graph['output_projection_reduction']
         depths={i:0 for i in tree['leaves']}
@@ -336,7 +362,7 @@ def test_attention_temporary_buffers_do_not_grow_with_context(hp):
             local_chunks=8,tile_tokens=16,feedback_buffer=True)
         storage=Counter()
         for node in graph:
-            if isinstance(node,(Bufferize,RepeatStatic,Accum,Scan)):
+            if isinstance(node,(Bufferize,RepeatStatic,Accum,Reduce)):
                 size=node.on_chip_requirement(False)
                 assert not size.free_symbols, f'Unbounded storage: {node}: {size}'
                 storage[type(node).__name__,int(size)]+=1

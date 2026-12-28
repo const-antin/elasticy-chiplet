@@ -66,11 +66,7 @@ pub enum MetaCfg {
     ExpandRefMeta { input_idx: i32, ref_idx: i32, output_idx: i32, expand_rank: u32 },
     FlatMapMeta { input_idx: Vec<Option<u32>>, output_idx: Vec<Option<u32>>, rank: u32 },
     FilterMeta  { input_idx: Vec<Option<u32>>, output_idx: i32, scan_predicate: Option<(bool, usize)> },
-    /// `nodes::TakeLast`: keeps the last logical tile's physical tiles, selected
-    /// by `t_st >= rank` (see `TakeLast.bsv`) -- no ctr/tc parameters
-    /// needed. `rank` is a logical level, so downtiling does not shift it.
-    TakeLastMeta { input_idx: i32, output_idx: i32, rank: u32 },
-    /// `Scan`-loop feedback register (`nodes::Select`). `init_value`/
+    /// `Scan`/`Reduce`-loop feedback register (`nodes::Select`).
     /// `init_st`/`init_t_st` come from `SelectInit` (a config parameter, not
     /// an input edge -- `Select` has no upstream producer to ask for it).
     /// `init_value` is a single scalar (`scalar_to_bf16_bits`), broadcast
@@ -82,7 +78,7 @@ pub enum MetaCfg {
     /// `None` -- the overwhelmingly common case -- emits `tagged Invalid`,
     /// so the meta unit routes no second output and the scan costs what it
     /// costs today.
-    SelectMeta  { static_scan: Option<(u32,u16)>, trigger_input_idx: i32, ctr_max_input_idx: i32, feedback_input_idx: i32, output_idx: i32, init_value: u16, init_st: u8, init_t_st: u8, num_contexts: u16, index_output_idx: Option<i32> },
+    SelectMeta  { static_scan: Option<(u32,u16)>, trigger_input_idx: i32, ctr_max_input_idx: i32, feedback_input_idx: i32, output_idx: i32, init_value: u16, init_st: u8, init_t_st: u8, num_contexts: u16, index_output_idx: Option<i32>, emit_final: bool, stop_rank: u8 },
     RotateMeta  { input_idx: i32, output_idx: Vec<Option<u32>>, reset_rank: Option<u32> },
     StreamifyMeta { input_idx: i32, output_idx: i32 },
     ParallelizeMeta { input_idx: i32, output_idx: Vec<Option<u32>>, par_factor: u32, grid_rows: u32, grid_cols: u32 },
@@ -518,15 +514,8 @@ fn collect_meta_cfg_for_group_inner(
             m.insert(id, MetaCfg::FilterMeta{ input_idx: ins, output_idx: oo, scan_predicate: fi.scan_predicate });
             continue;
         }
-        if let Some(tl) = n.as_any().downcast_ref::<nodes::TakeLast>() {
-            let ii = *in_lane.get(&tl.input).unwrap_or_else(||
-                panic!("port missing for TakeLast node {} input {:?} in group", id, tl.input)) as i32;
-            let oo = *ch_k.get(&tl.output).expect("port missing") as i32;
-            m.insert(id, MetaCfg::TakeLastMeta{ input_idx: ii, output_idx: oo, rank: tl.rank as u32 });
-            continue;
-        }
         if let Some(sel) = n.as_any().downcast_ref::<nodes::Select>() {
-            let ti = if sel.static_scan.is_some() {0} else {*in_lane.get(&sel.trigger).expect("port missing") as i32};
+            let ti = if sel.static_scan.is_some() || sel.stop_rank > 0 {0} else {*in_lane.get(&sel.trigger).expect("port missing") as i32};
             let ci = if sel.static_scan.is_some() {0} else {*in_lane.get(&sel.ctr_max).expect("port missing") as i32};
             let fi = *in_lane.get(&sel.feedback_input).expect("port missing") as i32;
             let oo = *ch_k.get(&sel.output).expect("port missing") as i32;
@@ -548,6 +537,8 @@ fn collect_meta_cfg_for_group_inner(
                 init_value, init_st, init_t_st,
                 num_contexts: checked_select_contexts(sel.num_contexts),
                 index_output_idx: xo,
+                emit_final: sel.emit_final,
+                stop_rank: sel.stop_rank as u8,
             });
             continue;
         }
@@ -1217,6 +1208,7 @@ pub enum PMUCfg {
         repeat_promotes: bool,
         accum_reduces_t_st_level: bool,
         token_promotes_t_st_level: bool,
+        accum_overwrite: bool,
         /// Set when the Bufferize IR node carries a RetileConfig (SystolicArray gather/scatter).
         /// Drives `BufferizeConfig.parallel` in the emitted BSV.
         parallel: Option<ParallelCfg>,
@@ -1547,6 +1539,7 @@ fn collect_pmu_cfg_for_group_inner(
                 repeat_promotes: repeat_count > 0 && !identity_feedback,
                 accum_reduces_t_st_level: b.accum_reduces_t_st_level,
                 token_promotes_t_st_level: b.token_promotes_t_st_level,
+                accum_overwrite: b.accum_overwrite,
                 parallel,
                 passthrough: b.passthrough,
             });

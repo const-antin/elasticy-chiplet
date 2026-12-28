@@ -98,10 +98,10 @@ module mkUnifiedMeta#(Bit#(4) stage_position)(UnifiedMeta_IFC);
             d.idle_consume = d.idle_consume & 2;
         end
         // Select requires a positive trip count shared by the contexts of
-        // an interleaved round. Reject malformed input before any recipient
-        // can observe an initial value or acknowledge the trigger.
-        if (!completed && instruction.flow == MetaContexts && d.valid &&
-            !d.terminal && state.r[0] == 0) begin
+        // an interleaved round (in count-driven mode; stop_rank > 0 reads
+        // stop tokens from headers[2] instead of an integer trip count).
+        if (!completed && instruction.flow == MetaContexts && instruction.parameters[5] == 0 &&
+            d.valid && !d.terminal && d.offers[0] == 1 && state.r[0] == 0) begin
             UInt#(16) trip_count = truncate(headers[2].low);
             if (trip_count == 0) begin
                 $display("ERROR Select requires a positive trip count");
@@ -215,8 +215,9 @@ module mkUnifiedMeta#(Bit#(4) stage_position)(UnifiedMeta_IFC);
     method Bool all_outputs_end_token_dequeued();
         // Select must emit output End before feedback End can traverse its
         // loop. Keep emission independent, but do not release the configuration
-        // until trigger, feedback and ctr_max Ends have actually been consumed.
+        // until trigger (when used), feedback and ctr_max Ends have been consumed.
+        Bit#(NUM_PORTS) expected_ends = (instruction.parameters[5] > 0) ? 6 : 7;
         return completed && (!configured || instruction.flow != MetaContexts
-                             || (state.ended & 7) == 7);
+                             || (state.ended & expected_ends) == expected_ends);
     endmethod
 endmodule

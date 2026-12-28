@@ -1,6 +1,5 @@
 """Production FlashDecode attention with ragged, deliberately dirty padding."""
 import dataclasses
-import os
 
 import torch
 from networkx import MultiDiGraph
@@ -40,7 +39,6 @@ def reference(seed=DEFAULT_SEED, lengths=(1, 17, 33), heads=2, width=16, capacit
 
 def build_graph(seed=DEFAULT_SEED, *, lengths=(1, 17, 33), heads=2, masked=True,
                 tile_n=16, width=16, capacity=256):
-    chunks = int(os.environ.get("ELASTICY_FLASH_DECODE_CHUNKS", "1"))
     q, k, v, kc, vc = inputs(seed, lengths, heads, width, capacity)
     batch = len(lengths)
     config = dataclasses.replace(SmallerQwen1_5b(), num_heads=heads,
@@ -51,9 +49,9 @@ def build_graph(seed=DEFAULT_SEED, *, lengths=(1, 17, 33), heads=2, masked=True,
         return LinearOffChipLoad(tensor.reshape(-1, width), (heads, 1), (batch, heads),
                                  1, width, 1, group_id=0)
     counts = torch.tensor(lengths, dtype=torch.int64)
-    tiles = ((counts + tile_n - 1) // tile_n + chunks - 1) // chunks * chunks
+    tiles = (counts + tile_n - 1) // tile_n
     if bool((tiles > capacity // tile_n).any()):
-        raise ValueError("chunk padding exceeds fixture cache capacity")
+        raise ValueError("tile count exceeds fixture cache capacity")
     output = build_static(
         graph, config, load(q), load(k), load(v), kc.reshape(-1, width), vc.reshape(-1, width),
         idx=torch.arange(batch).to(torch.uint64), seq_len=tiles.to(torch.uint64),
@@ -63,12 +61,10 @@ def build_graph(seed=DEFAULT_SEED, *, lengths=(1, 17, 33), heads=2, masked=True,
         compute_bw={name: 256 for name in ("matmul", "exp", "multv", "tile_wise_rowsum",
                                           "intra_tile_rowsum", "softmax_div")},
         group_id_load=8, group_id_kcache=8, group_id_vcache=8, group_id_attn=8,
-        group_id_merge=8, online_softmax=True, chunk_factor=chunks,
-        chunk_ctr=(tiles // chunks).to(torch.uint64) if chunks > 1 else None,
+        group_id_merge=8, online_softmax=True,
         score_bias=decode_padding_bias(counts, capacity_tiles=capacity // tile_n,
                                       tile_n=tile_n, num_kv_heads=heads) if masked else None,
-        head_separated_cache=True,
-        cache_seq_len=((counts + tile_n - 1) // tile_n).to(torch.uint64) if chunks > 1 else None)
+        head_separated_cache=True)
     OffChipStore(graph, PromoteOuter(graph, output, group_id=8), 1,
                  store_file_name="output", group_id=8)
     return infer_broadcast(graph)

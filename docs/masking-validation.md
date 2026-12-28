@@ -76,6 +76,11 @@ cargo test --offline --manifest-path hwsim/Cargo.toml --lib hwsim_df::buffer::
 cargo test --offline --manifest-path hwsim/Cargo.toml --lib reshape_pads_ragged
 ```
 
+The following runs document the earlier Scan cascade. The current Reduce
+path receives the logical block count and ignores the former
+`ELASTICY_FLASH_DECODE_CHUNKS` setting. See [the Reduce benchmark](flashdecode-reduce-spec.md#verification)
+to reproduce the current masked graph.
+
 The standalone attention fixture loads Q/K/V in an input stage, then keeps
 cache access, online softmax, chunk merge, and output in one streaming stage.
 This mirrors the full layer's on-chip Q/K/V stage boundary and avoids adding

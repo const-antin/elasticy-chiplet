@@ -23,7 +23,7 @@ def fixture(path, pmu=False, fanout=False):
           rank:15,data_input_idx:0,token_output_idx:0,token_input_idx:1,data_output_idx:1,
           storage_limit:65535,size_hint:0,evict_priority:tagged Valid 0,accum_rank:tagged Invalid,
           repeat_cfg: RepeatConfig {count:1,rank:15,promotes:False},parallel:tagged Invalid,
-          accum_reduces_t_st_level:False,token_promotes_t_st_level:False,passthrough:False})'''))
+          accum_reduces_t_st_level:False,token_promotes_t_st_level:False,passthrough:False,accum_overwrite:False})'''))
         links.append(dict(channel=2,source=2,source_port=1,target=3,target_port=0))
     if fanout:
         if pmu: raise ValueError('choose one smoke topology')

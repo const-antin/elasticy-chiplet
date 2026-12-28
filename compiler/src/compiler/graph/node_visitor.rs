@@ -57,6 +57,7 @@ pub trait NodeVisitor {
         visit_reshape     => Reshape,
         visit_tiled_reshape => TiledReshape,
         visit_rotate      => Rotate,
+        visit_reduce      => Reduce,
         visit_scan        => Scan,
         visit_select      => Select,
         visit_select_gen  => SelectGen,

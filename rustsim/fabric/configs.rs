@@ -507,6 +507,22 @@ pub fn compute_binary(x: &Tile, y: &Tile, opc: Opcode) -> Tile {
 /// Element-wise unary ALU (`compute_unary`).
 pub fn compute_unary(x: &Tile, opc: Opcode) -> Tile {
     match opc {
+        Opcode::ExpBf16 => {
+            // The low 16 bits of each simulator lane hold an encoded BF16.
+            let mut out = Tile::zero();
+            for (dst, &src) in out.vals.iter_mut().zip(&x.vals) {
+                let v = f32::from_bits((src as u32) << 16);
+                let y = v.exp();
+                // Round to nearest, ties to even. Canonicalize NaNs as in BF16Exp.
+                let bits = y.to_bits();
+                *dst = if y.is_nan() {
+                    0x7fc0
+                } else {
+                    ((bits + 0x7fff + ((bits >> 16) & 1)) >> 16) as i64
+                };
+            }
+            out
+        }
         Opcode::NegateBf16 => negate_tile(x),
         Opcode::SquareBf16 => mul_tile(x, x),
         Opcode::Id => x.clone(),
@@ -731,6 +747,13 @@ pub struct SelectConfig {
     /// presents as a deadlock, not as an error, and `make b_sim` will happily
     /// run a stale binary. Use `make lightning`.
     pub index_output_idx: Option<usize>,
+    /// When `true`, `index_output_idx` emits each context's final feedback
+    /// tile (in AwaitingDiscard) instead of per-step indices (`t_st`-free
+    /// Reduce mode).
+    pub emit_final: bool,
+    /// When `> 0`, enables stop-token-triggered zero-padding ragged Reduce
+    /// mode (no `ctr_max` count stream, no `trigger` lane).
+    pub stop_rank: u8,
 }
 frag_struct!(SelectConfig {
     trigger_input_idx,
@@ -741,7 +764,9 @@ frag_struct!(SelectConfig {
     init_st,
     init_t_st,
     num_contexts,
-    index_output_idx
+    index_output_idx,
+    emit_final,
+    stop_rank
 });
 
 /// `TakeLastConfig` — keeps the tiles of the last LOGICAL tile on the
@@ -1026,7 +1051,6 @@ pub enum ReconfigurableMetaUnitConfig {
     Parallelize(ParallelizeConfig),
     EagerMerge(EagerMergeConfig),
     Select(SelectConfig),
-    TakeLast(TakeLastConfig),
 }
 frag_enum_variants!(ReconfigurableMetaUnitConfig {
     Broadcast(BroadcastConfig) = 0,
@@ -1050,7 +1074,6 @@ frag_enum_variants!(ReconfigurableMetaUnitConfig {
     Parallelize(ParallelizeConfig) = 19,
     EagerMerge(EagerMergeConfig) = 21,
     Select(SelectConfig) = 22,
-    TakeLast(TakeLastConfig) = 23,
 });
 
 /// `GemmNodeConfig` — single systolic GEMM processing element.
@@ -1139,6 +1162,9 @@ pub struct BufferizeConfig {
     /// t_st (logical tile stop) behavior, mirroring dfsim BufferNode flags.
     pub accum_reduces_t_st_level: bool,
     pub token_promotes_t_st_level: bool,
+    /// When `true` (with `accum_rank.is_some()`), overwrite the stored tile
+    /// instead of adding (PMU-backed TakeLast, t_st-free).
+    pub accum_overwrite: bool,
     /// Passthrough bufferize (`passthrough=True`, `ready:True` in the BSV
     /// `MultiChipSystem` ingress): absorb the incoming stream and forward it
     /// straight to `data_output_idx` with no storage, no token round trip, and
@@ -1160,6 +1186,7 @@ frag_struct!(BufferizeConfig {
     parallel,
     accum_reduces_t_st_level,
     token_promotes_t_st_level,
+    accum_overwrite,
     passthrough,
 });
 

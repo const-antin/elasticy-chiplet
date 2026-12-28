@@ -406,6 +406,11 @@ impl NodeVisitor for EliminateStreamify{
         return Box::new(());
     }
 
+    // Reductions terminate reference streams like scans.
+    fn visit_reduce(&mut self, _: &crate::compiler::graph::nodes::Reduce) -> Box<dyn std::any::Any> {
+        Box::new(())
+    }
+
     fn visit_scan(&mut self, _node: &crate::compiler::graph::nodes::Scan) -> Box<dyn std::any::Any> {
         return Box::new(());
     }

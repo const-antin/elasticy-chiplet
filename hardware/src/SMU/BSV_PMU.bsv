@@ -55,7 +55,7 @@ interface BSV_PMU_IFC;
     interface Get#(PMUNocBits) noc_out;
     interface Put#(PMUNocBits) noc_in;
 
-    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(16) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in);
+    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(16) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in, Bool accum_overwrite_in);
     method Action configure_small_chunk(Bool enabled, UInt#(32) slots, UInt#(16) repeats, UInt#(16) length);
     method Action set_default();
     // Select shuffle after ordinary reconfigure has installed the physical rank.
@@ -551,6 +551,7 @@ module mkBSV_PMU#(
     Reg#(StopToken) rg_rank  <- mkConfigReg(1);
     Reg#(Maybe#(UInt#(8))) rg_priority <- mkConfigReg(tagged Invalid);
     Reg#(Maybe#(StopToken)) rg_accum_rank  <- mkConfigReg(tagged Invalid);
+    Reg#(Bool)              rg_accum_overwrite <- mkConfigReg(False);
     Reg#(Bool)              rg_accum_filled <- mkConfigReg(False);
     Reg#(Bool) rg_accum_singleton_ready <- mkConfigReg(False);
     // Accumulation follows stored virtual chains. Physical
@@ -1738,7 +1739,7 @@ module mkBSV_PMU#(
         //           old_tt.st through every subsequent chunk.
         Bool collapse = small_accum_collapses;
         Bool fill     = isValid(rg_accum_rank) && !collapse;
-        Tile value = collapse && idx != 0 ? add_tile(rg_small_sum, tile_data) : tile_data;
+        Tile value = collapse && idx != 0 ? (rg_accum_overwrite ? tile_data : add_tile(rg_small_sum, tile_data)) : tile_data;
         StopToken stored_st = collapse ? (last ? st_val - 1 : se.new_st)
                                        : (fill ? st_val : se.new_st);
         TileSt stored_t_st = collapse && rg_accum_reduces_t_st ? satSubTileSt(t_st_val, 1) : t_st_val;
@@ -2820,7 +2821,7 @@ module mkBSV_PMU#(
     function PMUTaggedTile accumUpdate(PMUTaggedTile old, PMUNocMsg request);
         PMUTaggedTile result = old;
         if (request.operation != NocAccumForce && request.operation != NocAccumRetileForce)
-            result.t = add_tile(old.t, request.body.data.t);
+            result.t = rg_accum_overwrite ? request.body.data.t : add_tile(old.t, request.body.data.t);
         if (request.operation == NocAccumDrain || request.operation == NocAccumForce
             || request.operation == NocAccumRetileDrain || request.operation == NocAccumRetileForce) begin
             // Parallel read reconstructs stop tokens from layout position.
@@ -3019,7 +3020,7 @@ module mkBSV_PMU#(
     rule phase7_accum_rmw_rsp (rg_accum_bram_pending[0] &&& !rg_accum_is_drain[0]);
         let raw <- mem_bram.portB.response.get;
         PMUTaggedTile old_tt = fromMaybe(unpack(raw), rg_accum_forwarded[0]);
-        Tile new_t = add_tile(old_tt.t, rg_accum_incoming_tile[0]);
+        Tile new_t = rg_accum_overwrite ? rg_accum_incoming_tile[0] : add_tile(old_tt.t, rg_accum_incoming_tile[0]);
         PMUTaggedTile result_tt = PMUTaggedTile {
             t: new_t, st: old_tt.st, t_st: old_tt.t_st, et: old_tt.et };
         mem_bram.portA.request.put(BRAMRequest {
@@ -3104,7 +3105,7 @@ module mkBSV_PMU#(
     rule phase7_accum_drain_rsp (rg_accum_bram_pending[0] &&& rg_accum_is_drain[0]);
         let raw <- mem_bram.portB.response.get;
         PMUTaggedTile old_tt = fromMaybe(unpack(raw), rg_accum_forwarded[0]);
-        Tile new_t = add_tile(old_tt.t, rg_accum_incoming_tile[0]);
+        Tile new_t = rg_accum_overwrite ? rg_accum_incoming_tile[0] : add_tile(old_tt.t, rg_accum_incoming_tile[0]);
 
         StopToken drain_st = rg_accum_saved_st - fromMaybe(0, rg_accum_rank) + 2;
         StopEval se = processStopToken(drain_st, rg_rank);
@@ -6236,7 +6237,7 @@ module mkBSV_PMU#(
         rg_cross_neighbors <= cross_dirs;
     endmethod
 
-    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(16) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in) if (rg_small_count == 0 && rg_v2p_inited && rg_ec_inited && !retire_q.notEmpty && !rg_retirement_request_sent && !rg_load_bram_pending[1] && !rg_nbr_bram_pending[0] && !rg_accum_bram_pending[1] && rg_accum_owner_state == ACCUM_OWNER_IDLE && !rg_accum_waiting);
+    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(16) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in, Bool accum_overwrite_in) if (rg_small_count == 0 && rg_v2p_inited && rg_ec_inited && !retire_q.notEmpty && !rg_retirement_request_sent && !rg_load_bram_pending[1] && !rg_nbr_bram_pending[0] && !rg_accum_bram_pending[1] && rg_accum_owner_state == ACCUM_OWNER_IDLE && !rg_accum_waiting);
         w_reconfiguring <= True;
         rg_internal_repeat_max <= internal_repeat;
         rg_repeat_rank <= repeat_rank_in;
@@ -6244,6 +6245,7 @@ module mkBSV_PMU#(
         rg_accum_reduces_t_st <= accum_reduces_t_st_level;
         rg_token_promotes_t_st <= token_promotes_t_st_level;
         rg_passthrough <= passthrough_in;
+        rg_accum_overwrite <= accum_overwrite_in;
         rg_shuffle <= False;
         rg_shuffle_index_offset <= 0;
         // Sentinel rank selects blocking (release-on-end-token) mode.
@@ -6999,6 +7001,7 @@ module mkBSV_PMU#(
     Reg#(StopToken) rg_rank  <- mkConfigReg(1);
     Reg#(Maybe#(UInt#(8))) rg_priority <- mkConfigReg(tagged Invalid);
     Reg#(Maybe#(StopToken)) rg_accum_rank  <- mkConfigReg(tagged Invalid);
+    Reg#(Bool)              rg_accum_overwrite <- mkConfigReg(False);
     Reg#(Bool)              rg_accum_filled <- mkConfigReg(False);
     Reg#(Bool) rg_accum_singleton_ready <- mkConfigReg(False);
     // Accumulation follows stored virtual chains. Physical
@@ -8428,7 +8431,7 @@ module mkBSV_PMU#(
         //           old_tt.st through every subsequent chunk.
         Bool collapse = small_accum_collapses;
         Bool fill     = isValid(rg_accum_rank) && !collapse;
-        Tile value = collapse && idx != 0 ? add_tile(rg_small_sum, tile_data) : tile_data;
+        Tile value = collapse && idx != 0 ? (rg_accum_overwrite ? tile_data : add_tile(rg_small_sum, tile_data)) : tile_data;
         StopToken stored_st = collapse ? (last ? st_val - 1 : se.new_st)
                                        : (fill ? st_val : se.new_st);
         TileSt stored_t_st = collapse && rg_accum_reduces_t_st ? satSubTileSt(t_st_val, 1) : t_st_val;
@@ -9438,7 +9441,7 @@ module mkBSV_PMU#(
     function PMUTaggedTile accumUpdate(PMUTaggedTile old, PMUNocMsg request);
         PMUTaggedTile result = old;
         if (request.operation != NocAccumForce && request.operation != NocAccumRetileForce)
-            result.t = add_tile(old.t, request.body.data.t);
+            result.t = rg_accum_overwrite ? request.body.data.t : add_tile(old.t, request.body.data.t);
         if (request.operation == NocAccumDrain || request.operation == NocAccumForce
             || request.operation == NocAccumRetileDrain || request.operation == NocAccumRetileForce) begin
             // Parallel read reconstructs stop tokens from layout position.
@@ -9626,7 +9629,7 @@ module mkBSV_PMU#(
     rule phase7_accum_rmw_rsp (rg_accum_bram_pending[0] &&& !rg_accum_is_drain[0]);
         let raw <- mem_bram.portB.response.get;
         PMUTaggedTile old_tt = fromMaybe(unpack(raw), rg_accum_forwarded[0]);
-        Tile new_t = add_tile(old_tt.t, rg_accum_incoming_tile[0]);
+        Tile new_t = rg_accum_overwrite ? rg_accum_incoming_tile[0] : add_tile(old_tt.t, rg_accum_incoming_tile[0]);
         PMUTaggedTile result_tt = PMUTaggedTile {
             t: new_t, st: old_tt.st, t_st: old_tt.t_st, et: old_tt.et };
         mem_bram.portA.request.put(BRAMRequest {
@@ -9711,7 +9714,7 @@ module mkBSV_PMU#(
     rule phase7_accum_drain_rsp (rg_accum_bram_pending[0] &&& rg_accum_is_drain[0]);
         let raw <- mem_bram.portB.response.get;
         PMUTaggedTile old_tt = fromMaybe(unpack(raw), rg_accum_forwarded[0]);
-        Tile new_t = add_tile(old_tt.t, rg_accum_incoming_tile[0]);
+        Tile new_t = rg_accum_overwrite ? rg_accum_incoming_tile[0] : add_tile(old_tt.t, rg_accum_incoming_tile[0]);
 
         StopToken drain_st = rg_accum_saved_st - fromMaybe(0, rg_accum_rank) + 2;
         StopEval se = processStopToken(drain_st, rg_rank);
@@ -12893,7 +12896,7 @@ module mkBSV_PMU#(
     endinterface
 
 
-    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(16) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in) if (rg_small_count == 0 && rg_v2p_inited && rg_ec_inited && !retire_q.notEmpty && !rg_load_bram_pending[1] && !rg_nbr_bram_pending[0] && !rg_accum_bram_pending[1] && rg_accum_owner_state == ACCUM_OWNER_IDLE && !rg_accum_waiting);
+    method Action reconfigure(Maybe#(StopToken) new_rank, Maybe#(UInt#(8)) new_evict_priority, Maybe#(StopToken) new_accum_rank, UInt#(16) internal_repeat, StopToken repeat_rank_in, Bool repeat_promotes_in, Maybe#(ParallelConfig) parallel_cfg, Bool accum_reduces_t_st_level, Bool token_promotes_t_st_level, Bool passthrough_in, Bool accum_overwrite_in) if (rg_small_count == 0 && rg_v2p_inited && rg_ec_inited && !retire_q.notEmpty && !rg_load_bram_pending[1] && !rg_nbr_bram_pending[0] && !rg_accum_bram_pending[1] && rg_accum_owner_state == ACCUM_OWNER_IDLE && !rg_accum_waiting);
         w_reconfiguring <= True;
         rg_internal_repeat_max <= internal_repeat;
         rg_repeat_rank <= repeat_rank_in;
@@ -12901,6 +12904,7 @@ module mkBSV_PMU#(
         rg_accum_reduces_t_st <= accum_reduces_t_st_level;
         rg_token_promotes_t_st <= token_promotes_t_st_level;
         rg_passthrough <= passthrough_in;
+        rg_accum_overwrite <= accum_overwrite_in;
         rg_shuffle <= False;
         rg_shuffle_index_offset <= 0;
         // Sentinel rank selects blocking (release-on-end-token) mode.

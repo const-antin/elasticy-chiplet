@@ -12,7 +12,7 @@ use crate::compiler::{
         rewrites::broadcast_to_tree::BroadcastToTreePass,
         downtiler::Downtiler,
         rewrites::exp_silu_pass::SiluToExpPass,
-        rewrites::exp_taylor_pass::ExpToTaylorPass,
+        rewrites::softplus_taylor_pass::SoftplusTaylorPass,
         rewrites::partition_to_tree::PartitionToTreePass,
         rewrites::eager_merge_to_tree::EagerMergeToTreePass,
         rewrites::reassemble_to_tree::ReassembleToTreePass,
@@ -232,7 +232,7 @@ pub fn write_post_passes_dot(
     }
     let mut graph = Downtiler::downtile(nodes, physical_tile_size);
     graph = SiluToExpPass::run(graph);
-    graph = ExpToTaylorPass::run(graph);
+    graph = SoftplusTaylorPass::run(graph);
     let max_fan = 3;
     graph = PartitionToTreePass::run(graph, max_fan);
     graph = ReassembleToTreePass::run(graph, max_fan);
@@ -272,7 +272,7 @@ mod tests {
         }
         let mut graph = Downtiler::downtile(nodes, physical_tile_size);
         graph = SiluToExpPass::run(graph);
-        graph = ExpToTaylorPass::run(graph);
+        graph = SoftplusTaylorPass::run(graph);
         let max_fan = 3;
         graph = PartitionToTreePass::run(graph, max_fan);
         graph = ReassembleToTreePass::run(graph, max_fan);

@@ -12,6 +12,8 @@ use crate::compiler::graph::nodetype::NodeType;
 #[path = "chiplet.rs"]
 mod chiplet_placer;
 mod scan_placement;
+
+const FULL_RATE: u32 = 32;
 pub use scan_placement::{extract_scan_recurrences, apply_scan_refinement, ScanRecurrence};
 pub mod scan_traffic;
 
@@ -717,8 +719,10 @@ pub fn extract_problem(
         }
     }
 
+    let predicted = scan_traffic::static_reduce_loads(nodes);
+    let peak = predicted.values().copied().max().unwrap_or(1);
     let scan_volumes = scan_traffic::volumes(nodes,true);
-    let scan_contexts = scan_traffic::contexts();
+    let scan_contexts = scan_traffic::contexts(nodes);
     let trace_volumes = read_trace_volumes();
     // Count inter-group edges in a single HashMap
     let mut edges: HashMap<(usize, usize), (u32, u64)> = HashMap::with_capacity(packed_groups.len() * 2);
@@ -749,7 +753,9 @@ pub fn extract_problem(
                     })
                 }).unwrap_or(1) };
                 let entry = edges.entry((pg, cg)).or_insert((0, 0));
-                entry.0 += 1;
+                // Keep one unit for control and unknown channels. Quantize
+                // full-rate streams to 32 to avoid trace-length-dependent costs.
+                entry.0 += predicted.get(ch).map_or(1, |v| (u64::from(FULL_RATE) * v).div_ceil(peak).max(1) as u32);
                 entry.1 = entry.1.saturating_add(volume);
             }
         }
@@ -2523,13 +2529,65 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
         result.congested_links = metrics.congested_links;
         return result;
     }
-    let start_time = std::time::Instant::now();
+    let budget = iteration_budget(config);
     let mut rng = placer_std_rng();
+    // Use the ordinary annealer for static demand too. Restart after
+    // each complete cooling schedule and spend any remainder on a final run.
+    let weighted = problem.groups.len() <= 64
+        && problem.connections.iter().any(|e| e.weight == FULL_RATE)
+        && std::env::var_os("HWSIM_PLACER_TRACE_VOLUMES").is_none();
+    let per_start = if weighted { 2_500 } else { budget.max(1) };
+    (0..budget.div_ceil(per_start).max(1)).map(|i| {
+        let iters = (budget - i * per_start).min(per_start);
+        anneal_monolithic(problem, config, iters, &mut rng, weighted)
+    }).min_by(|a, b| a.cost.total_cmp(&b.cost)).unwrap()
+}
+
+/// Static demand is measured in fractions of a link. Penalize the entire
+/// load on each over-budget hop: a short burst sharing a saturated route
+/// can backpressure both streams. One extra full-rate hop costs 1/FULL_RATE.
+fn throughput_cost(maps: &[CongestionMap], wirelength: u32) -> f64 {
+    let mut shared = 0u64;
+    for map in maps {
+        let usage = &map.usage;
+        if usage.max_usage <= FULL_RATE { continue; }
+        if (usage.max_usage as usize) < usage.hist.len() {
+            shared += usage.hist.iter().enumerate()
+                .take(usage.max_usage as usize + 1)
+                .skip(FULL_RATE as usize + 1)
+                .map(|(load, &count)| load as u64 * u64::from(count))
+                .sum::<u64>();
+        } else {
+            shared += usage.values().filter(|&&load| load > FULL_RATE)
+                .map(|&load| u64::from(load)).sum::<u64>();
+        }
+    }
+    let scale = f64::from(FULL_RATE);
+    shared as f64 / scale + f64::from(wirelength) / (scale * scale)
+}
+
+fn anneal_monolithic(
+    problem: &PlacementProblem,
+    config: &AnnealConfig,
+    iter_budget: usize,
+    mut rng: &mut rand::rngs::StdRng,
+    weighted: bool,
+) -> PlacementResult {
+    let start_time = std::time::Instant::now();
     let mut fabric = problem.fabric.clone();
     let mut local_problem = problem.clone();
     let mut state = initial_placement(&local_problem);
     place_fixed_endpoints(&local_problem, config, &mut state);
 
+    let verify = |p: &PlacementProblem, state: &PlacementState| {
+        let (cost, metrics) = compute_cost(p, state);
+        let score = if weighted {
+            throughput_cost(&metrics.cluster_maps, metrics.total_wirelength)
+        } else {
+            cost
+        };
+        (score, metrics)
+    };
     let initial_state = state.clone();
     let rows = fabric.rows();
     let cols = fabric.cols();
@@ -2627,6 +2685,7 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
     }
     let cost_from_clusters = |cmaps: &[CongestionMap], wls: &[u32]| -> f64 {
         let total_wl: u32 = wls.iter().sum();
+        if weighted { return throughput_cost(cmaps, total_wl); }
         let total_cong: u32 = cmaps.iter().map(|c| c.total_congestion()).sum();
         let max_cong: u32 = cmaps.iter().map(|c| c.max_congestion()).max().unwrap_or(0);
         1000.0 * max_cong as f64 + 10.0 * total_cong as f64 + 5.0 * total_wl as f64
@@ -2774,7 +2833,9 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
     let mut_pos = if config.fixed_fabric { vec![] } else { mutable_positions(&fabric) };
     // SA parameters
     let n_groups = problem.groups.len();
-    let t_init = (current_cost * 0.1).max(10.0);
+    // A swap can temporarily cause contention at both endpoints of
+    // both groups. Use link units for the normalized objective.
+    let t_init = if weighted { 4.0 } else { (current_cost * 0.1).max(10.0) };
     let inner_iters = (n_groups * 4).max(50);
 
     let mut temperature = t_init;
@@ -2910,7 +2971,6 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
         println!("Initial cost: {:.1} (WL={}, MaxCong={}, TotalCong={}, CongLinks={})",
             current_cost, init_wl, init_max_c, init_tot_c, init_clinks);
     }
-    let iter_budget = iteration_budget(config);
     println!("T_init={:.2}, T_min={:.4}, inner_iters={}, max_proposals={}",
         t_init, config.t_min, inner_iters, iter_budget);
     let mut outer = 0;
@@ -3363,9 +3423,9 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
                     }
                 }
                 local_problem.fabric = fabric.clone();
-                let (verify_cost, _) = compute_cost(&local_problem, &verify_state);
+                let (verify_cost, _) = verify(&local_problem, &verify_state);
                 assert!(
-                    (verify_cost - current_cost).abs() < 1.0,
+                    (verify_cost - current_cost).abs() < if weighted { 1e-8 } else { 1.0 },
                     "Incremental cost drift: incremental={:.1}, full={:.1}, iter={}",
                     current_cost, verify_cost, total_iters
                 );
@@ -3401,7 +3461,7 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
 
     // Final verification with full cost computation
     local_problem.fabric = best_fabric.clone();
-    let (verify_cost, final_breakdown) = compute_cost(&local_problem, &best_state);
+    let (verify_cost, final_breakdown) = verify(&local_problem, &best_state);
 
     let elapsed = start_time.elapsed().as_secs_f64();
     println!("\n=== Placement Result ({:.2}s, {:.0} iter/s) ===", elapsed, total_iters as f64 / elapsed);

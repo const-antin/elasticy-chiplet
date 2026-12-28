@@ -99,7 +99,7 @@ pub struct Select {
     /// construction, same spirit as `nodes::Select::init` on the IR side.
     /// Its own st/t_st (baked in here) are used verbatim on every step 0.
     init: TaggedTile,
-    trigger: Receiver<Message>,
+    trigger: Option<Receiver<Message>>,
     feedback: Receiver<Message>,
     output: Sender<Message>,
     /// Number of independent control contexts -- one per hardware
@@ -121,6 +121,15 @@ pub struct Select {
     /// attempts that produced a correct index from a SEPARATE operator and
     /// deadlocked, because nothing kept the two streams advancing together.
     index_output: Option<Sender<Message>>,
+    /// When `true`, `index_output` carries each invocation's final feedback
+    /// tile (emitted in place of discarding it) instead of per-step indices,
+    /// and `Select` performs no `t_st` bumping (`t_st`-free Reduce mode).
+    emit_final: bool,
+    /// When `> 0`, enables stop-token-triggered zero-padding ragged Reduce
+    /// mode (no `ctr_max` count stream, no `trigger` channel). `ctr_max`
+    /// carries a lockstep reference tap of the input stream; sequences close
+    /// when `tile.st as usize >= stop_rank`.
+    stop_rank: usize,
 }
 
 impl Select {
@@ -146,8 +155,64 @@ impl Select {
         index_output: Sender<Message>,
     ) -> Self {
         Self::build(
-            ctr_max, init, trigger, feedback, output, num_contexts,
-            Some(index_output),
+            ctr_max, init, Some(trigger), feedback, output, num_contexts,
+            Some(index_output), false, 0,
+        )
+    }
+
+    /// `Select` in `t_st`-free Reduce mode: emits each context's final
+    /// feedback tile on `final_output` (instead of discarding it) and never
+    /// bumps `t_st`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_contexts_and_final(
+        ctr_max: Receiver<Message>,
+        init: TaggedTile,
+        trigger: Receiver<Message>,
+        feedback: Receiver<Message>,
+        output: Sender<Message>,
+        num_contexts: usize,
+        final_output: Sender<Message>,
+    ) -> Self {
+        Self::build(
+            ctr_max, init, Some(trigger), feedback, output, num_contexts,
+            Some(final_output), true, 0,
+        )
+    }
+
+    /// `Select` in stop-token-triggered zero-padding ragged `t_st`-free Reduce mode
+    /// (no count stream, no trigger channel; `stop_ref` carries input stop tokens).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_contexts_and_final_stop_ref(
+        stop_ref: Receiver<Message>,
+        init: TaggedTile,
+        feedback: Receiver<Message>,
+        output: Sender<Message>,
+        num_contexts: usize,
+        final_output: Sender<Message>,
+        stop_rank: usize,
+    ) -> Self {
+        Self::build(
+            stop_ref, init, None, feedback, output, num_contexts,
+            Some(final_output), true, stop_rank,
+        )
+    }
+
+    /// `Select` in stop-token-triggered zero-padding `Scan` mode (no count
+    /// stream, no trigger channel; `stop_ref` carries input stop tokens,
+    /// `emit_final = false`, optional `index_output`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_contexts_stop_ref_scan(
+        stop_ref: Receiver<Message>,
+        init: TaggedTile,
+        feedback: Receiver<Message>,
+        output: Sender<Message>,
+        num_contexts: usize,
+        index_output: Option<Sender<Message>>,
+        stop_rank: usize,
+    ) -> Self {
+        Self::build(
+            stop_ref, init, None, feedback, output, num_contexts,
+            index_output, false, stop_rank,
         )
     }
 
@@ -159,18 +224,20 @@ impl Select {
         output: Sender<Message>,
         num_contexts: usize,
     ) -> Self {
-        Self::build(ctr_max, init, trigger, feedback, output, num_contexts, None)
+        Self::build(ctr_max, init, Some(trigger), feedback, output, num_contexts, None, false, 0)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn build(
         ctr_max: Receiver<Message>,
         init: TaggedTile,
-        trigger: Receiver<Message>,
+        trigger: Option<Receiver<Message>>,
         feedback: Receiver<Message>,
         output: Sender<Message>,
         num_contexts: usize,
         index_output: Option<Sender<Message>>,
+        emit_final: bool,
+        stop_rank: usize,
     ) -> Self {
         assert!(num_contexts >= 1, "Select: num_contexts must be at least 1");
         let s = Self {
@@ -181,10 +248,14 @@ impl Select {
             output,
             num_contexts,
             index_output,
+            emit_final,
+            stop_rank,
             context_info: ContextInfo::default(),
         };
         s.ctr_max.attach_receiver(&s);
-        s.trigger.attach_receiver(&s);
+        if let Some(tr) = &s.trigger {
+            tr.attach_receiver(&s);
+        }
         s.feedback.attach_receiver(&s);
         s.output.attach_sender(&s);
         if let Some(ix) = &s.index_output {
@@ -201,6 +272,9 @@ impl Select {
     /// state is needed to produce it -- and the same holds in `Select.bsv`,
     /// where `rg_step` and `out_ctx` already exist.
     fn emit_index(&self, step: usize, ctx: usize, like: &TaggedTile) {
+        if self.emit_final {
+            return;
+        }
         if let Some(ix) = &self.index_output {
             enqueue_now(
                 &self.time,
@@ -218,6 +292,9 @@ impl Select {
     /// channels hard-close on receiver drop, so a missing `End` here wedges
     /// the mask chain rather than merely leaking a message.
     fn end_index(&self) {
+        if self.emit_final {
+            return;
+        }
         if let Some(ix) = &self.index_output {
             enqueue_now(&self.time, ix, Message::End);
         }
@@ -256,7 +333,12 @@ impl Select {
     /// panics on a DAM-internal thread rather than the test's own) bug
     /// this fixes.
     fn discard_one_feedback(&self) {
-        self.next_feedback_tile();
+        let t = self.next_feedback_tile();
+        if self.emit_final {
+            if let Some(out) = &self.index_output {
+                enqueue_now(&self.time, out, Message::Tile(t));
+            }
+        }
     }
 
     /// Drains `feedback`'s single terminal `Message::End` -- called only
@@ -286,14 +368,15 @@ impl Select {
     /// existing convention) or the channel is closed -- i.e. there are no
     /// more invocations for the context asking. `Some(is_last)` otherwise.
     fn try_dequeue_trigger_and_check_is_last(&self) -> Option<bool> {
+        let trigger = self.trigger.as_ref().expect("Select: trigger channel required in non-ragged mode");
         loop {
-            match self.trigger.peek() {
+            match trigger.peek() {
                 PeekResult::Something(el) => {
                     if matches!(el.data, Message::End) {
                         return None;
                     }
                     wait_until(&self.time, el.time);
-                    let m = self.trigger.dequeue(&self.time).unwrap().data;
+                    let m = trigger.dequeue(&self.time).unwrap().data;
                     match m {
                         Message::Tile(_) => break,
                         other => panic!("Select: trigger channel: expected Tile, got {other:?}"),
@@ -304,10 +387,28 @@ impl Select {
             }
         }
         loop {
-            match self.trigger.peek() {
+            match trigger.peek() {
                 PeekResult::Something(el) => return Some(matches!(el.data, Message::End)),
                 PeekResult::Nothing(pt) => advance_on_nothing(&self.time, pt),
                 PeekResult::Closed => return Some(true),
+            }
+        }
+    }
+
+    fn try_dequeue_stop_ref(&self) -> Option<u8> {
+        loop {
+            match self.ctr_max.peek() {
+                PeekResult::Something(el) => {
+                    wait_until(&self.time, el.time);
+                    let m = self.ctr_max.dequeue(&self.time).unwrap().data;
+                    match m {
+                        Message::Tile(t) => return Some(t.st),
+                        Message::End => return None,
+                        other => panic!("Select: stop_ref channel: expected Tile or End, got {other:?}"),
+                    }
+                }
+                PeekResult::Nothing(pt) => advance_on_nothing(&self.time, pt),
+                PeekResult::Closed => return None,
             }
         }
     }
@@ -341,6 +442,57 @@ impl Context for Select {
     /// to a context performs exactly one of its steps. `S == 1` walks the
     /// identical sequence the original single-loop implementation did.
     fn run(&mut self) {
+        if self.stop_rank > 0 {
+            let count = self.num_contexts;
+            let mut out_pos = 0usize;
+            while let Some(ref_st) = self.try_dequeue_stop_ref() {
+                let emitted = if out_pos < count {
+                    self.init
+                } else {
+                    self.next_feedback_tile()
+                };
+                enqueue_now(&self.time, &self.output, Message::Tile(emitted));
+                if !self.emit_final {
+                    if let Some(ix) = &self.index_output {
+                        enqueue_now(
+                            &self.time,
+                            ix,
+                            Message::Tile(TaggedTile {
+                                tile: Tile { data: out_pos as u128, ..Default::default() },
+                                st: emitted.st,
+                                t_st: emitted.t_st,
+                            }),
+                        );
+                    }
+                }
+                self.time.incr_cycles(1);
+                out_pos += 1;
+                if ref_st as usize >= self.stop_rank {
+                    let fb_finals = out_pos.min(count);
+                    for _ in 0..fb_finals {
+                        self.discard_one_feedback();
+                        self.time.incr_cycles(1);
+                    }
+                    if self.emit_final {
+                        if let Some(out) = &self.index_output {
+                            for _ in fb_finals..count {
+                                enqueue_now(&self.time, out, Message::Tile(self.init));
+                                self.time.incr_cycles(1);
+                            }
+                        }
+                    }
+                    out_pos = 0;
+                }
+            }
+            enqueue_now(&self.time, &self.output, Message::End);
+            if let Some(out) = &self.index_output {
+                enqueue_now(&self.time, out, Message::End);
+            }
+            self.time.incr_cycles(1);
+            self.drain_feedback_end();
+            return;
+        }
+
         let s = self.num_contexts;
         let mut ctxs = vec![
             CtxState {
@@ -423,20 +575,6 @@ impl Context for Select {
                 // context's own previous fold (feedback message k is the
                 // fold of output k, owner k mod S -- see module doc).
                 let t = self.next_feedback_tile();
-                // `T_ST.md` rule 2: a Scan loop is an "outer-loop replay
-                // that represents a new logical iteration", so the level it
-                // adds MUST appear in `t_st`. Nothing else can supply it --
-                // the operand stream has no per-invocation boundary (only a
-                // global end mark), and `PromoteOuter` fires on a stream's
-                // global `EndToken`, not per invocation. `Select` is the one
-                // place that knows, from `ctr_max`, which step closes the
-                // loop. Bump rather than assign, so the operand's own logical
-                // levels are preserved beneath the one the loop added.
-                let t = if ctxs[c].idx + 1 == ctxs[c].ctr_max {
-                    TaggedTile { t_st: t.t_st.saturating_add(1), ..t }
-                } else {
-                    t
-                };
                 enqueue_now(&self.time, &self.output, Message::Tile(t));
                 self.emit_index(ctxs[c].idx, c, &t);
                 self.time.incr_cycles(1);
@@ -471,6 +609,12 @@ impl Context for Select {
             if ctx.pending_discard {
                 self.discard_one_feedback();
                 ctx.pending_discard = false;
+            }
+        }
+        if self.emit_final {
+            if let Some(out) = &self.index_output {
+                enqueue_now(&self.time, out, Message::End);
+                self.time.incr_cycles(1);
             }
         }
         self.drain_feedback_end();

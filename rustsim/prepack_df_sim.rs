@@ -1617,12 +1617,72 @@ pub fn attach_prepack_df_simulation<'a>(
                     t_st: i.t_st,
                 })
                 .unwrap_or_default();
-            let rcv_trigger = take_recv(&mut slots, s.trigger)?;
-            let rcv_ctr_max = take_recv(&mut slots, s.ctr_max)?;
             let rcv_feedback = take_recv(&mut slots, s.feedback_input)?;
             let snd = take_send(&mut slots, s.output)?;
+            let (rcv_trigger_opt, rcv_ctr_max) = if let Some((inv_count, trip_count)) = s.static_scan {
+                let (st_tx, st_rx) = program_builder.unbounded();
+                let (sc_tx, sc_rx) = program_builder.unbounded();
+                let n = inv_count as usize;
+                let tc = trip_count as u128;
+                program_builder.add_child(dam::utility_contexts::GeneratorContext::new(
+                    move || {
+                        (0..n)
+                            .map(|_| Message::Tile(TaggedTile::default()))
+                            .chain(std::iter::once(Message::End))
+                    },
+                    st_tx,
+                ));
+                program_builder.add_child(dam::utility_contexts::GeneratorContext::new(
+                    move || {
+                        (0..n)
+                            .map(move |_| {
+                                Message::Tile(TaggedTile {
+                                    tile: Tile { data: tc, ..Default::default() },
+                                    st: 0,
+                                    t_st: 0,
+                                })
+                            })
+                            .chain(std::iter::once(Message::End))
+                    },
+                    sc_tx,
+                ));
+                (Some(st_rx), sc_rx)
+            } else if s.stop_rank > 0 {
+                (None, take_recv(&mut slots, s.ctr_max)?)
+            } else {
+                (Some(take_recv(&mut slots, s.trigger)?), take_recv(&mut slots, s.ctr_max)?)
+            };
             match s.index_output {
+                Some(index_edge) if s.emit_final && s.stop_rank > 0 => {
+                    let snd_final = take_send(&mut slots, index_edge)?;
+                    program_builder.add_child(DfSelect::new_with_contexts_and_final_stop_ref(
+                        rcv_ctr_max, init, rcv_feedback, snd,
+                        s.num_contexts, snd_final, s.stop_rank,
+                    ));
+                }
+                Some(index_edge) if s.stop_rank > 0 => {
+                    let snd_index = take_send(&mut slots, index_edge)?;
+                    program_builder.add_child(DfSelect::new_with_contexts_stop_ref_scan(
+                        rcv_ctr_max, init, rcv_feedback, snd,
+                        s.num_contexts, Some(snd_index), s.stop_rank,
+                    ));
+                }
+                None if s.stop_rank > 0 => {
+                    program_builder.add_child(DfSelect::new_with_contexts_stop_ref_scan(
+                        rcv_ctr_max, init, rcv_feedback, snd,
+                        s.num_contexts, None, s.stop_rank,
+                    ));
+                }
+                Some(index_edge) if s.emit_final => {
+                    let rcv_trigger = rcv_trigger_opt.expect("trigger required");
+                    let snd_final = take_send(&mut slots, index_edge)?;
+                    program_builder.add_child(DfSelect::new_with_contexts_and_final(
+                        rcv_ctr_max, init, rcv_trigger, rcv_feedback, snd,
+                        s.num_contexts, snd_final,
+                    ));
+                }
                 Some(index_edge) => {
+                    let rcv_trigger = rcv_trigger_opt.expect("trigger required");
                     let snd_index = take_send(&mut slots, index_edge)?;
                     program_builder.add_child(DfSelect::new_with_contexts_and_index(
                         rcv_ctr_max, init, rcv_trigger, rcv_feedback, snd,
@@ -1630,6 +1690,7 @@ pub fn attach_prepack_df_simulation<'a>(
                     ));
                 }
                 None => {
+                    let rcv_trigger = rcv_trigger_opt.expect("trigger required");
                     program_builder.add_child(DfSelect::new_with_contexts(
                         rcv_ctr_max, init, rcv_trigger, rcv_feedback, snd, s.num_contexts,
                     ));
@@ -1786,7 +1847,7 @@ pub fn attach_prepack_df_simulation<'a>(
                     accum_rank,
                     buf.accum_reduces_t_st_level,
                     buf.token_promotes_t_st_level,
-                ));
+                ).with_accum_overwrite(buf.accum_overwrite));
             } else {
                 return Err(PrepackDfSimError::UnsupportedTopology {
                     node_type: "Bufferize",

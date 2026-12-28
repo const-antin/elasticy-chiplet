@@ -139,6 +139,7 @@ module mkCachePMU#(
     Reg#(StopToken) rg_repeat_rank <- mkReg(0);
     Reg#(Bool) rg_repeat_promotes <- mkReg(False);
     Reg#(Bool) rg_accum_reduces_t_st <- mkReg(False);
+    Reg#(Bool) rg_accum_overwrite    <- mkReg(False);
     Reg#(Bool) rg_token_promotes_t_st <- mkReg(False);
     Reg#(Bool) rg_passthrough <- mkReg(False);
     Reg#(Bool) rg_release_on_et <- mkReg(False);
@@ -1027,7 +1028,7 @@ module mkCachePMU#(
         rd_meta.deq;
         cache.write.put(L1WriteReq {
             addr: addrOf(rg_accum_addr),
-            data: CacheTile { t: add_tile(ct.t, rg_accum_incoming),
+            data: CacheTile { t: rg_accum_overwrite ? rg_accum_incoming : add_tile(ct.t, rg_accum_incoming),
                               st: ct.st, t_st: ct.t_st, et: 0 } });
         rg_accum_pending <= False;
         w_accum_wb.send();
@@ -1045,7 +1046,7 @@ module mkCachePMU#(
         Bool is_close = rg_accum_is_close;
         // A forced close has no incoming tile, so it also has to source its t_st
         // from the stored frame rather than from a trigger.
-        Tile new_t = is_close ? ct.t : add_tile(ct.t, rg_accum_incoming);
+        Tile new_t = is_close ? ct.t : (rg_accum_overwrite ? rg_accum_incoming : add_tile(ct.t, rg_accum_incoming));
         // The trigger's t_st in both cases, real or synthesized. Mirrors
         // BSV_PMU.bsv:2107, which reads rg_accum_saved_t_st unconditionally.
         //
@@ -1880,7 +1881,8 @@ module mkCachePMU#(
                                   Maybe#(ParallelConfig) parallel_cfg,
                                   Bool accum_reduces_t_st_level,
                                   Bool token_promotes_t_st_level,
-                                  Bool passthrough_in) if (!rd_meta.notEmpty);
+                                  Bool passthrough_in,
+                                  Bool accum_overwrite_in) if (!rd_meta.notEmpty);
             w_reconfiguring.send();
 
             rg_internal_repeat_max <= internal_repeat;
@@ -1889,6 +1891,7 @@ module mkCachePMU#(
             rg_accum_reduces_t_st <= accum_reduces_t_st_level;
             rg_token_promotes_t_st <= token_promotes_t_st_level;
             rg_passthrough <= passthrough_in;
+            rg_accum_overwrite <= accum_overwrite_in;
 
             if (new_rank matches tagged Valid .rr &&& isReleaseOnEndTokenRank(rr))
                 rg_release_on_et <= True;

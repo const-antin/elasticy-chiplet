@@ -18,7 +18,7 @@ use crate::compiler::elasticy::configs::{
     RepeatRefConfig, PromoteOuterConfig, ReassembleConfig, ParallelSyncConfig,
     TiledRetileStreamifyConfig, AccumRetileConfig, ThresholdConfig, ReshapeConfig,
     TiledReshapeConfig, PartitionConfig, ParallelizeConfig, EagerMergeConfig,
-    SelectConfig, TakeLastConfig,
+    SelectConfig,
     UnaryMapConfig, BinaryMapConfig, AccumulateConfig, AccumulateLogicalTileConfig,
     ArLinearConfig, AwLinearConfig, ArDynamicConfig, ArRandomConfig, AwRandomConfig,
     SelectGenConfig, ArConstConfig, BufferizeConfig, ParallelConfig,
@@ -313,13 +313,6 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
                 max: 0,
             })
         }
-        MetaCfg::TakeLastMeta { input_idx, output_idx, rank } => {
-            ReconfigurableMetaUnitConfig::TakeLast(TakeLastConfig {
-                input_idx: *input_idx as usize,
-                output_idx: *output_idx as usize,
-                rank: *rank as u8,
-            })
-        }
         MetaCfg::SelectMeta { static_scan,
             trigger_input_idx,
             ctr_max_input_idx,
@@ -330,6 +323,8 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
             init_t_st,
             num_contexts,
             index_output_idx,
+            emit_final,
+            stop_rank,
         } => {
             assert!(static_scan.is_none(), "autonomous Scan PMU requires the BSV/DAM hardware backend");
             ReconfigurableMetaUnitConfig::Select(SelectConfig {
@@ -342,6 +337,8 @@ pub fn meta_cfg_to_mu_config(cfg: &MetaCfg) -> ReconfigurableMetaUnitConfig {
                 init_t_st: *init_t_st,
                 num_contexts: *num_contexts,
                 index_output_idx: index_output_idx.map(|v| v as usize),
+                emit_final: *emit_final,
+                stop_rank: *stop_rank,
             })
         }
         MetaCfg::RotateMeta { input_idx, output_idx, reset_rank: _ } => {
@@ -732,6 +729,7 @@ pub fn pmu_cfg_to_config(cfg: &PMUCfg) -> ReconfigurableAnyConfig {
             repeat_promotes,
             accum_reduces_t_st_level,
             token_promotes_t_st_level,
+            accum_overwrite,
             parallel,
             passthrough,
         } => {
@@ -759,6 +757,7 @@ pub fn pmu_cfg_to_config(cfg: &PMUCfg) -> ReconfigurableAnyConfig {
                 parallel: parallel_cfg,
                 accum_reduces_t_st_level: *accum_reduces_t_st_level,
                 token_promotes_t_st_level: *token_promotes_t_st_level,
+                accum_overwrite: *accum_overwrite,
                 passthrough: *passthrough,
             };
 

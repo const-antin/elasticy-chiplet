@@ -306,6 +306,18 @@ typedef struct {
     // the output position IS the global index along the scanned axis, so
     // this needs NO new state -- both registers already exist below.
     Maybe#(UInt#(TLog#(NUM_PORTS))) index_output_idx;
+    // When True, `index_output_idx` emits each invocation's final feedback
+    // tile (in AwaitingDiscard) instead of per-step indices, and `Select`
+    // does not bump `t_st` on `is_last_step` (t_st-free Reduce mode).
+    Bool      emit_final;
+    // When > 0, enables stop-token-triggered zero-padding ragged Reduce mode
+    // (no ctr_max count stream and no trigger lane). Lane 2 (`ctr_max_input_idx`)
+    // carries a lockstep reference tap of the input stream; a sequence ends
+    // whenever `h[2].st >= stop_rank` (shifted +2 by Downtiler for physical tile
+    // axes). Emits `N * S_f` primary tiles on lane 0 and `C * S_f` finals on
+    // lane 1 (min(N, C) * S_f feedback finals followed by max(0, C - N) * S_f
+    // neutral fills when N < C).
+    UInt#(8)  stop_rank;
 } SelectConfig deriving (Bits, FShow, Eq);
 
 // Scan-loop keep/drop gate: consumes `data`+`ctr` pairwise, keeping `data`
@@ -320,20 +332,6 @@ typedef struct {
     Bool      inclusive;
     UInt#(16) tc;
 } FilterConfig deriving (Bits, FShow, Eq);
-
-// Discards every real tile except those making up the last LOGICAL tile of
-// the stream. See TakeLast.bsv for why no ctr/tc/inclusive parameters are
-// needed (unlike Filter): `rank` plus the incoming stop tokens already
-// answer "is this one of the last ones".
-//
-// `rank` is compared against a message's `t_st`, NOT its `st`, so it lives
-// in logical-tile space: downtiling appends physical dims and shifts every
-// st-space rank (see Promote's), but leaves this one alone.
-typedef struct {
-    UInt#(TLog#(NUM_PORTS)) input_idx;
-    UInt#(TLog#(NUM_PORTS)) output_idx;
-    TileSt    rank;
-} TakeLastConfig deriving (Bits, FShow, Eq);
 
 typedef union tagged {
     BroadcastConfig Tag_Broadcast;
@@ -361,7 +359,6 @@ typedef union tagged {
     StepDeparallelizeConfig Tag_StepDeparallelize;
     SelectConfig Tag_Select;
     FilterConfig Tag_Filter;
-    TakeLastConfig Tag_TakeLast;
     MetaInstruction Tag_MetaInstruction;
 } ReconfigurableMetaUnitConfig deriving (Bits, FShow, Eq);
 
@@ -495,7 +492,7 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
             output_indices[0] = tagged Valid x.output_idx;
         end
         tagged Tag_Select .x: begin
-            if (!x.autonomous) input_indices[0] = tagged Valid x.trigger_input_idx;
+            if (!x.autonomous && x.stop_rank == 0) input_indices[0] = tagged Valid x.trigger_input_idx;
             input_indices[1] = tagged Valid x.feedback_input_idx;
             if (!x.autonomous) input_indices[2] = tagged Valid x.ctr_max_input_idx;
             output_indices[0] = tagged Valid x.output_idx;
@@ -511,10 +508,6 @@ function Tuple2#(Vector#(NUM_PORTS, Maybe#(UInt#(TLog#(NUM_PORTS)))), Vector#(NU
         tagged Tag_Filter .x: begin
             input_indices[0] = tagged Valid x.data_input_idx;
             input_indices[1] = tagged Valid x.ctr_input_idx;
-            output_indices[0] = tagged Valid x.output_idx;
-        end
-        tagged Tag_TakeLast .x: begin
-            input_indices[0] = tagged Valid x.input_idx;
             output_indices[0] = tagged Valid x.output_idx;
         end
     endcase
@@ -1091,6 +1084,9 @@ typedef struct {
     // t_st (logical tile stop) behavior, mirroring dfsim BufferNode flags.
     Bool accum_reduces_t_st_level;
     Bool token_promotes_t_st_level;
+    // When True (with isValid(accum_rank)), overwrite the stored tile instead
+    // of adding (PMU-backed TakeLast, t_st-free).
+    Bool accum_overwrite;
     // Passthrough (cut-through streaming) mode: the bufferize forwards data to its
     // target as fast as the output accepts, using the unbounded spill hierarchy only
     // as overflow so it never backpressures its producer (credit-less cross-chip use).

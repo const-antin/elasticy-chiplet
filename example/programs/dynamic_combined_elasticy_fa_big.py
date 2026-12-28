@@ -3,7 +3,7 @@ Dynamic combined elasticy layer with FlashAttention's online-softmax attention.
 
 Identical to `dynamic_combined_elasticy` except that attention's tail is the
 FlashAttention cascade (running row max, rescale, running denominator, running
-output accumulator via `Scan`, finished with `TakeLast`) instead of the
+output accumulator via canonical `Reduce`) instead of the
 single-shot `sum(exp)` softmax. Kept as a separate program rather than a flag on
 the other one so both build into their own `example/out/<stem>/` tree and can be
 diffed against each other.
@@ -63,8 +63,8 @@ def build_graph(seed: int = DEFAULT_SEED) -> MultiDiGraph:
         seed: Random seed (currently unused; the original function uses seed=5)
 
     Returns:
-        A MultiDiGraph whose attention contains 3 Scan nodes and 2 TakeLast
-        nodes in place of the single-shot Exp/Accum/RowWiseSum/Div chain.
+        A MultiDiGraph whose attention uses a canonical `Reduce` node in place
+        of the single-shot Exp/Accum/RowWiseSum/Div chain.
     """
     graph, _ = dynamic_elasticy_orig.run_dynamic_layer(
         model_name="qwen1_5b",
