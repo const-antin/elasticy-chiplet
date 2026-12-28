@@ -407,23 +407,41 @@ module mkPMUSpillMeshRouter#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
         Bit#(3) src_tag = 0; // 1 = surplus, 2 = client, 4+d = in_dealloc[d]
         PMUDeallocMsg dmsg = ?;
 
-        if (surplus_dealloc_q.notEmpty) begin
-            VPReference vr = surplus_dealloc_q.first;
-            dmsg     = msgDealloc(px, py, vr, vr.x, vr.y);
-            have_pkt = True;
-            src_tag  = 3'd1;
-        end else if (cli_dealloc_q.notEmpty) begin
-            dmsg     = unpack(cli_dealloc_q.first);
-            have_pkt = True;
-            src_tag  = 3'd2;
-        end else begin
-            for (Integer k = 0; k < valueOf(NUM_DIRS); k = k + 1) begin
-                Bit#(2) d = rg_dealloc_rr + fromInteger(k);
-                if (!have_pkt && fifo_in_dealloc[d].notEmpty) begin
-                    dmsg     = unpack(fifo_in_dealloc[d].first);
+        function Bool canRouteDealloc(PMUCoord tx, PMUCoord ty);
+            if (tx == px && ty == py)
+                return dnr_dealloc_q.notFull;
+            else if (routingDirection(px, py, tx, ty) matches tagged Valid .dd)
+                return fifo_out_dealloc[pack(dd)].notFull;
+            else
+                return True;
+        endfunction
+
+        // Prefer ready transit/ejection over local injection to prevent 2-node HOL deadlocks
+        for (Integer k = 0; k < valueOf(NUM_DIRS); k = k + 1) begin
+            Bit#(2) d = rg_dealloc_rr + fromInteger(k);
+            if (!have_pkt && fifo_in_dealloc[d].notEmpty) begin
+                PMUDeallocMsg cand = unpack(fifo_in_dealloc[d].first);
+                if (canRouteDealloc(cand.hdr.target_x, cand.hdr.target_y)) begin
+                    dmsg     = cand;
                     have_pkt = True;
                     src_tag  = 3'd4 | zeroExtend(d);
                 end
+            end
+        end
+        if (!have_pkt && surplus_dealloc_q.notEmpty) begin
+            VPReference vr = surplus_dealloc_q.first;
+            if (canRouteDealloc(vr.x, vr.y)) begin
+                dmsg     = msgDealloc(px, py, vr, vr.x, vr.y);
+                have_pkt = True;
+                src_tag  = 3'd1;
+            end
+        end
+        if (!have_pkt && cli_dealloc_q.notEmpty) begin
+            PMUDeallocMsg cand = unpack(cli_dealloc_q.first);
+            if (canRouteDealloc(cand.hdr.target_x, cand.hdr.target_y)) begin
+                dmsg     = cand;
+                have_pkt = True;
+                src_tag  = 3'd2;
             end
         end
 
@@ -468,19 +486,34 @@ module mkPMUSpillMeshRouter#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
         Bit#(2) in_d  = 0;
         PMUReqDataMsg rmsg = ?;
 
-        if (cli_req_data_q.notEmpty) begin
-            rmsg     = unpack(cli_req_data_q.first);
-            have_pkt = True;
-            from_cli = True;
-        end else begin
-            for (Integer k = 0; k < valueOf(NUM_DIRS); k = k + 1) begin
-                Bit#(2) d = rg_req_data_rr + fromInteger(k);
-                if (!have_pkt && fifo_in_req_data[d].notEmpty) begin
-                    rmsg     = unpack(fifo_in_req_data[d].first);
+        function Bool canRouteReqData(PMUCoord tx, PMUCoord ty);
+            if (tx == px && ty == py)
+                return dnr_req_data_q.notFull;
+            else if (routingDirection(px, py, tx, ty) matches tagged Valid .dd)
+                return fifo_out_req_data[pack(dd)].notFull;
+            else
+                return True;
+        endfunction
+
+        // Prefer ready transit/ejection over local injection to prevent 2-node HOL deadlocks
+        for (Integer k = 0; k < valueOf(NUM_DIRS); k = k + 1) begin
+            Bit#(2) d = rg_req_data_rr + fromInteger(k);
+            if (!have_pkt && fifo_in_req_data[d].notEmpty) begin
+                PMUReqDataMsg cand = unpack(fifo_in_req_data[d].first);
+                if (canRouteReqData(cand.hdr.target_x, cand.hdr.target_y)) begin
+                    rmsg     = cand;
                     have_pkt = True;
                     from_cli = False;
                     in_d     = d;
                 end
+            end
+        end
+        if (!have_pkt && cli_req_data_q.notEmpty) begin
+            PMUReqDataMsg cand = unpack(cli_req_data_q.first);
+            if (canRouteReqData(cand.hdr.target_x, cand.hdr.target_y)) begin
+                rmsg     = cand;
+                have_pkt = True;
+                from_cli = True;
             end
         end
 
@@ -522,19 +555,34 @@ module mkPMUSpillMeshRouter#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
         Bit#(2) in_d  = 0;
         PMUUpdMsg umsg = ?;
 
-        if (cli_upd_q.notEmpty) begin
-            umsg     = unpack(cli_upd_q.first);
-            have_pkt = True;
-            from_cli = True;
-        end else begin
-            for (Integer k = 0; k < valueOf(NUM_DIRS); k = k + 1) begin
-                Bit#(2) d = rg_upd_rr + fromInteger(k);
-                if (!have_pkt && fifo_in_upd[d].notEmpty) begin
-                    umsg     = unpack(fifo_in_upd[d].first);
+        function Bool canRouteUpd(PMUCoord tx, PMUCoord ty);
+            if (tx == px && ty == py)
+                return local_upd_noc_q.notFull;
+            else if (routingDirection(px, py, tx, ty) matches tagged Valid .dd)
+                return fifo_out_upd[pack(dd)].notFull;
+            else
+                return True;
+        endfunction
+
+        // Prefer ready transit/ejection over local injection to prevent 2-node HOL deadlocks
+        for (Integer k = 0; k < valueOf(NUM_DIRS); k = k + 1) begin
+            Bit#(2) d = rg_upd_rr + fromInteger(k);
+            if (!have_pkt && fifo_in_upd[d].notEmpty) begin
+                PMUUpdMsg cand = unpack(fifo_in_upd[d].first);
+                if (canRouteUpd(cand.hdr.target_x, cand.hdr.target_y)) begin
+                    umsg     = cand;
                     have_pkt = True;
                     from_cli = False;
                     in_d     = d;
                 end
+            end
+        end
+        if (!have_pkt && cli_upd_q.notEmpty) begin
+            PMUUpdMsg cand = unpack(cli_upd_q.first);
+            if (canRouteUpd(cand.hdr.target_x, cand.hdr.target_y)) begin
+                umsg     = cand;
+                have_pkt = True;
+                from_cli = True;
             end
         end
 
@@ -581,22 +629,41 @@ module mkPMUSpillMeshRouter#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
         Bit#(3) src_tag = 0; // 1 = dnr_accum_ack_q, 2 = noc_accum_ack_q, 4+d = in_accum_ack[d]
         PMUAccumCompletion cmsg = ?;
 
-        if (dnr_accum_ack_q.notEmpty) begin
-            cmsg     = unpack(dnr_accum_ack_q.first);
-            have_pkt = True;
-            src_tag  = 3'd1;
-        end else if (noc_accum_ack_q.notEmpty) begin
-            cmsg     = unpack(noc_accum_ack_q.first);
-            have_pkt = True;
-            src_tag  = 3'd2;
-        end else begin
-            for (Integer k = 0; k < valueOf(NUM_DIRS); k = k + 1) begin
-                Bit#(2) d = rg_accum_ack_rr + fromInteger(k);
-                if (!have_pkt && fifo_in_accum_ack[d].notEmpty) begin
-                    cmsg     = unpack(fifo_in_accum_ack[d].first);
+        function Bool canRouteAccumAck(PMUCoord tx, PMUCoord ty);
+            if (tx == px && ty == py)
+                return cli_accum_ack_q.notFull;
+            else if (routingDirection(px, py, tx, ty) matches tagged Valid .dd)
+                return fifo_out_accum_ack[pack(dd)].notFull;
+            else
+                return True;
+        endfunction
+
+        // Prefer ready transit/ejection over local injection to prevent 2-node HOL deadlocks
+        for (Integer k = 0; k < valueOf(NUM_DIRS); k = k + 1) begin
+            Bit#(2) d = rg_accum_ack_rr + fromInteger(k);
+            if (!have_pkt && fifo_in_accum_ack[d].notEmpty) begin
+                PMUAccumCompletion cand = unpack(fifo_in_accum_ack[d].first);
+                if (canRouteAccumAck(cand.target_x, cand.target_y)) begin
+                    cmsg     = cand;
                     have_pkt = True;
                     src_tag  = 3'd4 | zeroExtend(d);
                 end
+            end
+        end
+        if (!have_pkt && dnr_accum_ack_q.notEmpty) begin
+            PMUAccumCompletion cand = unpack(dnr_accum_ack_q.first);
+            if (canRouteAccumAck(cand.target_x, cand.target_y)) begin
+                cmsg     = cand;
+                have_pkt = True;
+                src_tag  = 3'd1;
+            end
+        end
+        if (!have_pkt && noc_accum_ack_q.notEmpty) begin
+            PMUAccumCompletion cand = unpack(noc_accum_ack_q.first);
+            if (canRouteAccumAck(cand.target_x, cand.target_y)) begin
+                cmsg     = cand;
+                have_pkt = True;
+                src_tag  = 3'd2;
             end
         end
 
