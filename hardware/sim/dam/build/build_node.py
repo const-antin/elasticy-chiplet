@@ -343,8 +343,10 @@ def main():
         inputs['pipeline_alus'] = True
     ramulator_root = None
     if os.environ.get('DAM_IO_RAMULATOR') == '1':
-        if args.cache_memory or args.l2_node or (design and design.mode != 'chiplet'):
-            parser.error('IO Ramulator currently requires whole-chiplet regular-PMU nodes')
+        if args.cache_memory or args.l2_node or (
+            design and design.mode != 'chiplet' and len(design.nodes()) != 1
+        ):
+            parser.error('IO Ramulator currently requires whole-chiplet or single-node monolithic regular-PMU nodes')
         if design and len({(n.width,n.height) for n in design.nodes()}) != 1:
             parser.error('IO Ramulator requires uniform whole-chiplet geometry')
         ramulator_root = Path(os.environ['RAMULATOR_ROOT']).resolve()
