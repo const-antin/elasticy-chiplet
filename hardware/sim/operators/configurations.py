@@ -7,6 +7,7 @@ from pathlib import Path
 import platform
 import re
 import subprocess
+import sys
 import tempfile
 
 from build import ROOT, ELASTICY, common, digest, encode, run, tool
@@ -98,11 +99,18 @@ def _save(path, bits):
 def _compile(path, scalar_bits, pmu_sets):
     build = path.parent/'encoder'
     flags = common(build, scalar_bits, pmu_sets)
-    with (build/'build.log').open('w') as log:
-        run([tool('bsc'), *flags, '-u', '-g', 'mkOperatorConfigs', str(path)], log)
-        # The program prints constants once. Optimizing its C++ is wasted work.
-        run([tool('bsc'), *flags, '-e', 'mkOperatorConfigs', '-o', 'encode',
-             '-Xc++', '-O0'], log, cwd=build)
+    log_path = build/'build.log'
+    try:
+        with log_path.open('w') as log:
+            run([tool('bsc'), *flags, '-u', '-g', 'mkOperatorConfigs', str(path)], log)
+            # The program prints constants once. Optimizing its C++ is wasted work.
+            run([tool('bsc'), *flags, '-e', 'mkOperatorConfigs', '-o', 'encode',
+                 '-Xc++', '-O0'], log, cwd=build)
+    except subprocess.CalledProcessError:
+        if log_path.is_file():
+            tail = '\n'.join(log_path.read_text(errors='replace').splitlines()[-60:])
+            sys.stderr.write(f'--- {log_path} (tail) ---\n{tail}\n')
+        raise
     return subprocess.check_output(['./encode'], text=True, cwd=build)
 
 

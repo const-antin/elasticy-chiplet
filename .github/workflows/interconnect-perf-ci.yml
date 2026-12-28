@@ -31,7 +31,7 @@ jobs:
   private-link-perf:
     name: Private-Link Interconnect Perf (2000 Tiles)
     runs-on: [self-hosted, lagos, elasticy-chiplet]
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with:

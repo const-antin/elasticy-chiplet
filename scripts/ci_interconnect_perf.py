@@ -478,7 +478,7 @@ def main() -> None:
     parser.add_argument(
         "--bsc-contrib", type=Path, help="Explicit path to bsc-contrib directory"
     )
-    parser.add_argument("--compile-timeout", type=int, default=2400)
+    parser.add_argument("--compile-timeout", type=int, default=4800)
     parser.add_argument("--sim-timeout", type=int, default=1200)
     parser.add_argument(
         "--link-jobs",

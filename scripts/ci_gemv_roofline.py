@@ -164,10 +164,9 @@ def run_cmd(cmd: list[str], *, env: dict[str, str], timeout: int, cwd: Path = RE
 
 def ensure_pnr_binary(env: dict[str, str]) -> Path:
     target_dir = Path(env["CARGO_TARGET_DIR"]) if env.get("CARGO_TARGET_DIR") else (REPO_ROOT / "compiler" / "target")
-    for profile in ("release", "debug"):
-        cand = target_dir / profile / "pnr"
-        if cand.is_file():
-            return cand
+    # Always run cargo build (incremental when up-to-date) because CARGO_TARGET_DIR
+    # is shared across branches on self-hosted runners; reusing a stale pnr built
+    # from another branch can emit BSV configs incompatible with this checkout.
     rc, _ = run_cmd(
         ["cargo", "build", "--release", "--bin", "pnr"],
         env=env, timeout=1800, cwd=REPO_ROOT / "compiler",
