@@ -143,9 +143,12 @@ def test_serialized_graph_to_bsv(mode, tmp_path, monkeypatch):
     assert result.returncode == 0, result.stdout + result.stderr
     config = Path("result/graph/PackedConfigs.bsv").read_text()
     assert "SelectConfig" in config
-    expected = {"scan": 0, "static": 5, "count": 2, "masked": 2,
+    expected = {"scan": 0, "static": 5, "count": 5, "masked": 5,
                 "tree": 24, "linear": 24}
     assert config.count("emit_final: True") == expected[mode]
+    if mode in ("count", "masked"):
+        folds = [int(f) for f in re.findall(r"ragged_tile_fold: (\d+)", config)]
+        assert sum(f > 0 for f in folds) == 3, f"expected 3 ragged stage-1 Selects, got {folds}"
     if mode == "static":
         assert "3 complete recurrences reserved" in result.stderr
 

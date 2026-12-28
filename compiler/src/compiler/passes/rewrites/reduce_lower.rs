@@ -125,7 +125,9 @@ pub fn choose_chunk_factor(
         }
     };
 
-    let (best_c, best_ii) = if let Some(n) = seq_tiles_hint.filter(|&n| n > 0) {
+    let (best_c, best_ii) = if seq_tiles_hint == Some(0) {
+        (1, None)
+    } else if let Some(n) = seq_tiles_hint {
         // With consecutive invocations, the serial epilogue can process the
         // previous C partials while this invocation consumes its N inputs.
         // Compare stage service intervals in cycles per logical input step.
@@ -152,8 +154,21 @@ pub fn choose_chunk_factor(
         }
         (best.0, Some(best.1))
     } else {
-        // An unknown count cannot guarantee equal trip counts across contexts.
-        (1, None)
+        // Dynamic/ragged length: zero-padding ragged Select handles arbitrary
+        // unpadded N (including N < C and N % C != 0). Pick the smallest C
+        // within budget that hides the recurrence round trip behind t_ff.
+        let mut best = (1usize, f64::INFINITY);
+        for c in 1..=c_cap {
+            let latency = loop_lat(c) + cfg.fold_extra_cycles;
+            let ii = (t_ff as f64).max(latency as f64 / c as f64);
+            if ii < best.1 {
+                best = (c, ii);
+                if ii == t_ff as f64 {
+                    break;
+                }
+            }
+        }
+        (best.0, Some(best.1))
     };
 
     let fb = needs_buf(best_c);
@@ -342,6 +357,7 @@ fn emit_select_reduce_ring(
     field_tiles: &[[SymTileDim; 2]],
     element_tiles: &[[SymTileDim; 2]],
     chunk_factor: usize,
+    ragged: bool,
     feedback_buffer: bool,
     balance_state_taps: bool,
     invocations: usize,
@@ -358,6 +374,11 @@ fn emit_select_reduce_ring(
             .map(|f| {
                 let s_f = tile_fold_count(&field_tiles[f], physical_tile_size);
                 let num_contexts = s_f * chunk_factor.max(1);
+                let lit_count = if ragged {
+                    invocations.max(1)
+                } else {
+                    (invocations * num_contexts).max(1)
+                };
                 let ch = ChannelID::new();
                 let mut lit = nodes::Literal::new_with_count(
                     lit_proto.value.clone(),
@@ -365,7 +386,7 @@ fn emit_select_reduce_ring(
                     lit_proto
                         .get_tile_size()
                         .unwrap_or([SymTileDim::Static(1), SymTileDim::Static(1)]),
-                    (invocations * num_contexts).max(1),
+                    lit_count,
                 );
                 lit.meta = meta.clone();
                 emitted.push(Box::new(lit));
@@ -397,9 +418,11 @@ fn emit_select_reduce_ring(
             "Reduce field {f} needs {num_contexts} contexts >= MAX_SCAN_CONTEXTS ({MAX_SCAN_CONTEXTS})"
         );
 
-        // An external counter supplies one count per logical invocation.
-        // Select consumes a copy for every physical context.
-        let ctr_input = if ctr_literal.is_none() && num_contexts > 1 {
+        // In equal-trip-count mode, an external counter supplies one count per
+        // logical invocation and Select consumes a copy for every physical
+        // context. In ragged mode, Select consumes one count + one trigger per
+        // logical invocation directly (no RepeatStatic/Flatten needed).
+        let ctr_input = if !ragged && ctr_literal.is_none() && num_contexts > 1 {
             let repeated = ChannelID::new();
             let flat = ChannelID::new();
             let one = [SymTileDim::Static(1), SymTileDim::Static(1)];
@@ -419,14 +442,16 @@ fn emit_select_reduce_ring(
             ctr_taps[f]
         };
         let trigger = ChannelID::new();
-        let mut trig_ctr = nodes::Counter::new_with_tile_size(
-            None,
-            trigger,
-            (invocations * num_contexts).max(1),
-            field_tiles[f].clone(),
-        );
-        trig_ctr.meta = meta.clone();
-        emitted.push(Box::new(trig_ctr));
+        if !ragged {
+            let mut trig_ctr = nodes::Counter::new_with_tile_size(
+                None,
+                trigger,
+                (invocations * num_contexts).max(1),
+                field_tiles[f].clone(),
+            );
+            trig_ctr.meta = meta.clone();
+            emitted.push(Box::new(trig_ctr));
+        }
 
         let fb_in = ChannelID::new();
         let sel_out = ChannelID::new();
@@ -445,6 +470,9 @@ fn emit_select_reduce_ring(
         select.num_contexts = num_contexts;
         select.index_output = Some(finals[f]);
         select.emit_final = true; // t_st-free Reduce mode: emits finals in AwaitingDiscard!
+        if ragged {
+            select.ragged_tile_fold = s_f;
+        }
         select.meta = meta.clone();
         emitted.push(Box::new(select));
 
@@ -583,6 +611,7 @@ pub fn lower_temporal_reduces(
                 &field_tiles,
                 element_tiles,
                 1,
+                false,
                 fb,
                 false,
                 r.invocations,
@@ -604,36 +633,51 @@ pub fn lower_temporal_reduces(
             // on each Select's `emit_final` port (t_st-free, zero TakeLast).
             let chunk_finals: Vec<ChannelID> =
                 (0..r.body.arity()).map(|_| ChannelID::new()).collect();
-            let per_chunk_lit = ctr_lit.map(|lit| {
-                let mut per_c = lit.clone();
-                if let Some(row) = per_c.value.data.first_mut() {
-                    for v in row.iter_mut() {
-                        *v = match *v {
-                            Scalar::U32(n) => {
-                                Scalar::U32(((n as usize + chunks - 1) / chunks).max(1) as u32)
-                            }
-                            Scalar::U64(n) => {
-                                Scalar::U64(((n as usize + chunks - 1) / chunks).max(1) as u64)
-                            }
-                            Scalar::I32(n) if n > 0 => {
-                                Scalar::I32(((n as usize + chunks - 1) / chunks).max(1) as i32)
-                            }
-                            other => other,
-                        };
-                    }
-                }
-                per_c
+            let static_divisible = ctr_lit.is_some_and(|lit| {
+                !lit.value.data.is_empty()
+                    && lit.value.data.iter().flatten().all(|v| match *v {
+                        Scalar::U32(n) => n > 0 && (n as usize) % chunks == 0,
+                        Scalar::U64(n) => n > 0 && (n as usize) % chunks == 0,
+                        Scalar::I32(n) => n > 0 && (n as usize) % chunks == 0,
+                        _ => false,
+                    })
             });
+            let use_ragged = !static_divisible;
+            let stage1_lit = if use_ragged {
+                ctr_lit.cloned()
+            } else {
+                ctr_lit.map(|lit| {
+                    let mut per_c = lit.clone();
+                    if let Some(row) = per_c.value.data.first_mut() {
+                        for v in row.iter_mut() {
+                            *v = match *v {
+                                Scalar::U32(n) => {
+                                    Scalar::U32(((n as usize + chunks - 1) / chunks).max(1) as u32)
+                                }
+                                Scalar::U64(n) => {
+                                    Scalar::U64(((n as usize + chunks - 1) / chunks).max(1) as u64)
+                                }
+                                Scalar::I32(n) if n > 0 => {
+                                    Scalar::I32(((n as usize + chunks - 1) / chunks).max(1) as i32)
+                                }
+                                other => other,
+                            };
+                        }
+                    }
+                    per_c
+                })
+            };
             emit_select_reduce_ring(
                 &r.body,
                 &r.inputs,
                 &chunk_finals,
                 ctr,
-                per_chunk_lit.as_ref(),
+                stage1_lit.as_ref(),
                 &r.neutral,
                 &field_tiles,
                 element_tiles,
                 chunks,
+                use_ragged,
                 fb,
                 balance,
                 r.invocations,
@@ -660,6 +704,7 @@ pub fn lower_temporal_reduces(
                 &field_tiles,
                 &field_tiles,
                 1,
+                false,
                 balance,
                 false,
                 r.invocations,
@@ -791,9 +836,9 @@ mod tests {
         assert!(c_long >= 4 && c_long <= 16, "unexpected C*={c_long}");
         assert_eq!(fb_long, 4 * c_long > cfg.net_credit_depth);
 
-        // No padding contract for a runtime count.
+        // Dynamic/ragged count now selects C > 1 via zero-padding ragged Select.
         let (c_dyn, _, _) = choose_chunk_factor(&[1, 1, 4], None, Some(4), None, &cfg);
-        assert_eq!(c_dyn, 1);
+        assert!(c_dyn >= 4 && c_dyn <= 16, "unexpected dynamic C*={c_dyn}");
     }
 
     #[test]

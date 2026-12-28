@@ -109,8 +109,16 @@ function Bool validMetaInstruction(MetaInstruction c);
             MetaContexts: begin
                 if (c.parameters[1] == 1) ok = ok && ins == 2 &&
                     lanes > 0 && lanes <= 256 && c.parameters[2] > 0 &&
-                    c.parameters[2] % lanes == 0 && c.parameters[3] > 0 && c.parameters[3] <= 65535;
-                else ok = ok && c.parameters[1] == 0 && ins == 7;
+                    c.parameters[2] % lanes == 0 && c.parameters[3] > 0 && c.parameters[3] <= 65535 &&
+                    c.parameters[5] == 0;
+                else begin
+                    if (c.parameters[5] > 0)
+                        ok = ok && c.parameters[1] == 0 && ins == 6 &&
+                            c.parameters[4] == 1 && outs == 3 &&
+                            lanes > 0 && lanes <= 256 && lanes % c.parameters[5] == 0;
+                    else
+                        ok = ok && c.parameters[1] == 0 && ins == 7;
+                end
             end
             default: ok = False;
         endcase

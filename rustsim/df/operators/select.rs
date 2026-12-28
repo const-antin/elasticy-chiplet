@@ -99,7 +99,7 @@ pub struct Select {
     /// construction, same spirit as `nodes::Select::init` on the IR side.
     /// Its own st/t_st (baked in here) are used verbatim on every step 0.
     init: TaggedTile,
-    trigger: Receiver<Message>,
+    trigger: Option<Receiver<Message>>,
     feedback: Receiver<Message>,
     output: Sender<Message>,
     /// Number of independent control contexts -- one per hardware
@@ -125,6 +125,9 @@ pub struct Select {
     /// tile (emitted in place of discarding it) instead of per-step indices,
     /// and `Select` performs no `t_st` bumping (`t_st`-free Reduce mode).
     emit_final: bool,
+    /// When `> 0`, enables zero-padding ragged Reduce mode with physical tile
+    /// fold `S_f = ragged_tile_fold` (dividing `num_contexts = C * S_f`).
+    ragged_tile_fold: usize,
 }
 
 impl Select {
@@ -150,8 +153,8 @@ impl Select {
         index_output: Sender<Message>,
     ) -> Self {
         Self::build(
-            ctr_max, init, trigger, feedback, output, num_contexts,
-            Some(index_output), false,
+            ctr_max, init, Some(trigger), feedback, output, num_contexts,
+            Some(index_output), false, 0,
         )
     }
 
@@ -169,8 +172,25 @@ impl Select {
         final_output: Sender<Message>,
     ) -> Self {
         Self::build(
-            ctr_max, init, trigger, feedback, output, num_contexts,
-            Some(final_output), true,
+            ctr_max, init, Some(trigger), feedback, output, num_contexts,
+            Some(final_output), true, 0,
+        )
+    }
+
+    /// `Select` in zero-padding ragged `t_st`-free Reduce mode (no trigger channel).
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_contexts_and_final_ragged(
+        ctr_max: Receiver<Message>,
+        init: TaggedTile,
+        feedback: Receiver<Message>,
+        output: Sender<Message>,
+        num_contexts: usize,
+        final_output: Sender<Message>,
+        ragged_tile_fold: usize,
+    ) -> Self {
+        Self::build(
+            ctr_max, init, None, feedback, output, num_contexts,
+            Some(final_output), true, ragged_tile_fold,
         )
     }
 
@@ -182,21 +202,28 @@ impl Select {
         output: Sender<Message>,
         num_contexts: usize,
     ) -> Self {
-        Self::build(ctr_max, init, trigger, feedback, output, num_contexts, None, false)
+        Self::build(ctr_max, init, Some(trigger), feedback, output, num_contexts, None, false, 0)
     }
 
     #[allow(clippy::too_many_arguments)]
     fn build(
         ctr_max: Receiver<Message>,
         init: TaggedTile,
-        trigger: Receiver<Message>,
+        trigger: Option<Receiver<Message>>,
         feedback: Receiver<Message>,
         output: Sender<Message>,
         num_contexts: usize,
         index_output: Option<Sender<Message>>,
         emit_final: bool,
+        ragged_tile_fold: usize,
     ) -> Self {
         assert!(num_contexts >= 1, "Select: num_contexts must be at least 1");
+        if ragged_tile_fold > 0 {
+            assert!(
+                emit_final && num_contexts % ragged_tile_fold == 0,
+                "Select: ragged_tile_fold={ragged_tile_fold} requires emit_final and must divide num_contexts={num_contexts}"
+            );
+        }
         let s = Self {
             ctr_max,
             init,
@@ -206,10 +233,13 @@ impl Select {
             num_contexts,
             index_output,
             emit_final,
+            ragged_tile_fold,
             context_info: ContextInfo::default(),
         };
         s.ctr_max.attach_receiver(&s);
-        s.trigger.attach_receiver(&s);
+        if let Some(tr) = &s.trigger {
+            tr.attach_receiver(&s);
+        }
         s.feedback.attach_receiver(&s);
         s.output.attach_sender(&s);
         if let Some(ix) = &s.index_output {
@@ -322,14 +352,15 @@ impl Select {
     /// existing convention) or the channel is closed -- i.e. there are no
     /// more invocations for the context asking. `Some(is_last)` otherwise.
     fn try_dequeue_trigger_and_check_is_last(&self) -> Option<bool> {
+        let trigger = self.trigger.as_ref().expect("Select: trigger channel required in non-ragged mode");
         loop {
-            match self.trigger.peek() {
+            match trigger.peek() {
                 PeekResult::Something(el) => {
                     if matches!(el.data, Message::End) {
                         return None;
                     }
                     wait_until(&self.time, el.time);
-                    let m = self.trigger.dequeue(&self.time).unwrap().data;
+                    let m = trigger.dequeue(&self.time).unwrap().data;
                     match m {
                         Message::Tile(_) => break,
                         other => panic!("Select: trigger channel: expected Tile, got {other:?}"),
@@ -340,10 +371,28 @@ impl Select {
             }
         }
         loop {
-            match self.trigger.peek() {
+            match trigger.peek() {
                 PeekResult::Something(el) => return Some(matches!(el.data, Message::End)),
                 PeekResult::Nothing(pt) => advance_on_nothing(&self.time, pt),
                 PeekResult::Closed => return Some(true),
+            }
+        }
+    }
+
+    fn try_dequeue_ctr_max_ragged(&self) -> Option<usize> {
+        loop {
+            match self.ctr_max.peek() {
+                PeekResult::Something(el) => {
+                    wait_until(&self.time, el.time);
+                    let m = self.ctr_max.dequeue(&self.time).unwrap().data;
+                    match m {
+                        Message::Tile(t) => return Some(t.tile.data as usize),
+                        Message::End => return None,
+                        other => panic!("Select: ragged ctr_max channel: expected Tile or End, got {other:?}"),
+                    }
+                }
+                PeekResult::Nothing(pt) => advance_on_nothing(&self.time, pt),
+                PeekResult::Closed => return None,
             }
         }
     }
@@ -377,6 +426,42 @@ impl Context for Select {
     /// to a context performs exactly one of its steps. `S == 1` walks the
     /// identical sequence the original single-loop implementation did.
     fn run(&mut self) {
+        if self.ragged_tile_fold > 0 {
+            let count = self.num_contexts;
+            let tile_fold = self.ragged_tile_fold;
+            while let Some(n) = self.try_dequeue_ctr_max_ragged() {
+                assert!(n > 0, "Select: ragged ctr_max must be at least 1, got 0");
+                let total = n * tile_fold;
+                for p in 0..total {
+                    if p < count {
+                        enqueue_now(&self.time, &self.output, Message::Tile(self.init));
+                    } else {
+                        let t = self.next_feedback_tile();
+                        enqueue_now(&self.time, &self.output, Message::Tile(t));
+                    }
+                    self.time.incr_cycles(1);
+                }
+                let fb_finals = total.min(count);
+                for _ in 0..fb_finals {
+                    self.discard_one_feedback();
+                    self.time.incr_cycles(1);
+                }
+                if let Some(out) = &self.index_output {
+                    for _ in fb_finals..count {
+                        enqueue_now(&self.time, out, Message::Tile(self.init));
+                        self.time.incr_cycles(1);
+                    }
+                }
+            }
+            enqueue_now(&self.time, &self.output, Message::End);
+            if let Some(out) = &self.index_output {
+                enqueue_now(&self.time, out, Message::End);
+            }
+            self.time.incr_cycles(1);
+            self.drain_feedback_end();
+            return;
+        }
+
         let s = self.num_contexts;
         let mut ctxs = vec![
             CtxState {

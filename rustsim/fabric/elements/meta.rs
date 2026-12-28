@@ -159,7 +159,9 @@ fn claimed_ports(cfg: &Cfg) -> [bool; NUM_PORTS] {
             mark(c.selector_output_idx);
         }
         Cfg::Select(c) => {
-            mark(c.trigger_input_idx);
+            if c.ragged_tile_fold == 0 {
+                mark(c.trigger_input_idx);
+            }
             mark(c.ctr_max_input_idx);
             mark(c.feedback_input_idx);
             mark(c.output_idx);
@@ -1591,12 +1593,163 @@ impl Module for MetaUnit {
                 let s = (c.num_contexts as u16).max(1);
                 let bank = |t: usize, ctx: u16| t * MAX_SCAN_CONTEXTS + ctx as usize;
                 let out = &self.outputs[c.output_idx];
+                let out_ix = c.index_output_idx.map(|i| &self.outputs[i]);
+                if c.ragged_tile_fold > 0 {
+                    // Zero-padding ragged Reduce mode (mirrors MetaComplexControl.bsv):
+                    // sel_idx[b0] = out_pos, sel_max_idx[b0] = total_out,
+                    // sel_out_ctx[t] = fb_finals_left, sel_fb_ctx[t] = empty_finals_left,
+                    // sel_captured_et[b0] = trig_et, sel_truly_done[b0] = truly_done.
+                    let ctr_buf = self.inputs[c.ctr_max_input_idx].buffered();
+                    let fb_buf = self.inputs[c.feedback_input_idx].buffered();
+                    let ctr_head = head_per_thread(&ctr_buf);
+                    let fb_head = head_per_thread(&fb_buf);
+                    let ix_ok = out_ix.map_or(true, |o| o.not_full());
+
+                    let final_fb_ready = |t: usize| -> bool {
+                        self.extra.sel_out_ctx[t].read() > 0 && fb_head[t].is_some() && ix_ok
+                    };
+                    let final_empty_ready = |t: usize| -> bool {
+                        self.extra.sel_out_ctx[t].read() == 0
+                            && self.extra.sel_fb_ctx[t].read() > 0
+                            && ix_ok
+                    };
+                    let emit_ready = |t: usize| -> bool {
+                        let b0 = bank(t, 0);
+                        if self.extra.sel_truly_done.read(b0) || !out.not_full() {
+                            return false;
+                        }
+                        let pos = self.extra.sel_idx.read(b0);
+                        let finals_clear = self.extra.sel_out_ctx[t].read() == 0
+                            && self.extra.sel_fb_ctx[t].read() == 0;
+                        if pos == 0 {
+                            if let Some(ci) = ctr_head[t] {
+                                if let ChannelMessageBody::Inner((Data::Tile(tile), _, _, _)) = &ctr_buf[ci].body {
+                                    let total = (tile.vals[0] as u16).saturating_mul(c.ragged_tile_fold);
+                                    return total > 1 || finals_clear;
+                                }
+                            }
+                            false
+                        } else if pos < s {
+                            let total = self.extra.sel_max_idx.read(b0);
+                            pos + 1 < total || finals_clear
+                        } else {
+                            let total = self.extra.sel_max_idx.read(b0);
+                            self.extra.sel_out_ctx[t].read() == 0
+                                && fb_head[t].is_some()
+                                && (pos + 1 < total || finals_clear)
+                        }
+                    };
+
+                    let mut avail = Availability::none();
+                    for t in 0..NUM_THREADS {
+                        if final_fb_ready(t) || final_empty_ready(t) || emit_ready(t) {
+                            avail.set(t);
+                        }
+                    }
+                    let t = match self.policy.select(&avail) {
+                        Some(t) => t,
+                        None => return,
+                    };
+                    if final_fb_ready(t) {
+                        let fi = fb_head[t].expect("fb_head present");
+                        let left = self.extra.sel_out_ctx[t].read();
+                        let b0 = bank(t, 0);
+                        let last_final = left == 1
+                            && self.extra.sel_fb_ctx[t].read() == 0
+                            && self.extra.sel_truly_done.read(b0);
+                        if let Some(o) = out_ix {
+                            let mut msg = fb_buf[fi].clone().with_thread(t);
+                            if last_final {
+                                if let ChannelMessageBody::Inner((d, st, _, t_st)) = msg.body {
+                                    msg.body = ChannelMessageBody::Inner((d, st, 1, t_st));
+                                }
+                            }
+                            o.enq(msg);
+                        }
+                        self.inputs[c.feedback_input_idx].deq_index(fi);
+                        self.extra.sel_out_ctx[t].write(left - 1);
+                        return;
+                    }
+                    if final_empty_ready(t) {
+                        let left = self.extra.sel_fb_ctx[t].read();
+                        let b0 = bank(t, 0);
+                        let last_final = left == 1 && self.extra.sel_truly_done.read(b0);
+                        if let Some(o) = out_ix {
+                            o.enq(
+                                ChannelMessage::inner(
+                                    Data::Tile(Tile::from_scalar(c.init_value as i64)),
+                                    c.init_st,
+                                    if last_final { 1 } else { 0 },
+                                    c.init_t_st,
+                                    *self.id.borrow(),
+                                )
+                                .with_thread(t),
+                            );
+                        }
+                        self.extra.sel_fb_ctx[t].write(left - 1);
+                        return;
+                    }
+                    let b0 = bank(t, 0);
+                    let pos = self.extra.sel_idx.read(b0);
+                    let (total, trig_et) = if pos == 0 {
+                        let ci = ctr_head[t].expect("ctr_head present");
+                        let (n, tet): (u16, u8) = match &ctr_buf[ci].body {
+                            ChannelMessageBody::Inner((Data::Tile(tile), _, end, _)) => (tile.vals[0] as u16, *end),
+                            _ => return,
+                        };
+                        assert!(n > 0, "Select: ragged ctr_max must be at least 1, got 0");
+                        self.inputs[c.ctr_max_input_idx].deq_index(ci);
+                        let tot = n * c.ragged_tile_fold;
+                        self.extra.sel_max_idx.write(b0, tot);
+                        self.extra.sel_captured_et.write(b0, tet);
+                        (tot, tet)
+                    } else {
+                        (self.extra.sel_max_idx.read(b0), self.extra.sel_captured_et.read(b0))
+                    };
+                    let is_last = pos + 1 >= total;
+                    let out_end = if is_last { trig_et } else { 0 };
+                    self.note_end(t, out_end);
+                    if pos < s {
+                        out.enq(
+                            ChannelMessage::inner(
+                                Data::Tile(Tile::from_scalar(c.init_value as i64)),
+                                c.init_st,
+                                out_end,
+                                c.init_t_st,
+                                *self.id.borrow(),
+                            )
+                            .with_thread(t),
+                        );
+                    } else {
+                        let fi = fb_head[t].expect("fb_head present");
+                        let msg = fb_buf[fi].clone();
+                        if let ChannelMessageBody::Inner((d, st, _, t_st)) = &msg.body {
+                            out.enq(
+                                ChannelMessage::inner(d.clone(), *st, out_end, *t_st, msg.id)
+                                    .with_thread(t),
+                            );
+                        }
+                        self.inputs[c.feedback_input_idx].deq_index(fi);
+                    }
+                    self.mark_started(t);
+                    if is_last {
+                        let fb_finals = total.min(s);
+                        self.extra.sel_idx.write(b0, 0);
+                        self.extra.sel_out_ctx[t].write(fb_finals);
+                        self.extra.sel_fb_ctx[t].write(s - fb_finals);
+                        if trig_et == 1 {
+                            self.extra.sel_truly_done.write(b0, true);
+                        }
+                    } else {
+                        self.extra.sel_idx.write(b0, pos + 1);
+                    }
+                    return;
+                }
                 // GH#3: the index port emits in lockstep with the data port,
                 // so a step may only fire when BOTH have room. Gating on the
                 // data port alone would emit data, drop the index, and leave
                 // the streams off by one -- which a downstream zip turns into
                 // a deadlock, not a wrong number.
-                let out_ix = c.index_output_idx.map(|i| &self.outputs[i]);
                 let out_ok = out.not_full()
                     && if c.emit_final {
                         true
@@ -2047,6 +2200,7 @@ mod tests {
             let (unit, inputs, outputs) = build_wide(&mut sim, 16);
             unit.reconfigure(Some(Cfg::Select(SelectConfig {
                 emit_final: false,
+                ragged_tile_fold: 0,
                 trigger_input_idx: 0,
                 ctr_max_input_idx: 1,
                 feedback_input_idx: 2,
@@ -2086,6 +2240,7 @@ mod tests {
             let (unit, inputs, outputs) = build_wide(&mut sim, 16);
             unit.reconfigure(Some(Cfg::Select(SelectConfig {
                 emit_final: false,
+                ragged_tile_fold: 0,
                 trigger_input_idx: 0,
                 ctr_max_input_idx: 1,
                 feedback_input_idx: 2,
@@ -2120,6 +2275,7 @@ mod tests {
             let (unit, inputs, outputs) = build_wide(&mut sim, 16);
             unit.reconfigure(Some(Cfg::Select(SelectConfig {
                 emit_final: false,
+                ragged_tile_fold: 0,
                 trigger_input_idx: 0,
                 ctr_max_input_idx: 1,
                 feedback_input_idx: 2,
@@ -2165,6 +2321,7 @@ mod tests {
             let (unit, inputs, outputs) = build_wide(&mut sim, 16);
             unit.reconfigure(Some(Cfg::Select(SelectConfig {
                 emit_final: false,
+                ragged_tile_fold: 0,
                 trigger_input_idx: 0,
                 ctr_max_input_idx: 1,
                 feedback_input_idx: 2,
@@ -2215,6 +2372,7 @@ mod tests {
             let (unit, inputs, outputs) = build_wide(&mut sim, 32);
             unit.reconfigure(Some(Cfg::Select(SelectConfig {
                 emit_final: false,
+                ragged_tile_fold: 0,
                 trigger_input_idx: 0,
                 ctr_max_input_idx: 1,
                 feedback_input_idx: 2,
@@ -2255,6 +2413,7 @@ mod tests {
             let (unit, inputs, outputs) = build_wide(&mut sim, 32);
             unit.reconfigure(Some(Cfg::Select(SelectConfig {
                 emit_final: false,
+                ragged_tile_fold: 0,
                 trigger_input_idx: 0,
                 ctr_max_input_idx: 1,
                 feedback_input_idx: 2,
@@ -2352,6 +2511,7 @@ mod tests {
             ));
             unit.reconfigure(Some(Cfg::Select(SelectConfig {
                 emit_final: false,
+                ragged_tile_fold: 0,
                 trigger_input_idx: 0,
                 ctr_max_input_idx: 1,
                 feedback_input_idx: 2,

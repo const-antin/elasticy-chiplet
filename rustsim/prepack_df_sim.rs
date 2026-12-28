@@ -1617,12 +1617,19 @@ pub fn attach_prepack_df_simulation<'a>(
                     t_st: i.t_st,
                 })
                 .unwrap_or_default();
-            let rcv_trigger = take_recv(&mut slots, s.trigger)?;
             let rcv_ctr_max = take_recv(&mut slots, s.ctr_max)?;
             let rcv_feedback = take_recv(&mut slots, s.feedback_input)?;
             let snd = take_send(&mut slots, s.output)?;
             match s.index_output {
+                Some(index_edge) if s.emit_final && s.ragged_tile_fold > 0 => {
+                    let snd_final = take_send(&mut slots, index_edge)?;
+                    program_builder.add_child(DfSelect::new_with_contexts_and_final_ragged(
+                        rcv_ctr_max, init, rcv_feedback, snd,
+                        s.num_contexts, snd_final, s.ragged_tile_fold,
+                    ));
+                }
                 Some(index_edge) if s.emit_final => {
+                    let rcv_trigger = take_recv(&mut slots, s.trigger)?;
                     let snd_final = take_send(&mut slots, index_edge)?;
                     program_builder.add_child(DfSelect::new_with_contexts_and_final(
                         rcv_ctr_max, init, rcv_trigger, rcv_feedback, snd,
@@ -1630,6 +1637,7 @@ pub fn attach_prepack_df_simulation<'a>(
                     ));
                 }
                 Some(index_edge) => {
+                    let rcv_trigger = take_recv(&mut slots, s.trigger)?;
                     let snd_index = take_send(&mut slots, index_edge)?;
                     program_builder.add_child(DfSelect::new_with_contexts_and_index(
                         rcv_ctr_max, init, rcv_trigger, rcv_feedback, snd,
@@ -1637,6 +1645,7 @@ pub fn attach_prepack_df_simulation<'a>(
                     ));
                 }
                 None => {
+                    let rcv_trigger = take_recv(&mut slots, s.trigger)?;
                     program_builder.add_child(DfSelect::new_with_contexts(
                         rcv_ctr_max, init, rcv_trigger, rcv_feedback, snd, s.num_contexts,
                     ));

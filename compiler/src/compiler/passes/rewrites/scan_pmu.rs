@@ -23,7 +23,7 @@ pub fn fold_controls(mut graph: NodeVec) -> NodeVec {
     let mut removed=HashSet::new(); let mut replacements=Vec::new();
     for (i,n) in graph.iter().enumerate() {
         let Some(s)=n.as_any().downcast_ref::<nodes::Select>() else {continue};
-        if s.static_scan.is_some() {continue;}
+        if s.static_scan.is_some() || s.ragged_tile_fold > 0 {continue;}
         let (Some(&a),Some(&b))=(producers.get(&s.trigger),producers.get(&s.ctr_max)) else {continue};
         let (Some(c),Some(l))=(graph[a].as_any().downcast_ref::<nodes::Counter>(),graph[b].as_any().downcast_ref::<nodes::Literal>()) else {continue};
         if c.input.is_some() || consumers[&s.trigger]!=1 || consumers[&s.ctr_max]!=1 ||

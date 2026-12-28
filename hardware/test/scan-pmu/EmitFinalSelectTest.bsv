@@ -52,7 +52,7 @@ module mkEmitFinalSelectTest(Empty);
             init_t_st: 0,
             num_contexts: 2,
             index_output_idx: tagged Valid 1,
-            emit_final: True
+            emit_final: True, ragged_tile_fold: 0
         }, sid);
         configured <= True;
     endrule

@@ -30,7 +30,7 @@ endfunction
 
 ReconfigurablePMU_3META_COMPUTE_Config cfg_base_m = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: tagged Invalid, token_input_idx: tagged Invalid, data_output_idx: 0, storage_limit: 32'h80000400, size_hint: 256, evict_priority: tagged Valid 1, accum_rank: tagged Invalid, repeat_cfg: RepeatConfig { count: 0, rank: 1, promotes: False }, parallel: tagged Invalid, accum_reduces_t_st_level: False, token_promotes_t_st_level: False, passthrough: True }),
-    mu1: tagged Valid (tagged Tag_Select SelectConfig { autonomous: True, invocation_count: 256, trip_count: 8, trigger_input_idx: 0, ctr_max_input_idx: 0, feedback_input_idx: 0, output_idx: 0, init_data: unpack(truncate(16'h0000)), init_st: 0, init_t_st: 0, num_contexts: 1, index_output_idx: tagged Invalid, emit_final: False }),
+    mu1: tagged Valid (tagged Tag_Select SelectConfig { autonomous: True, invocation_count: 256, trip_count: 8, trigger_input_idx: 0, ctr_max_input_idx: 0, feedback_input_idx: 0, output_idx: 0, init_data: unpack(truncate(16'h0000)), init_st: 0, init_t_st: 0, num_contexts: 1, index_output_idx: tagged Invalid, emit_final: False, ragged_tile_fold: 0 }),
     mu2: tagged Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 0, output_idx: vecFromListPad(Cons(tagged Valid 0, Cons(tagged Valid 2, Nil)), tagged Invalid) }),
     cu1: tagged Valid (tagged Tag_BinaryMap BinaryMapConfig { opc: MAX_BF16, input_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), output_idx: 0, tokens_from_input_1: False, skip_stop_token_check: True }),
     mu3: tagged Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 0, output_idx: vecFromListPad(Cons(tagged Valid 1, Cons(tagged Valid 0, Cons(tagged Valid 3, Nil))), tagged Invalid) }),
@@ -41,7 +41,7 @@ ReconfigurablePMU_3META_COMPUTE_Config cfg_base_m = ReconfigurablePMU_3META_COMP
 
 ReconfigurablePMU_3META_COMPUTE_Config cfg_reduce_m = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: tagged Invalid, token_input_idx: tagged Invalid, data_output_idx: 0, storage_limit: 32'h80000400, size_hint: 256, evict_priority: tagged Valid 1, accum_rank: tagged Invalid, repeat_cfg: RepeatConfig { count: 0, rank: 1, promotes: False }, parallel: tagged Invalid, accum_reduces_t_st_level: False, token_promotes_t_st_level: False, passthrough: True }),
-    mu1: tagged Valid (tagged Tag_Select SelectConfig { autonomous: True, invocation_count: 256, trip_count: 8, trigger_input_idx: 0, ctr_max_input_idx: 0, feedback_input_idx: 0, output_idx: 0, init_data: unpack(truncate(16'h0000)), init_st: 0, init_t_st: 0, num_contexts: 1, index_output_idx: tagged Valid 2, emit_final: True }),
+    mu1: tagged Valid (tagged Tag_Select SelectConfig { autonomous: True, invocation_count: 256, trip_count: 8, trigger_input_idx: 0, ctr_max_input_idx: 0, feedback_input_idx: 0, output_idx: 0, init_data: unpack(truncate(16'h0000)), init_st: 0, init_t_st: 0, num_contexts: 1, index_output_idx: tagged Valid 2, emit_final: True, ragged_tile_fold: 0 }),
     mu2: tagged Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 0, output_idx: vecFromListPad(Cons(tagged Valid 0, Cons(tagged Valid 3, Nil)), tagged Invalid) }),
     cu1: tagged Valid (tagged Tag_BinaryMap BinaryMapConfig { opc: MAX_BF16, input_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), output_idx: 0, tokens_from_input_1: True, skip_stop_token_check: True }),
     mu3: tagged Valid (tagged Tag_Broadcast BroadcastConfig { input_idx: 0, output_idx: vecFromListPad(Cons(tagged Valid 0, Cons(tagged Valid 1, Nil)), tagged Invalid) }),
@@ -52,7 +52,7 @@ ReconfigurablePMU_3META_COMPUTE_Config cfg_reduce_m = ReconfigurablePMU_3META_CO
 
 ReconfigurablePMU_3META_COMPUTE_Config cfg_base_lo = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: tagged Invalid, token_input_idx: tagged Invalid, data_output_idx: 0, storage_limit: 32'h80000400, size_hint: 256, evict_priority: tagged Valid 1, accum_rank: tagged Invalid, repeat_cfg: RepeatConfig { count: 0, rank: 1, promotes: False }, parallel: tagged Invalid, accum_reduces_t_st_level: False, token_promotes_t_st_level: False, passthrough: True }),
-    mu1: tagged Valid (tagged Tag_Select SelectConfig { autonomous: True, invocation_count: 256, trip_count: 8, trigger_input_idx: 0, ctr_max_input_idx: 0, feedback_input_idx: 0, output_idx: 0, init_data: unpack(truncate(16'h0000)), init_st: 0, init_t_st: 0, num_contexts: 1, index_output_idx: tagged Invalid, emit_final: False }),
+    mu1: tagged Valid (tagged Tag_Select SelectConfig { autonomous: True, invocation_count: 256, trip_count: 8, trigger_input_idx: 0, ctr_max_input_idx: 0, feedback_input_idx: 0, output_idx: 0, init_data: unpack(truncate(16'h0000)), init_st: 0, init_t_st: 0, num_contexts: 1, index_output_idx: tagged Invalid, emit_final: False, ragged_tile_fold: 0 }),
     mu2: tagged Invalid,
     cu1: tagged Valid (tagged Tag_BinaryMap BinaryMapConfig { opc: MUL_BF16, input_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), output_idx: 0, tokens_from_input_1: False, skip_stop_token_check: True }),
     mu3: tagged Invalid,
@@ -63,7 +63,7 @@ ReconfigurablePMU_3META_COMPUTE_Config cfg_base_lo = ReconfigurablePMU_3META_COM
 
 ReconfigurablePMU_3META_COMPUTE_Config cfg_reduce_lo = ReconfigurablePMU_3META_COMPUTE_Config {
     pmu1: tagged Valid (tagged Tag_Bufferize BufferizeConfig { rank: 1, data_input_idx: 0, token_output_idx: tagged Invalid, token_input_idx: tagged Invalid, data_output_idx: 0, storage_limit: 32'h80000400, size_hint: 256, evict_priority: tagged Valid 1, accum_rank: tagged Invalid, repeat_cfg: RepeatConfig { count: 0, rank: 1, promotes: False }, parallel: tagged Invalid, accum_reduces_t_st_level: False, token_promotes_t_st_level: False, passthrough: True }),
-    mu1: tagged Valid (tagged Tag_Select SelectConfig { autonomous: True, invocation_count: 256, trip_count: 8, trigger_input_idx: 0, ctr_max_input_idx: 0, feedback_input_idx: 0, output_idx: 0, init_data: unpack(truncate(16'h0000)), init_st: 0, init_t_st: 0, num_contexts: 1, index_output_idx: tagged Valid 3, emit_final: True }),
+    mu1: tagged Valid (tagged Tag_Select SelectConfig { autonomous: True, invocation_count: 256, trip_count: 8, trigger_input_idx: 0, ctr_max_input_idx: 0, feedback_input_idx: 0, output_idx: 0, init_data: unpack(truncate(16'h0000)), init_st: 0, init_t_st: 0, num_contexts: 1, index_output_idx: tagged Valid 3, emit_final: True, ragged_tile_fold: 0 }),
     mu2: tagged Invalid,
     cu1: tagged Valid (tagged Tag_BinaryMap BinaryMapConfig { opc: MUL_BF16, input_idx: vecFromListPad(Cons(0, Cons(1, Nil)), 0), output_idx: 0, tokens_from_input_1: True, skip_stop_token_check: True }),
     mu3: tagged Invalid,

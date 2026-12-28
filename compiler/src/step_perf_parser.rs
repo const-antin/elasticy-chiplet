@@ -2881,19 +2881,16 @@ fn parse_scope(
                 r.input_tile_sizes = element_types.iter().map(to_symbolic).collect();
                 r.invocations = invocations;
                 r.seq_tiles_hint = length;
-                // Runtime counts are unpadded. Interleaving requires equal trip counts.
+                // Zero-padding ragged Select supports chunk_factor > 1 for both
+                // static and dynamic/ragged runtime counts (no padding required).
                 if let Some(c) = red.chunk_factor {
                     let c = c as usize;
                     assert!((1..=255).contains(&c), "invalid Reduce chunk_factor");
                     if c > 1 {
-                        assert!(red.commutative && red.ctr_id.is_none(),
-                            "chunk_factor > 1 requires a static commutative Reduce");
-                        assert!(length.is_some_and(|n| n > 0 && n % c == 0),
-                            "Reduce chunk_factor must divide the logical length");
+                        assert!(red.commutative,
+                            "chunk_factor > 1 requires a commutative Reduce");
                     }
                     r.chunking = ReduceChunking::Static(c);
-                } else if red.ctr_id.is_some() {
-                    r.chunking = ReduceChunking::Static(1);
                 }
                 nodes.push(Box::new(r));
             }

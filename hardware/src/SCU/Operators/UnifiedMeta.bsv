@@ -107,7 +107,7 @@ module mkUnifiedMeta#(Bit#(4) stage_position)(UnifiedMeta_IFC);
                 $display("ERROR Select requires a positive trip count");
                 $finish(1);
                 d = emptyMetaDecision(state);
-            end else if (state.r[2] != 0 && zeroExtend(trip_count) != state.r[1]) begin
+            end else if (instruction.parameters[5] == 0 && state.r[2] != 0 && zeroExtend(trip_count) != state.r[1]) begin
                 $display("ERROR Select contexts require equal trip counts");
                 $finish(1);
                 d = emptyMetaDecision(state);
@@ -215,8 +215,9 @@ module mkUnifiedMeta#(Bit#(4) stage_position)(UnifiedMeta_IFC);
     method Bool all_outputs_end_token_dequeued();
         // Select must emit output End before feedback End can traverse its
         // loop. Keep emission independent, but do not release the configuration
-        // until trigger, feedback and ctr_max Ends have actually been consumed.
+        // until trigger (when used), feedback and ctr_max Ends have been consumed.
+        Bit#(NUM_PORTS) expected_ends = (instruction.parameters[5] > 0) ? 6 : 7;
         return completed && (!configured || instruction.flow != MetaContexts
-                             || (state.ended & 7) == 7);
+                             || (state.ended & expected_ends) == expected_ends);
     endmethod
 endmodule

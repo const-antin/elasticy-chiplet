@@ -4400,6 +4400,9 @@ pub struct Select {
     /// (in `AwaitingDiscard`) instead of per-step indices, and `Select`
     /// performs no `t_st` bumping (`t_st`-free Reduce mode).
     pub emit_final: bool,
+    /// When `> 0`, enables zero-padding ragged Reduce mode with physical tile
+    /// fold `S_f = ragged_tile_fold` (dividing `num_contexts = C * S_f`).
+    pub ragged_tile_fold: usize,
     pub id: usize,
     pub meta: NodeMeta,
     pub tile_size: Option<[SymTileDim; 2]>,
@@ -4423,6 +4426,7 @@ impl Select {
             num_contexts: 1,
             index_output: None,
             emit_final: false,
+            ragged_tile_fold: 0,
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: None,
@@ -4447,6 +4451,7 @@ impl Select {
             num_contexts: 1,
             index_output: None,
             emit_final: false,
+            ragged_tile_fold: 0,
             id: next_id(),
             meta: NodeMeta::default(),
             tile_size: Some(tile_size),
@@ -4457,7 +4462,13 @@ impl Select {
 impl Node for Select {
     impl_default_functions!(visit_select);
     fn get_inputs(&self) -> Vec<EdgeID> {
-        if self.static_scan.is_some() { vec![self.feedback_input] } else { vec![self.trigger, self.ctr_max, self.feedback_input] }
+        if self.static_scan.is_some() {
+            vec![self.feedback_input]
+        } else if self.ragged_tile_fold > 0 {
+            vec![self.ctr_max, self.feedback_input]
+        } else {
+            vec![self.trigger, self.ctr_max, self.feedback_input]
+        }
     }
     fn get_outputs(&self) -> Vec<EdgeID> {
         let mut outputs = vec![self.output];
@@ -4467,7 +4478,7 @@ impl Node for Select {
         outputs
     }
     fn rewrite_source(&mut self, old_source: EdgeID, new_sources: Vec<EdgeID>) -> bool {
-        rewrite_port!(self.trigger, old_source, new_sources)
+        (self.ragged_tile_fold == 0 && rewrite_port!(self.trigger, old_source, new_sources))
             || rewrite_port!(self.ctr_max, old_source, new_sources)
             || rewrite_port!(self.feedback_input, old_source, new_sources)
     }

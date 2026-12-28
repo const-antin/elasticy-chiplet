@@ -251,8 +251,8 @@ fn bench_lowering_and_verify_pmu_scan_packing() {
 
         let dec = &last_report.decisions[0];
         if seq_hint.is_none() {
-            assert_eq!(dec.chosen_chunks, 1);
-            assert!(dec.estimated_ii.is_none());
+            assert!(dec.chosen_chunks >= 4, "{label}: expected ragged Auto C >= 4, got {}", dec.chosen_chunks);
+            assert!(dec.estimated_ii.is_some());
         }
         if dec.feedback_buffer {
             assert_eq!(
@@ -1191,9 +1191,10 @@ fn choose_only_equal_length_contexts() {
     }
     assert_eq!(choose(Some(128)).0, 8);
     assert_eq!(choose(Some(127)).0, 1);
+    // Dynamic/ragged count (None) now selects C > 1 via zero-padding ragged Select.
     let (c, _, decision) = choose(None);
-    assert_eq!(c, 1);
-    assert!(decision.estimated_ii.is_none());
+    assert!(c >= 4 && c <= 16, "unexpected dynamic C*={c}");
+    assert!(decision.estimated_ii.is_some());
 }
 
 // ============================================================================
@@ -1812,4 +1813,210 @@ fn one_element_two_states_fold_is_distinct_from_merge() {
     let maps: Vec<_> = graph.iter().filter_map(|n| n.as_any().downcast_ref::<nodes::Map>()).collect();
     assert_eq!(maps.len(), 5);
     assert_eq!(maps.iter().filter(|m| matches!(m.func.operations[0].0, Operation::Mul(..))).count(), 1);
+}
+
+#[test]
+fn ragged_dynamic_flashdecode_reduce_matches_fp64_without_padding() {
+    // Back-to-back ragged decode invocations with ZERO input padding:
+    // N = (1, 17, 33, 4, 2) covers N < C, N % C != 0, and N == C across
+    // C = 4, 8, 16, 32 (including C = 32 where 4 of 5 invocations have N < C!).
+    let lengths = [1usize, 17, 33, 4, 2];
+    let inv_data: Vec<(Vec<f32>, Vec<f32>)> = lengths
+        .iter()
+        .enumerate()
+        .map(|(k, &n)| {
+            let scores: Vec<f32> = (0..n)
+                .map(|i| ((i as f32 * 0.37 + k as f32 * 1.1).sin() * 2.5) - 0.5)
+                .collect();
+            let values: Vec<f32> = (0..n)
+                .map(|i| ((i as f32 * 0.23 + k as f32 * 0.7).cos() * 1.5) + 0.25)
+                .collect();
+            (scores, values)
+        })
+        .collect();
+    let refs: Vec<f64> = inv_data
+        .iter()
+        .map(|(s, v)| {
+            let max_s = s.iter().map(|&x| x as f64).fold(f64::NEG_INFINITY, f64::max);
+            let mut sum_w = 0.0f64;
+            let mut sum_wv = 0.0f64;
+            for (&si, &vi) in s.iter().zip(v.iter()) {
+                let w = ((si as f64) - max_s).exp();
+                sum_w += w;
+                sum_wv += w * (vi as f64);
+            }
+            sum_wv / sum_w
+        })
+        .collect();
+
+    for chunks in [4usize, 8, 16, 32] {
+        let mut m_msgs = Vec::new();
+        let mut l_msgs = Vec::new();
+        let mut o_msgs = Vec::new();
+        // Zero padding: emit ONLY the exact N_k real elements per invocation!
+        for (scores, values) in &inv_data {
+            for (&s, &v) in scores.iter().zip(values.iter()) {
+                m_msgs.push(tile_f32(s));
+                l_msgs.push(tile_f32(1.0));
+                o_msgs.push(tile_f32(v));
+            }
+        }
+        let n_inv = lengths.len();
+        let mut pb = ProgramBuilder::default();
+        let cap = (chunks * 4).max(32);
+
+        let (mj_tx, mj_rx) = pb.bounded(cap);
+        let (lj_tx, lj_rx) = pb.bounded(cap);
+        let (oj_tx, oj_rx) = pb.bounded(cap);
+        pb.add_child(GeneratorContext::new(move || data_then_end(m_msgs.clone()), mj_tx));
+        pb.add_child(GeneratorContext::new(move || data_then_end(l_msgs.clone()), lj_tx));
+        pb.add_child(GeneratorContext::new(move || data_then_end(o_msgs.clone()), oj_tx));
+
+        let wire_ragged_ring = |pb: &mut ProgramBuilder,
+                                mj_rx: Receiver<Message>,
+                                lj_rx: Receiver<Message>,
+                                oj_rx: Receiver<Message>,
+                                ctrs: Vec<usize>,
+                                ring_contexts: usize,
+                                ragged_fold: usize|
+         -> (Receiver<Message>, Receiver<Message>, Receiver<Message>) {
+            let (cm_tx, cm_rx) = pb.bounded(cap);
+            let (cl_tx, cl_rx) = pb.bounded(cap);
+            let (co_tx, co_rx) = pb.bounded(cap);
+            let c1 = ctrs.clone();
+            let c2 = ctrs.clone();
+            let c3 = ctrs.clone();
+            pb.add_child(GeneratorContext::new(move || ctr_max_stream(c1.clone()), cm_tx));
+            pb.add_child(GeneratorContext::new(move || ctr_max_stream(c2.clone()), cl_tx));
+            pb.add_child(GeneratorContext::new(move || ctr_max_stream(c3.clone()), co_tx));
+
+            let (fb_m_tx, fb_m_rx) = pb.bounded(cap);
+            let (sel_m_tx, sel_m_rx) = pb.bounded(cap);
+            let (fin_m_tx, fin_m_rx) = pb.bounded(cap);
+            let (fb_l_tx, fb_l_rx) = pb.bounded(cap);
+            let (sel_l_tx, sel_l_rx) = pb.bounded(cap);
+            let (fin_l_tx, fin_l_rx) = pb.bounded(cap);
+            let (fb_o_tx, fb_o_rx) = pb.bounded(cap);
+            let (sel_o_tx, sel_o_rx) = pb.bounded(cap);
+            let (fin_o_tx, fin_o_rx) = pb.bounded(cap);
+
+            if ragged_fold > 0 {
+                pb.add_child(Select::new_with_contexts_and_final_ragged(
+                    cm_rx,
+                    TaggedTile { tile: from_f32(SOFTMAX_MAX_NEUTRAL), st: 0, t_st: 0 },
+                    fb_m_rx, sel_m_tx, ring_contexts, fin_m_tx, ragged_fold,
+                ));
+                pb.add_child(Select::new_with_contexts_and_final_ragged(
+                    cl_rx,
+                    TaggedTile { tile: from_f32(0.0), st: 0, t_st: 0 },
+                    fb_l_rx, sel_l_tx, ring_contexts, fin_l_tx, ragged_fold,
+                ));
+                pb.add_child(Select::new_with_contexts_and_final_ragged(
+                    co_rx,
+                    TaggedTile { tile: from_f32(0.0), st: 0, t_st: 0 },
+                    fb_o_rx, sel_o_tx, ring_contexts, fin_o_tx, ragged_fold,
+                ));
+            } else {
+                let total_trigs = ctrs.len();
+                let (tm_tx, tm_rx) = pb.bounded(cap);
+                let (tl_tx, tl_rx) = pb.bounded(cap);
+                let (to_tx, to_rx) = pb.bounded(cap);
+                pb.add_child(GeneratorContext::new(move || triggers_then_end(total_trigs), tm_tx));
+                pb.add_child(GeneratorContext::new(move || triggers_then_end(total_trigs), tl_tx));
+                pb.add_child(GeneratorContext::new(move || triggers_then_end(total_trigs), to_tx));
+                pb.add_child(Select::new_with_contexts_and_final(
+                    cm_rx,
+                    TaggedTile { tile: from_f32(SOFTMAX_MAX_NEUTRAL), st: 0, t_st: 0 },
+                    tm_rx, fb_m_rx, sel_m_tx, ring_contexts, fin_m_tx,
+                ));
+                pb.add_child(Select::new_with_contexts_and_final(
+                    cl_rx,
+                    TaggedTile { tile: from_f32(0.0), st: 0, t_st: 0 },
+                    tl_rx, fb_l_rx, sel_l_tx, ring_contexts, fin_l_tx,
+                ));
+                pb.add_child(Select::new_with_contexts_and_final(
+                    co_rx,
+                    TaggedTile { tile: from_f32(0.0), st: 0, t_st: 0 },
+                    to_rx, fb_o_rx, sel_o_tx, ring_contexts, fin_o_tx,
+                ));
+            }
+
+            let (ma1_tx, ma1_rx) = pb.bounded(cap);
+            let (ma2_tx, ma2_rx) = pb.bounded(cap);
+            pb.add_child(Broadcast::new(vec![true, true], sel_m_rx, vec![ma1_tx, ma2_tx]));
+            let (mb1_tx, mb1_rx) = pb.bounded(cap);
+            let (mb2_tx, mb2_rx) = pb.bounded(cap);
+            pb.add_child(Broadcast::new(vec![true, true], mj_rx, vec![mb1_tx, mb2_tx]));
+            let (m_new_tx, m_new_rx) = pb.bounded(cap);
+            pb.add_child(BinaryMap::new_with_st_from_input(max_fn, None, Some(1), ma1_rx, mb1_rx, m_new_tx));
+            let (mn1_tx, mn1_rx) = pb.bounded(cap);
+            let (mn2_tx, mn2_rx) = pb.bounded(cap);
+            pb.add_child(Broadcast::new(vec![true, true, true], m_new_rx, vec![fb_m_tx, mn1_tx, mn2_tx]));
+
+            let (da_tx, da_rx) = pb.bounded(cap);
+            pb.add_child(BinaryMap::new_with_st_from_input(sub_fn, None, Some(1), ma2_rx, mn1_rx, da_tx));
+            let (wa_tx, wa_rx) = pb.bounded(cap);
+            pb.add_child(UnaryMap::new(exp_fn, da_rx, wa_tx));
+            let (wal_tx, wal_rx) = pb.bounded(cap);
+            let (wao_tx, wao_rx) = pb.bounded(cap);
+            pb.add_child(Broadcast::new(vec![true, true], wa_rx, vec![wal_tx, wao_tx]));
+
+            let (db_tx, db_rx) = pb.bounded(cap);
+            pb.add_child(BinaryMap::new_with_st_from_input(sub_fn, None, Some(1), mb2_rx, mn2_rx, db_tx));
+            let (wb_tx, wb_rx) = pb.bounded(cap);
+            pb.add_child(UnaryMap::new(exp_fn, db_rx, wb_tx));
+            let (wbl_tx, wbl_rx) = pb.bounded(cap);
+            let (wbo_tx, wbo_rx) = pb.bounded(cap);
+            pb.add_child(Broadcast::new(vec![true, true], wb_rx, vec![wbl_tx, wbo_tx]));
+
+            let (las_tx, las_rx) = pb.bounded(cap);
+            pb.add_child(BinaryMap::new_with_st_from_input(mul_fn, None, Some(1), sel_l_rx, wal_rx, las_tx));
+            let (lbs_tx, lbs_rx) = pb.bounded(cap);
+            pb.add_child(BinaryMap::new_with_st_from_input(mul_fn, None, Some(1), lj_rx, wbl_rx, lbs_tx));
+            pb.add_child(BinaryMap::new_with_st_from_input(add_fn, None, Some(1), las_rx, lbs_rx, fb_l_tx));
+
+            let (oas_tx, oas_rx) = pb.bounded(cap);
+            pb.add_child(BinaryMap::new_with_st_from_input(mul_fn, None, Some(1), sel_o_rx, wao_rx, oas_tx));
+            let (obs_tx, obs_rx) = pb.bounded(cap);
+            pb.add_child(BinaryMap::new_with_st_from_input(mul_fn, None, Some(1), oj_rx, wbo_rx, obs_tx));
+            pb.add_child(BinaryMap::new_with_st_from_input(add_fn, None, Some(1), oas_rx, obs_rx, fb_o_tx));
+
+            (fin_m_rx, fin_l_rx, fin_o_rx)
+        };
+
+        // Stage 1: ragged strided-interleaved reduce (1 raw ctr per invocation, zero padding!)
+        let (cm_rx, cl_rx, co_rx) = wire_ragged_ring(&mut pb, mj_rx, lj_rx, oj_rx, lengths.to_vec(), chunks, 1);
+        // Stage 2: serial monoid epilogue (static C steps per invocation)
+        let (fm_rx, fl_rx, fo_rx) = wire_ragged_ring(&mut pb, cm_rx, cl_rx, co_rx, vec![chunks; n_inv], 1, 0);
+
+        let sink_m = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(fm_rx, sink_m));
+        let (out_tx, out_rx) = pb.bounded(cap);
+        pb.add_child(BinaryMap::new_with_st_from_input(div_fn, None, Some(0), fo_rx, fl_rx, out_tx));
+        let out_buf = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        pb.add_child(Collector::new(out_rx, out_buf.clone()));
+
+        let sim = pb
+            .initialize(InitializationOptionsBuilder::default().run_flavor_inference(false).build().unwrap())
+            .unwrap()
+            .run(RunOptions::default());
+        let cyc = sim.elapsed_cycles().unwrap_or(0);
+        let msgs = out_buf.lock().unwrap();
+        let vals: Vec<f32> = msgs
+            .iter()
+            .filter_map(|m| match m {
+                Message::Tile(tt) => {
+                    assert_eq!(tt.t_st, 0, "ragged Reduce must stay t_st-free!");
+                    Some(to_f32(tt.tile))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(vals.len(), n_inv, "C={chunks}: expected {n_inv} outputs, got {}", vals.len());
+        for (i, (&got, &expected)) in vals.iter().zip(refs.iter()).enumerate() {
+            let err = (got as f64 - expected).abs();
+            assert!(err < 1e-5, "C={chunks} inv={i} (N={}): got={got} ref={expected} err={err}", lengths[i]);
+        }
+        println!("  DAM Ragged FlashDecode (N={lengths:?}, C={chunks:2}, zero-padding): {cyc} cyc — EXACT (t_st=0)");
+    }
 }

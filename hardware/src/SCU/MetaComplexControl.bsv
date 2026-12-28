@@ -272,11 +272,109 @@ function MetaDecision metaComplexControl(MetaInstruction c, MetaState s,
             MetaState w = s;
             UInt#(32) count = c.parameters[0] == 0 ? 1 : c.parameters[0];
             Bool emit_final = c.parameters[4] == 1 && outputs[1] == 1;
+            UInt#(32) tile_fold = c.parameters[5];
             for (Integer k = 0; k < 3; k = k + 1) begin
                 if (h[k].valid && h[k].end_token) begin
                     d.idle_consume[k] = 1; w.ended[k] = 1;
                 end
             end
+            if (tile_fold != 0) begin
+                // Zero-padding ragged Reduce mode (emit_final == True):
+                // r0: primary emission index (0..total_out-1; 0 = ready for new invocation)
+                // r1: total_out = N * tile_fold for current invocation
+                // r2: fb_finals_left (min(total_out, count) from prior invocation)
+                // r3: empty_finals_left (count - min(total_out, count) when N < C)
+                // Lane 1 emits fb_finals_left feedback finals first, then empty_finals_left
+                // neutral fills (deterministic order across all fields regardless of latency).
+                // Lane 0 dual-issues init/carry emissions on disjoint ports for II=1.000.
+                Bool emitted_final = False;
+                Bool final_used_fb = False;
+                MetaState idle_w = w;
+                if (s.r[2] > 0 && h[1].valid && h[1].data_token) begin
+                    d.valid = True;
+                    d.offers = 2;
+                    d.consume = 2;
+                    d.results[1] = metaForward(h[1], 1);
+                    d.idle_state = idle_w;
+                    d.idle_state.locked = True;
+                    w.r[2] = s.r[2] - 1;
+                    d.next_state = w;
+                    d.next_state.locked = False;
+                    emitted_final = True;
+                    final_used_fb = True;
+                end else if (s.r[2] == 0 && s.r[3] > 0) begin
+                    d.valid = True;
+                    d.offers = 2;
+                    d.consume = 0;
+                    d.results[1].payload = MetaFillPayload;
+                    d.results[1].id = s.saved_id;
+                    d.results[1].st = c.initial_st;
+                    d.results[1].tst = c.initial_tst;
+                    d.idle_state = idle_w;
+                    d.idle_state.locked = True;
+                    w.r[3] = s.r[3] - 1;
+                    d.next_state = w;
+                    d.next_state.locked = False;
+                    emitted_final = True;
+                end
+                if (!d.valid) begin
+                    d.idle_state = idle_w;
+                    d.next_state = w;
+                end
+                Bool finals_clear = w.r[2] == 0 && w.r[3] == 0;
+                Bool is_start = s.r[0] == 0;
+                Bool in_init = s.r[0] < count;
+                Bool lane0_ready = False;
+                UInt#(32) total = s.r[1];
+                if (is_start) begin
+                    if (h[2].valid && h[2].data_token && h[2].tile_payload) begin
+                        UInt#(16) input_max = truncate(h[2].low);
+                        total = zeroExtend(input_max) * tile_fold;
+                        Bool last = total <= 1;
+                        lane0_ready = !last || finals_clear;
+                    end
+                end else if (in_init) begin
+                    Bool last = s.r[0] + 1 == total;
+                    lane0_ready = !last || finals_clear;
+                end else begin
+                    Bool last = s.r[0] + 1 == total;
+                    lane0_ready = s.r[2] == 0 && !final_used_fb && h[1].valid && h[1].data_token && (!last || finals_clear);
+                end
+                if (lane0_ready) begin
+                    Bool last = s.r[0] + 1 >= total;
+                    d.valid = True;
+                    d.offers = emitted_final ? 3 : 1;
+                    Bit#(NUM_PORTS) lane0_consume = is_start ? 4 : (in_init ? 0 : 2);
+                    d.consume = (final_used_fb ? 2 : 0) | lane0_consume;
+                    if (in_init) begin
+                        d.results[0].payload = MetaFillPayload;
+                        d.results[0].id = s.saved_id;
+                        d.results[0].st = c.initial_st;
+                        d.results[0].tst = c.initial_tst;
+                    end else begin
+                        d.results[0] = metaForward(h[1], 1);
+                    end
+                    d.idle_state = idle_w;
+                    d.idle_state.locked = True;
+                    d.next_state = w;
+                    d.next_state.locked = False;
+                    d.next_state.r[1] = total;
+                    if (last) begin
+                        UInt#(32) fb_finals = total < count ? total : count;
+                        d.next_state.r[0] = 0;
+                        d.next_state.r[2] = fb_finals;
+                        d.next_state.r[3] = count - fb_finals;
+                    end else begin
+                        d.next_state.r[0] = s.r[0] + 1;
+                    end
+                end
+                if (!d.valid && !s.locked && w.ended[2] == 1 && s.r[0] == 0 && s.r[2] == 0 && s.r[3] == 0) begin
+                    MetaDecision terminal_decision = metaEndDecision(w, outputs, s.saved_id);
+                    terminal_decision.idle_consume = d.idle_consume;
+                    terminal_decision.idle_state = d.idle_state;
+                    d = terminal_decision;
+                end
+            end else begin
             UInt#(8) outc = truncate(s.r[2]);
             UInt#(8) fbc = truncate(s.r[3]);
             Bool discarded = False;
@@ -358,6 +456,7 @@ function MetaDecision metaComplexControl(MetaInstruction c, MetaState s,
                 terminal_decision.idle_consume = d.idle_consume;
                 terminal_decision.idle_state = d.idle_state;
                 d = terminal_decision;
+            end
             end
         end
         default: d = emptyMetaDecision(s);
