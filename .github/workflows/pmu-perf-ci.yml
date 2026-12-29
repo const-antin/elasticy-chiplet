@@ -1,6 +1,7 @@
 name: PMU Performance CI (Lagos)
 
 on:
+  pull_request:
   push:
     branches:
       - chiplet-main
@@ -23,7 +24,7 @@ on:
 
 concurrency:
   group: pmu-perf-ci-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 env:
   PYO3_USE_ABI3_FORWARD_COMPATIBILITY: "1"
