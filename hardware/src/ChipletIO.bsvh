@@ -1,6 +1,4 @@
 // IO-local PMU is part of chiplet hardware in this worktree.
 `ifdef CHIPLET_SYSTEM
-`ifndef NODE_LAYOUT
 `define CHIPLET_IO_PMU
-`endif
 `endif

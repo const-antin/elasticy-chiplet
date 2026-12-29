@@ -369,6 +369,18 @@ fn emit_pmu_union_with_min_storage(c: &PMUCfg, min_storage_limit: u32) -> String
         PMUCfg::Shuffle { data_input_idx, index_input_idx, data_output_idx, index_output_idx, rank, logical_rank, num_buckets } => {
             format!("tagged Valid (tagged Tag_Shuffle ShuffleConfig {{ data_input_idx: {}, index_input_idx: {}, data_output_idx: {}, index_output_idx: {}, num_buckets: {}, rank: {}, logical_rank: {}, index_offset: 0, evict_priority: tagged Valid 0 }})", data_input_idx, index_input_idx, data_output_idx, index_output_idx, num_buckets, rank, logical_rank)
         }
+        PMUCfg::RetileTranspose { data_input_idx, data_output_idx, mode, in_granularity, out_granularity, rank, block_tiles, repeat_count } => {
+            let mode_str = match mode {
+                crate::compiler::elasticy::configs::RetileOpMode::RetileSplitRows => "Retile_SplitRows",
+                crate::compiler::elasticy::configs::RetileOpMode::RetileSplitCols => "Retile_SplitCols",
+                crate::compiler::elasticy::configs::RetileOpMode::RetileAccumRows => "Retile_AccumRows",
+                crate::compiler::elasticy::configs::RetileOpMode::RetileAccumCols => "Retile_AccumCols",
+                crate::compiler::elasticy::configs::RetileOpMode::RetileReblock => "Retile_Reblock",
+                crate::compiler::elasticy::configs::RetileOpMode::RetileUnblock => "Retile_Unblock",
+            };
+            format!("tagged Valid (tagged Tag_RetileTranspose RetileTransposeConfig {{ data_input_idx: {}, data_output_idx: {}, mode: {}, in_granularity: {}, out_granularity: {}, rank: {}, block_tiles: {}, repeat_count: {} }})",
+                data_input_idx, data_output_idx, mode_str, in_granularity, out_granularity, rank, block_tiles, repeat_count)
+        }
         PMUCfg::Bufferize{ data_input_idx, data_output_idx, token_input_idx, token_output_idx, rank , storage_limit, size_hint, evict_priority, accum_rank, repeat_count, repeat_rank, repeat_promotes, accum_reduces_t_st_level, token_promotes_t_st_level, parallel, passthrough} => {
             let par_str = match parallel {
                 Some(pc) => format!(
@@ -500,9 +512,8 @@ impl ConvertPackedToDynamicBluespecPass {
         }
         n.as_any().downcast_ref::<nodes::Accum>().is_some()
             || n.as_any().downcast_ref::<nodes::AccumLogicalTile>().is_some()
-            || n.as_any().is::<nodes::AccumRetile>()
-            || n.as_any().is::<nodes::RetileStreamify>()
-            || n.as_any().is::<nodes::TiledRetileStreamify>()
+            || n.as_any().downcast_ref::<nodes::RetileStreamify>().is_some_and(|r| r.filter_mask.is_some())
+            || n.as_any().downcast_ref::<nodes::TiledRetileStreamify>().is_some_and(|r| r.filter_mask.is_some())
             || n.as_any().is::<nodes::RowWiseAppend>()
             || n.as_any().is::<nodes::ColWiseAppend>()
             || n.as_any().is::<nodes::LogicalTileAccumRetile>()
@@ -519,7 +530,15 @@ impl ConvertPackedToDynamicBluespecPass {
         || n.as_any().downcast_ref::<nodes::IndexedRangeWriter>().is_some()
         || n.as_any().downcast_ref::<nodes::Literal>().is_some()
     }
-    fn is_pmu(n:&Box<dyn Node>)->bool{ n.as_any().downcast_ref::<nodes::Bufferize>().is_some() || n.as_any().downcast_ref::<nodes::Shuffle>().is_some() }
+    fn is_pmu(n:&Box<dyn Node>)->bool{
+        n.as_any().downcast_ref::<nodes::Bufferize>().is_some()
+            || n.as_any().downcast_ref::<nodes::Shuffle>().is_some()
+            || n.as_any().is::<nodes::AccumRetile>()
+            || n.as_any().downcast_ref::<nodes::RetileStreamify>().is_some_and(|r| r.filter_mask.is_none())
+            || n.as_any().downcast_ref::<nodes::TiledRetileStreamify>().is_some_and(|r| r.filter_mask.is_none())
+            || n.as_any().is::<nodes::RetileReblock>()
+            || n.as_any().is::<nodes::RetileUnblock>()
+    }
     fn is_matmul(n:&Box<dyn Node>)->bool{
         if n.as_any().downcast_ref::<nodes::MatmulT>().is_some() { return true; }
         if let Some(m) = n.as_any().downcast_ref::<nodes::Map>() { return map_is_matmul(m); }
@@ -1366,13 +1385,19 @@ mod tests {
             Box::new(nodes::TiledRetileStreamify::new(channels[4], channels[9], false, 16, None)),
             Box::new(nodes::Printer::new(channels[9])),
         ];
-        let groups = (0..nodes.len()).map(|i| ("COMPUTE_DIRECT".to_owned(), vec![i],
-            vec![NodeType::ElementWise, NodeType::ElementWise, NodeType::Meta])).collect();
+        let groups = (0..nodes.len()).map(|i| {
+            let nt = crate::compiler::passes::packing::node_to_nodetype(&nodes[i]);
+            if nt == NodeType::PMU {
+                ("PMU_DIRECT".to_owned(), vec![i], vec![NodeType::PMU])
+            } else {
+                ("COMPUTE_DIRECT".to_owned(), vec![i], vec![NodeType::ElementWise, NodeType::ElementWise, NodeType::Meta])
+            }
+        }).collect();
         let placement = (0..nodes.len()).map(|i| (i, (0, 0))).collect();
         let mut pass = ConvertPackedToDynamicBluespecPass::new(16, dir.clone());
         pass.convert_to_bluespec(&nodes, &groups, &placement);
         let emitted = std::fs::read_to_string(format!("{dir}/PackedConfigs.bsv")).unwrap();
-        for tag in ["Tag_Counter", "Tag_AccumRetile", "Tag_RetileStreamify", "Tag_RowWiseAppend", "Tag_ColWiseAppend"] {
+        for tag in ["Tag_Counter", "Tag_RetileTranspose", "Tag_RowWiseAppend", "Tag_ColWiseAppend"] {
             assert!(emitted.contains(tag), "missing {tag}");
         }
     }
@@ -1386,21 +1411,34 @@ mod tests {
         let output = ChannelID::new();
         let mut col = nodes::ColWiseAppend::new(input, vector, index, output);
         col.logical_tile_size = Some([SymTileDim::Static(2), SymTileDim::Static(3)]);
-        let nodes: Vec<Box<dyn Node>> = vec![
+        let pmu_nodes: Vec<Box<dyn Node>> = vec![
             Box::new(nodes::AccumRetile::new(input, output, 2, 16, nodes::AccumRetileAxis::Col)),
             Box::new(nodes::RetileStreamify::new(input, output, true, None)),
             Box::new(nodes::TiledRetileStreamify::new(input, output, false, 16, None)),
+        ];
+        let compute_nodes: Vec<Box<dyn Node>> = vec![
             Box::new(nodes::RowWiseAppend::new(input, vector, index, output)),
             Box::new(col),
         ];
         let ch_k = HashMap::from([(output, 3)]);
         let in_lane = HashMap::from([(input, 0), (vector, 1), (index, 2)]);
-        let indices: Vec<_> = (0..nodes.len()).collect();
-        assert!(collect_meta_cfg_for_group(&nodes, &indices, &ch_k, &in_lane).is_empty());
-        let cfgs = collect_compute_cfg_for_group(&nodes, &indices, &ch_k, &in_lane);
-        assert_eq!(cfgs.len(), nodes.len());
-        let tags = ["Tag_AccumRetile", "Tag_RetileStreamify", "Tag_RetileStreamify", "Tag_RowWiseAppend", "Tag_ColWiseAppend"];
-        for (node, tag) in nodes.iter().zip(tags) {
+        let pmu_indices: Vec<_> = (0..pmu_nodes.len()).collect();
+        let pmu_cfgs = collect_pmu_cfg_for_group(&pmu_nodes, &pmu_indices, &ch_k, &in_lane, 0);
+        assert_eq!(pmu_cfgs.len(), pmu_nodes.len());
+        for node in &pmu_nodes {
+            assert_eq!(node_to_nodetype(node), NodeType::PMU);
+            assert!(ConvertPackedToDynamicBluespecPass::is_pmu(node));
+            assert!(!ConvertPackedToDynamicBluespecPass::is_compute(node));
+            let emitted = emit_pmu_union(&pmu_cfgs[&node.get_id()]);
+            assert!(emitted.contains("Tag_RetileTranspose"), "{emitted}");
+            assert!(emitted.contains("data_output_idx: 3"), "{emitted}");
+        }
+        let compute_indices: Vec<_> = (0..compute_nodes.len()).collect();
+        assert!(collect_meta_cfg_for_group(&compute_nodes, &compute_indices, &ch_k, &in_lane).is_empty());
+        let cfgs = collect_compute_cfg_for_group(&compute_nodes, &compute_indices, &ch_k, &in_lane);
+        assert_eq!(cfgs.len(), compute_nodes.len());
+        let tags = ["Tag_RowWiseAppend", "Tag_ColWiseAppend"];
+        for (node, tag) in compute_nodes.iter().zip(tags) {
             assert_eq!(node_to_nodetype(node), NodeType::ElementWise);
             assert!(ConvertPackedToDynamicBluespecPass::is_compute(node));
             assert!(!ConvertPackedToDynamicBluespecPass::is_meta(node));

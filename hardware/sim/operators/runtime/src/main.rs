@@ -560,6 +560,8 @@ fn run(c: Config) -> Result<serde_json::Value> {
    let mut trace = if c.trace { Some(BufWriter::new(File::create(c.run_dir.join("trace.jsonl"))?)) } else { None };
    let mut occupancy=vec![0usize;c.links.len()];let mut peaks=occupancy.clone();
    let mut sent=vec![0u64;count];let mut received=sent.clone();let mut full=sent.clone();
+   let mut first_send=vec![u64::MAX;count];let mut last_send=vec![0u64;count];
+   let mut first_recv=vec![u64::MAX;count];let mut last_recv=vec![0u64;count];
    let mut layer_end:Option<(u64,f64)>=None;let mut quiet=0;let start=Instant::now();let mut last_progress=Instant::now();
    let mut no_transfer=0u64;
    let cycle_profile=std::env::var_os("ELASTICY_CYCLE_PROFILE").is_some();
@@ -651,6 +653,7 @@ fn run(c: Config) -> Result<serde_json::Value> {
         let e=incoming[i][p].context("accepted unconnected input")?;
         ensure!(heads[e].is_some() && occupancy[e]>0,"input underflow");
         if let Some(m)=network.as_mut().filter(|m|m.remote(e)){m.pop(e,cycle);}else{receivers[e].dequeue(time)?;}occupancy[e]-=1;received[i]+=1;transfers+=1;
+         if first_recv[i]==u64::MAX{first_recv[i]=cycle;} last_recv[i]=cycle;
         if let Some(events)=event_cycles.as_mut(){events[i][p].push(cycle);}
         if let Some(trace) = &mut trace { writeln!(trace,"{}",json!({"cycle":cycle,"node":c.nodes[i].id,"port":p,"channel":c.links[e].channel,"dir":"recv"}))?; }
       }}
@@ -664,6 +667,7 @@ fn run(c: Config) -> Result<serde_json::Value> {
         occupancy[e]+=1;peaks[e]=peaks[e].max(occupancy[e]);
       }
       sent[i]+=1;transfers+=1;
+      if first_send[i]==u64::MAX{first_send[i]=cycle;} last_send[i]=cycle;
       if let Some(events)=event_cycles.as_mut(){events[i][4+*p].push(cycle);}
       if let Some(trace) = &mut trace { let hex=t.0.iter().rev().map(|w|format!("{w:08x}")).collect::<String>();
       writeln!(trace,"{}",json!({"cycle":cycle,"node":c.nodes[i].id,"port":p,"dir":"send","bits":hex,"discarded":outgoing[i][*p].is_none()}))?; }
@@ -711,7 +715,8 @@ fn run(c: Config) -> Result<serde_json::Value> {
          "simulation_wall_secs":simulation_wall_secs,"startup_wall_secs":startup_wall_secs,"configuration_wall_secs":configuration_wall_secs,
          "mesh_hop_cycles":c.mesh_hop_cycles,"mesh_admitted":network.as_ref().map(|m|&m.admitted),"mesh_peak_reserved":network.as_ref().map(|m|&m.peak_reserved),
          "depth":c.depth,"latency":c.latency,"peak_occupancy":peaks,"sent":sent,"received":received,"full_port_cycles":full,
-         "backend":if c.native {"native"} else {"process"}, "threads":if c.native {c.threads.min(count)} else {count}, "trace":c.trace,
+          "first_send":first_send.iter().map(|&x|if x==u64::MAX{-1i64}else{x as i64}).collect::<Vec<_>>(),"last_send":last_send,
+          "first_recv":first_recv.iter().map(|&x|if x==u64::MAX{-1i64}else{x as i64}).collect::<Vec<_>>(),"last_recv":last_recv,         "backend":if c.native {"native"} else {"process"}, "threads":if c.native {c.threads.min(count)} else {count}, "trace":c.trace,
          "hardware_only":true,"noc":false,"unrestricted_offchip_credits":c.read_chiplets.is_none(),"read_chiplets":c.read_chiplets,"read_tiles_per_chiplet_cycle":c.read_chiplets.map(|_|c.read_credits),"neighbor_borrowing":false,
          "mock_tensor_io":c.mock_tensor_io,"real_metadata_io":true}));
     }

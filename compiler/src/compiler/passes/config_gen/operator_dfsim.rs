@@ -48,6 +48,14 @@ pub fn export(
         let ids = [index];
         let mut input_ports: Vec<Option<usize>> = ins.iter().map(|c| Some(channel(c))).collect();
         let mut output_ports: Vec<Option<usize>> = outs.iter().map(|c| Some(channel(c))).collect();
+        let is_unmasked_retile_streamify = node
+            .as_any()
+            .downcast_ref::<nodes::RetileStreamify>()
+            .is_some_and(|rs| rs.filter_mask.is_none())
+            || node
+                .as_any()
+                .downcast_ref::<nodes::TiledRetileStreamify>()
+                .is_some_and(|rs| rs.filter_mask.is_none());
         let (kind, ty, expression) = if let Some(b) =
             node.as_any().downcast_ref::<nodes::Bufferize>()
         {
@@ -64,24 +72,29 @@ pub fn export(
             let cfg = configs
                 .get(&id)
                 .ok_or_else(|| format!("No PMU config for node {id}"))?;
-            if let PMUCfg::Bufferize { repeat_count, .. } = cfg {
-                if *repeat_count > 0 {
-                    input_ports[1] = None;
-                    output_ports[0] = None;
-                    ins.retain(|c| *c != b.token_requests[0]);
-                    outs.retain(|c| *c != b.token_outputs[0]);
-                }
+            if matches!(cfg, PMUCfg::RetileTranspose { .. })
+                || matches!(cfg, PMUCfg::Bufferize { repeat_count, .. } if *repeat_count > 0)
+            {
+                input_ports[1] = None;
+                output_ports[0] = None;
+                ins.retain(|c| *c != b.token_requests[0]);
+                outs.retain(|c| *c != b.token_outputs[0]);
             }
             (
                 "Bufferize",
                 "ReconfigurableMemoryUnitConfig",
                 emit_pmu_union(cfg),
             )
-        } else if node.as_any().is::<nodes::Shuffle>() {
+        } else if node.as_any().is::<nodes::Shuffle>()
+            || node.as_any().is::<nodes::AccumRetile>()
+            || node.as_any().is::<nodes::RetileReblock>()
+            || node.as_any().is::<nodes::RetileUnblock>()
+            || is_unmasked_retile_streamify
+        {
             let configs = collect_pmu_cfg_for_group(&nodes, &ids, &output_map, &input_map, 0);
             let cfg = configs
                 .get(&id)
-                .ok_or_else(|| format!("No PMU config for Shuffle node {id}"))?;
+                .ok_or_else(|| format!("No PMU config for node {id}"))?;
             (
                 "Bufferize",
                 "ReconfigurableMemoryUnitConfig",
@@ -182,7 +195,6 @@ pub fn export(
             )
         } else if node.as_any().is::<nodes::Map>()
             || node.as_any().is::<nodes::Accum>()
-            || node.as_any().is::<nodes::AccumRetile>()
             || node.as_any().is::<nodes::AccumLogicalTile>()
             || node.as_any().is::<nodes::RetileStreamify>()
             || node.as_any().is::<nodes::TiledRetileStreamify>()

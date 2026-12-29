@@ -25,7 +25,7 @@ module mkIOReadMemory#(Vector#(n,Get#(AddressRequest)) requests,Vector#(n,Put#(T
             if(bytes==0 || bytes>512)$fatal(1,"unsupported IO read size");
             let phase<-ramio_read_phase(endpoint.instance_handle,pack(req.file_id));
             let rd=ChipletRead{address:physical,bytes:truncate(bytes),cookie:{pack(req.file_id),pack(req.address),pack(req.bits)}};
-            fabric.phasedRequests[r].put(PhasedRead{phase:phase,request:rd});
+            fabric.phasedRequests[r].put(PhasedRead{phase:phase,occ_tier:req.occ_tier,request:rd});
         endrule
         rule respond(endpoint.ready);
             let doneRead<-fabric.responses[r].get;

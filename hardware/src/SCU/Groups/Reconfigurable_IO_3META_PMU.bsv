@@ -85,7 +85,7 @@ function Bit#(NUM_PORTS) ioAuxiliaryInputs(ReconfigurableIO_3META_PMU_Config cfg
         case(pc) matches
             tagged Tag_Bufferize .b: begin
                 ins[b.data_input_idx]=1;outs[b.data_output_idx]=1;
-                if(!b.passthrough) begin
+                if(!b.passthrough && b.repeat_cfg.count == 0) begin
                     if(b.token_input_idx matches tagged Valid .p) ins[p]=1;
                     if(b.token_output_idx matches tagged Valid .p) outs[p]=1;
                 end
@@ -93,6 +93,10 @@ function Bit#(NUM_PORTS) ioAuxiliaryInputs(ReconfigurableIO_3META_PMU_Config cfg
             tagged Tag_Shuffle .s: begin
                 ins[s.data_input_idx]=1;ins[s.index_input_idx]=1;
                 outs[s.data_output_idx]=1;outs[s.index_output_idx]=1;
+            end
+            tagged Tag_RetileTranspose .rt: begin
+                ins[rt.data_input_idx]=1;
+                outs[rt.data_output_idx]=1;
             end
         endcase
         needed=(needed & ~outs) | ins;
@@ -129,6 +133,8 @@ interface ReconfigurableIO_3META_PMU;
 
     (* always_ready *)
     method Bool offchip_read_credit_wanted();
+    (* always_ready *)
+    method Bit#(2) offchip_read_occ_tier();
 `ifdef DAM_PHASED_READS
     method Bit#(8) offchip_read_phase;
     method Action offchip_read_grant_phase(Bit#(8) phase);
@@ -229,8 +235,8 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
     // The prefetch engine remains inside this IO group. The execution IO
     // path handles writes and literals; it has only a
     // compact eight-transfer window, not a second deep prefetch store.
-    Vector#(NUM_PORTS,FIFOF#(ChannelMessageBits)) load_outputs <- replicateM(mkPipelineFIFOF);
-    let queued_io <- mkQueuedIOPrefetch(load_outputs);
+    FIFOF#(ChannelMessageBits) load_output <- mkPipelineFIFOF;
+    let queued_io <- mkQueuedIOPrefetch(load_output);
     let io1=queued_io.control;
     let execution_io <- mkReconfigurableIOUnitWithWindow(internal_fifos[0],internal_fifos[1],output_id,0,True);
     let mu1 <- mkReconfigurableMetaUnit(internal_fifos[2],internal_fifos[3],output_id,2);
@@ -253,17 +259,66 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
         if (!req.write) $fatal(1,"Read escaped the unified IO loader");
 `endif
     endrule
-    Reg#(PrefetchOrder) last_issue_order<-mkReg(0);
-    Reg#(UInt#(32)) descriptor_issued<-mkReg(0);
-    (* descending_urgency="queue_prefetch_request, queue_execution_request" *)
+    Vector#(MAX_STREAM_IDS_PER_TYPE, Reg#(UInt#(32))) order_issued <- replicateM(mkReg(0));
+    Reg#(UInt#(32)) pages_reserved <- mkReg(0);
+    PulseWire pw_prefetch_issued <- mkPulseWire;
+    Wire#(Bool) w_can_rewind_base <- mkDWire(False);
+    Reg#(Bit#(MAX_STREAM_IDS_PER_TYPE)) issued_nonzero <- mkReg(0);
+    Reg#(Bit#(MAX_STREAM_IDS_PER_TYPE)) issued_context_orders <- mkReg(0);
+    // Existing PMU ring pages and payload SRAM. Only descriptors are queued.
+    Reg#(Bit#(MAX_STREAM_IDS_PER_TYPE)) loaded_orders <- mkReg(0);
+    Reg#(Bit#(MAX_STREAM_IDS_PER_TYPE)) non_prefetch_pending[2] <- mkCReg(2, 0);
+    Vector#(NUM_PORTS, Reg#(Bool)) pmu_input_is_prefetch <- replicateM(mkReg(False));
+    Reg#(Bool) shared_input_started <- mkReg(False);
+    Reg#(Bool) shared_input_end_sent <- mkReg(False);
+    Reg#(LocalPortID) shared_input_port <- mkReg(0);
+    function Bool sharedEnd(ChannelMessageBits bits);
+        ChannelMessage m=unpack(bits);
+        return case(m.body) matches tagged Tag_EndToken: True; default: False; endcase;
+    endfunction
+    function Bool producer_drained() = !load_output.notEmpty;
+    function Bool pmu_inputs_empty();
+        Bool empty=True;
+        for(Integer p=0;p<valueOf(NUM_PORTS);p=p+1)
+            empty=empty && !pmu_inputs[p].notEmpty;
+        return empty;
+    endfunction
+    function Bool pmu_inputs_prefetch_empty();
+        Bool empty=True;
+        for(Integer p=0;p<valueOf(NUM_PORTS);p=p+1)
+            empty=empty && !(pmu_inputs[p].notEmpty && pmu_input_is_prefetch[p]);
+        return empty;
+    endfunction
+
+    (* descending_urgency="queue_prefetch_request, queue_local_prefetch_reserve, queue_execution_request" *)
     rule queue_prefetch_request;
         let req <- io1.request.get;
         pmu1.fifo_context.reserve;
+        pw_prefetch_issued.send();
         let current=queued_io.request_order;
-        descriptor_issued<=current==last_issue_order ? min(descriptor_issued+1,fromInteger(valueOf(FIFO_MAX_ENTRIES))) : 1;
-        last_issue_order<=current;
+        let prev=order_issued[current];
+        if ((prev & fromInteger(valueOf(FRAMES_PER_SET) - 1)) == 0)
+            pages_reserved <= pages_reserved + 1;
+        order_issued[current] <= prev + 1;
+        Bit#(MAX_STREAM_IDS_PER_TYPE) inz=issued_nonzero; inz[current]=1; issued_nonzero<=inz;
+        Bit#(MAX_STREAM_IDS_PER_TYPE) ico=issued_context_orders; ico[current]=1; issued_context_orders<=ico;
         if (req.write) $fatal(1,"Prefetch descriptor attempted a write");
+`ifdef RAMULATOR_IO
+        UInt#(32) occ_live = pmu1.fifo_context.occupied_and_reserved;
+        req.occ_tier = (occ_live < 64) ? 2'd0 : ((occ_live < 256) ? 2'd1 : ((occ_live < 512) ? 2'd2 : 2'd3));
+`endif
         memory_request_queue.enq(req);
+    endrule
+    rule queue_local_prefetch_reserve;
+        let current <- queued_io.local_issued.get;
+        pmu1.fifo_context.reserve;
+        pw_prefetch_issued.send();
+        let prev=order_issued[current];
+        if ((prev & fromInteger(valueOf(FRAMES_PER_SET) - 1)) == 0)
+            pages_reserved <= pages_reserved + 1;
+        order_issued[current] <= prev + 1;
+        Bit#(MAX_STREAM_IDS_PER_TYPE) inz=issued_nonzero; inz[current]=1; issued_nonzero<=inz;
+        Bit#(MAX_STREAM_IDS_PER_TYPE) ico=issued_context_orders; ico[current]=1; issued_context_orders<=ico;
     endrule
 `ifdef USE_CACHE_MEMORY
     rule response_to_execution;
@@ -276,36 +331,114 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
 `endif
 
     rule prefetch_capacity;
-        UInt#(32) room=pmu1.fifo_context.available;
-        UInt#(32) quota=zeroExtend(queued_io.request_quota);
-        UInt#(32) live=pmu1.fifo_context.occupied_and_reserved;
-        // Consumption is ordered. Of the global backlog, at most the
-        // current descriptor's issued prefix belongs to this input context.
-        // Older output A must not spend B's small logical quota. Saturating
-        // at physical capacity is exact because the backlog cannot exceed it.
-        UInt#(32) own=queued_io.request_order==last_issue_order ? min(live,descriptor_issued) : 0;
-        if(quota!=0) room=min(room,own<quota ? quota-own : 0);
+        UInt#(32) local_pend = queued_io.local_issued_pending;
+        UInt#(32) raw_room = pmu1.fifo_context.available;
+        UInt#(32) room = raw_room > local_pend ? raw_room - local_pend : 0;
+        UInt#(32) quota = zeroExtend(queued_io.request_quota);
+        UInt#(32) live = pmu1.fifo_context.occupied_and_reserved + local_pend;
+        PrefetchOrder req_ord = queued_io.request_order;
+        // Per-order issued minus released for the active output context tracks
+        // exact live + in-flight tiles for req_ord, preventing quota deadlock
+        // when OOO streams hold >= quota tiles in PMU.
+        UInt#(32) issued_req = order_issued[req_ord] + local_pend;
+        UInt#(32) released_req = (output_active && output_prefetched && !shared_output_closed && req_ord == output_order)
+            ? pmu1.fifo_context.output_released : 0;
+        UInt#(32) own_exact = issued_req > released_req ? issued_req - released_req : 0;
+        UInt#(32) own = min(live, own_exact);
+        Bit#(MAX_STREAM_IDS_PER_TYPE) active_ctx_mask = loaded_orders | issued_context_orders | queued_io.empty_pending_orders;
+        UInt#(32) active_ctx_cnt = zeroExtend(countOnes(active_ctx_mask)) + local_pend;
+        UInt#(32) max_ctxs = fromInteger(valueOf(MAX_FIFO_CONTEXTS));
+        Bool is_new_ctx = (active_ctx_mask[req_ord] == 0);
+        // Reserve at least 1 context slot for triggerOrder so OOO streams
+        // cannot fill all MAX_FIFO_CONTEXTS slots and starve/fatal triggerOrder.
+        Bool ctx_limit_hit = is_new_ctx && (queued_io.request_is_ooo
+            ? (active_ctx_cnt + 1 >= max_ctxs)
+            : (active_ctx_cnt >= max_ctxs));
+        Bool non_prefetch_exec = output_active && !output_prefetched;
+        Bit#(MAX_STREAM_IDS_PER_TYPE) npp_cur = non_prefetch_pending[0];
+        PrefetchOrder earliest_non_prefetch = 0;
+        for (Integer o = valueOf(MAX_STREAM_IDS_PER_TYPE) - 1; o >= 0; o = o - 1) begin
+            if (npp_cur[o] == 1)
+                earliest_non_prefetch = fromInteger(o);
+        end
+        Bool non_prefetch_ahead = non_prefetch_exec || (npp_cur != 0 && earliest_non_prefetch < req_ord);
+        Bool is_speculative = queued_io.request_is_ooo || non_prefetch_ahead;
+        UInt#(32) pages_alloc = pmu1.fifo_context.pages_allocated;
+        UInt#(32) pages_used = pages_reserved + local_pend;
+        UInt#(32) free_pages = (pages_alloc > pages_used) ? (pages_alloc - pages_used) : 0;
+        UInt#(32) ord_mod = order_issued[req_ord] & fromInteger(valueOf(FRAMES_PER_SET) - 1);
+        UInt#(32) rem_in_cur_page = (ord_mod == 0) ? 0 : (fromInteger(valueOf(FRAMES_PER_SET)) - ord_mod);
+        UInt#(32) rem_safe = (rem_in_cur_page > local_pend) ? (rem_in_cur_page - local_pend) : 0;
+        UInt#(32) page_room = rem_safe + free_pages * fromInteger(valueOf(FRAMES_PER_SET));
+        room = min(room, page_room);
+        if(ctx_limit_hit || pmu1.fifo_context.ooo_drop_pending) begin
+            room = 0;
+        end else if(is_speculative) begin
+            case(queued_io.request_ooo_quota) matches
+                tagged Invalid: room = 0;
+                tagged Valid .oq: begin
+                    if(oq != 0) begin
+                        UInt#(32) oq32 = zeroExtend(oq);
+                        room = min(room, own < oq32 ? oq32 - own : 0);
+                    end else if(quota != 0) begin
+                        // Valid 0: inherit in-order prefetch_quota policy.
+                        room = min(room, own < quota ? quota - own : 0);
+                    end
+                end
+            endcase
+        end else begin
+            if(quota != 0) room = min(room, own < quota ? quota - own : 0);
+        end
         queued_io.storage_space(room);
-        pmu1.fifo_context.reservation_demand(queued_io.has_unissued);
+        queued_io.trigger_ctx_room(active_ctx_mask[queued_io.trigger_order] == 1 || active_ctx_cnt < max_ctxs);
+        Bool want_reservation = queued_io.has_unissued
+            && (!is_speculative || (isValid(queued_io.request_ooo_quota) && !ctx_limit_hit));
+        pmu1.fifo_context.reservation_demand(want_reservation);
+        pmu1.fifo_context.in_order_demand(queued_io.in_order_ready && !non_prefetch_ahead);
+        pmu1.fifo_context.ooo_victim(non_prefetch_exec
+            ? queued_io.highest_loaded_sid_after(output_order, loaded_orders & issued_nonzero)
+            : (non_prefetch_ahead
+                ? queued_io.highest_loaded_sid_after(earliest_non_prefetch, loaded_orders & issued_nonzero)
+                : queued_io.last_ooo_sid));
+        w_can_rewind_base <= queued_io.can_rewind && producer_drained() && pmu_inputs_prefetch_empty();
     endrule
 
-    // Existing PMU ring pages and payload SRAM. Only descriptors are queued.
-    FIFOF#(UInt#(TLog#(MAX_STREAM_IDS_PER_TYPE))) loaded_order <- mkSizedFIFOF(valueOf(MAX_STREAM_IDS_PER_TYPE));
-    Reg#(Bool) shared_input_started <- mkReg(False);
-    Reg#(Bool) shared_input_end_sent <- mkReg(False);
-    Reg#(LocalPortID) shared_input_port <- mkReg(0);
-    Reg#(UInt#(16)) shared_quota <- mkReg(0);
-    Reg#(UInt#(16)) shared_context_writes <- mkReg(0);
-    function Bool sharedEnd(ChannelMessageBits bits);
-        ChannelMessage m=unpack(bits);
-        return case(m.body) matches tagged Tag_EndToken: True; default: False; endcase;
-    endfunction
-    function Bool producer_drained();
-        Bool empty=True;
-        for(Integer p=0;p<valueOf(NUM_PORTS);p=p+1)
-            empty=empty && !load_outputs[p].notEmpty;
-        return empty;
-    endfunction
+    rule drive_can_rewind;
+        pmu1.fifo_context.set_can_rewind(w_can_rewind_base && !pw_prefetch_issued && !queued_io.local_issued_now);
+    endrule
+
+    Reg#(Bool) ooo_tail_drop_inited <- mkConfigReg(False);
+    rule init_ooo_tail_drop (!ooo_tail_drop_inited);
+        Bool en = True;
+`ifdef NO_OOO_TAIL_DROP
+        en = False;
+`else
+`ifndef SYNTHESIS
+        Bool disable_arg <- $test$plusargs("no-ooo-tail-drop");
+        if (disable_arg) en = False;
+`endif
+`endif
+        pmu1.fifo_context.set_ooo_tail_drop(en);
+        ooo_tail_drop_inited <= True;
+    endrule
+    (* descending_urgency = "drop_ooo_tail_on_pressure, queue_prefetch_request" *)
+    rule drop_ooo_tail_on_pressure (ooo_tail_drop_inited && queued_io.can_rewind && producer_drained() && pmu_inputs_prefetch_empty());
+        let dropped <- pmu1.fifo_context.drop_ooo_tail_page();
+        if (tpl_2(dropped) != 0) begin
+            let rewound <- queued_io.rewind_sid(tpl_1(dropped), tpl_2(dropped));
+            if (rewound matches tagged Valid .ro) begin
+                UInt#(32) prev = order_issued[ro];
+                UInt#(32) drop32 = zeroExtend(tpl_2(dropped));
+                UInt#(32) next_issued = prev > drop32 ? prev - drop32 : 0;
+                order_issued[ro] <= next_issued;
+                if (next_issued == 0) begin
+                    Bit#(MAX_STREAM_IDS_PER_TYPE) inz = issued_nonzero;
+                    inz[ro] = 0;
+                    issued_nonzero <= inz;
+                end
+            end
+        end
+    endrule
 
 `ifdef IO_ASYNC_DIAGNOSTICS
     Reg#(Maybe#(Bit#(256))) diag_previous_group <- mkReg(tagged Invalid);
@@ -331,20 +464,35 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
         LocalPortID port=0;
         if(d.stream.direction matches tagged Read .r) port=r.output_idx;
         pmu1.fifo_context.configure_input(GlobalPortID{sid:d.sid,pid:zeroExtend(port)});
-        loaded_order.enq(d.order);
+        Bit#(MAX_STREAM_IDS_PER_TYPE) lo=loaded_orders;lo[d.order]=1;loaded_orders<=lo;
         id<=tagged Valid GlobalPortID{sid:d.sid,pid:0};
         shared_input_port<=port;shared_input_started<=True;shared_input_end_sent<=False;
-        shared_quota<=d.quota;shared_context_writes<=0;
 `ifdef IO_PMU_TRACE
         let ticks<-$time;
         $display("DB_STATE cycle=%0d config=%0d event=input_config",ticks/10,d.sid.id);
 `endif
     endrule
+    rule switch_prefetch (shared_input_started && !shared_input_end_sent && pmu_inputs_prefetch_empty()
+        && load_output.notEmpty && isValid(id)
+        && as_channel_message(load_output.first).id.sid != fromMaybe(?,id).sid);
+        let d <- queued_io.store_context.get;
+        LocalPortID port=0;
+        if(d.stream.direction matches tagged Read .r) port=r.output_idx;
+        pmu1.fifo_context.configure_input(GlobalPortID{sid:d.sid,pid:zeroExtend(port)});
+        Bit#(MAX_STREAM_IDS_PER_TYPE) lo=loaded_orders;lo[d.order]=1;loaded_orders<=lo;
+        id<=tagged Valid GlobalPortID{sid:d.sid,pid:0};
+        shared_input_port<=port;
+`ifdef IO_PMU_TRACE
+        let ticks<-$time;
+        $display("DB_STATE cycle=%0d config=%0d event=input_switch",ticks/10,d.sid.id);
+`endif
+    endrule
     for(Integer p=0;p<valueOf(NUM_PORTS);p=p+1) begin
-        rule shared_store (shared_input_started && !shared_input_end_sent && shared_input_port==fromInteger(p));
-            ChannelMessage cm=unpack(load_outputs[p].first);
-            if(cm.id.sid!=fromMaybe(?,id).sid) $fatal(1,"Prefetch input SID mismatch");
-            pmu_inputs[p].enq(load_outputs[p].first);load_outputs[p].deq;
+        rule shared_store (shared_input_started && !shared_input_end_sent && shared_input_port==fromInteger(p)
+            && as_channel_message(load_output.first).id.sid==fromMaybe(?,id).sid);
+            ChannelMessage cm=unpack(load_output.first);
+            pmu_inputs[p].enq(load_output.first);load_output.deq;
+            pmu_input_is_prefetch[p]<=True;
             if(sharedEnd(pack(cm))) shared_input_end_sent<=True;
         endrule
         // Network traffic always belongs to the execution context. It never
@@ -352,6 +500,7 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
         rule execution_to_pmu (output_active && !output_shared && !output_reconfiguring);
             pmu_inputs[p].enq(internal_fifos[1][p].first);
             internal_fifos[1][p].deq;
+            pmu_input_is_prefetch[p]<=False;
         endrule
         rule execution_bypass (output_active && output_shared && !output_reconfiguring);
             internal_fifos[2][p].enq(internal_fifos[1][p].first);
@@ -359,8 +508,12 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
         endrule
     end
     rule retire_stored_output (output_active && output_prefetched && !shared_output_closed
-        && loaded_order.first==output_order && pmu1.fifo_context.output_closed);
-        loaded_order.deq;shared_output_closed<=True;
+        && loaded_orders[output_order]==1 && pmu1.fifo_context.output_closed);
+        Bit#(MAX_STREAM_IDS_PER_TYPE) lo=loaded_orders;lo[output_order]=0;loaded_orders<=lo;
+        Bit#(MAX_STREAM_IDS_PER_TYPE) ico=issued_context_orders;ico[output_order]=0;issued_context_orders<=ico;
+        Bit#(MAX_STREAM_IDS_PER_TYPE) inz=issued_nonzero;inz[output_order]=0;issued_nonzero<=inz;
+        order_issued[output_order] <= 0;
+        shared_output_closed<=True;
     endrule
     rule finish_prefetch (shared_input_started && shared_input_end_sent && pmu1.fifo_context.input_closed);
         shared_input_started<=False;
@@ -393,7 +546,7 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
         // Phase 255 is the no-reader sentinel and must leave PMU reloads eligible.
         Bool load_matches=io1.read_credit_phase!='1 && io1.read_credit_phase==oc_grant_phase;
         exec_read=exec_read && execution_io.read_credit_phase==oc_grant_phase;
-        pmu_read=pmu_read && oc_grant_phase=='1 && !exec_read && !load_matches;
+        pmu_read=pmu_read && (oc_grant_phase==0 || oc_grant_phase=='1);
         io1.read_credit_grant_phase(oc_grant_phase);
         execution_io.read_credit_grant_phase(oc_grant_phase);
 `endif
@@ -411,26 +564,35 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
     endrule
     Reg#(Bool) rg_oc_rd_want[2]<-mkCReg(2,False);
     Reg#(Bool) rg_oc_wr_want[2]<-mkCReg(2,False);
+    Reg#(Bit#(2)) rg_oc_rd_tier[2]<-mkCReg(2,0);
     (* preempts="start_prefetch, snapshot_credit_wants" *)
     rule snapshot_credit_wants;
 `ifdef DAM_PHASED_READS
         Bit#(8) phase='1;
-        if (io1.offchip_read_credit_wanted) phase=io1.read_credit_phase;
-        if (execution_io.offchip_read_credit_wanted && execution_io.read_credit_phase<phase)
-            phase=execution_io.read_credit_phase;
+        if (pmu1.offchip_read_credit_wanted) begin
+            phase=0;
+        end else begin
+            if (io1.offchip_read_credit_wanted) phase=io1.read_credit_phase;
+            if (execution_io.offchip_read_credit_wanted && execution_io.read_credit_phase<phase)
+                phase=execution_io.read_credit_phase;
+        end
         rg_oc_rd_phase[1]<=phase;
 `endif
         rg_oc_rd_want[1]<=io1.offchip_read_credit_wanted || execution_io.offchip_read_credit_wanted || pmu1.offchip_read_credit_wanted;
         rg_oc_wr_want[1]<=execution_io.offchip_write_credit_wanted || pmu1.offchip_write_credit_wanted;
+        UInt#(32) snap_occ=pmu1.fifo_context.occupied_and_reserved;
+        rg_oc_rd_tier[1]<=(snap_occ<64) ? 2'd0 : ((snap_occ<256) ? 2'd1 : ((snap_occ<512) ? 2'd2 : 2'd3));
     endrule
     function Bool execution_drained();
         Bool empty=True;
         for(Integer stage=0;stage<=valueOf(NUM_STAGES);stage=stage+1)
             for(Integer p=0;p<valueOf(NUM_PORTS);p=p+1)
                 empty=empty && !internal_fifos[stage][p].notEmpty;
-        for(Integer p=0;p<valueOf(NUM_PORTS);p=p+1)
-            if(!output_prefetched) empty=empty && !input_fifos[p].notEmpty && !pmu_inputs[p].notEmpty
+        for(Integer p=0;p<valueOf(NUM_PORTS);p=p+1) begin
+            empty=empty && (output_shared || !pmu_inputs[p].notEmpty || pmu_input_is_prefetch[p]);
+            if(!output_prefetched) empty=empty && !input_fifos[p].notEmpty
                 && input_handshakes[p].ready_for_new_data && !input_handshakes[p].has_response;
+        end
         return empty;
     endfunction
     // Bypassed lanes have no operator tracking their End. Keep their output
@@ -445,8 +607,8 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
     rule sample_spill_completion (spill_completion!=output_complete);
         spill_completion<=output_complete;
     endrule
-    rule retire_output (output_active && output_complete && execution_drained()
-        && transport_idle_wire && (output_prefetched || input_transport_idle_wire));
+    rule retire_output (output_active && output_prefetched && output_complete && execution_drained()
+        && transport_idle_wire);
         scheduler.put_done; output_active<=False;done_sent<=True;
 `ifdef IO_PMU_TRACE
         let ticks<-$time;
@@ -712,11 +874,23 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
     Bool auxiliary_inputs_closed=True;
     for(Integer p=0;p<valueOf(NUM_PORTS);p=p+1)
         auxiliary_inputs_closed=auxiliary_inputs_closed && (input_auxiliary_mask[p]==0 || input_auxiliary_ended[p]);
-    rule retire_input (input_active && input_transport_idle_wire && inputDrained()
-        && (input_prefetched ? (queued_io.issued(input_order) && auxiliary_inputs_closed)
-            : (output_active && input_owner==tagged Valid fromMaybe(?,output_id).sid
-                && output_complete && execution_drained() && transport_idle_wire)));
+    rule retire_input (input_active && input_prefetched && input_transport_idle_wire && inputDrained()
+        && queued_io.issued(input_order) && auxiliary_inputs_closed);
         input_scheduler.put_done;input_active<=False;
+    endrule
+    rule retire_non_prefetch (output_active && !output_prefetched && input_active && !input_prefetched
+        && input_owner==tagged Valid fromMaybe(?,output_id).sid
+        && output_complete && execution_drained() && inputDrained()
+        && transport_idle_wire && input_transport_idle_wire);
+        scheduler.put_done; input_scheduler.put_done;
+        output_active<=False; input_active<=False; done_sent<=True;
+        Bit#(MAX_STREAM_IDS_PER_TYPE) npp = non_prefetch_pending[0];
+        npp[output_order] = 0;
+        non_prefetch_pending[0] <= npp;
+`ifdef IO_PMU_TRACE
+        let ticks<-$time;
+        $display("DB_STATE cycle=%0d config=%0d event=output_retired",ticks/10,fromMaybe(?,output_id).sid.id);
+`endif
     endrule
 
     // Ensure block tokens have priority over regular data messages
@@ -777,27 +951,41 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
     endrule
     (* preempts="activate_output_context, (sample_spill_completion, snapshot_credit_wants, attach_out, accept_deq)" *)
     rule activate_output_context (!output_active && transport_idle_wire &&& pending_config matches tagged Valid .cfg
-        &&& (!prefetchIORead(cfg.io1) || (loaded_order.notEmpty && loaded_order.first==zeroExtend(cfg.order_index))));
+        &&& (!prefetchIORead(cfg.io1) || loaded_orders[cfg.order_index]==1));
         Bool prefetched=prefetchIORead(cfg.io1);
-        Bool direct=prefetched && !isValid(cfg.pmu1);
         LocalPortID ring_out=0;
         LocalPortID replay_in=0;
         if(cfg.io1 matches tagged Valid .ic &&& normalizeAddressStreamCfg(ic) matches tagged Valid .c
            &&& c.direction matches tagged Read .r) begin
             ring_out=r.output_idx; replay_in=r.output_idx;
         end
-        if(cfg.pmu1 matches tagged Valid .pc &&& pc matches tagged Tag_Bufferize .b) begin
-            direct=prefetched && b.passthrough;
-            if(direct) ring_out=zeroExtend(b.data_output_idx);
+        Bool pmu_consumes_io=False;
+        Bool pmu_passthrough=False;
+        if(cfg.pmu1 matches tagged Valid .pc) begin
+            case(pc) matches
+                tagged Tag_Bufferize .b: begin
+                    pmu_consumes_io = (zeroExtend(b.data_input_idx) == ring_out);
+                    pmu_passthrough = pmu_consumes_io && b.passthrough;
+                end
+                tagged Tag_Shuffle .s: begin
+                    pmu_consumes_io = (zeroExtend(s.data_input_idx) == ring_out);
+                end
+                default: pmu_consumes_io = False;
+            endcase
         end
+        Bool replay = prefetched && pmu_consumes_io && !pmu_passthrough;
+        Bool skip_pmu_cfg = !isValid(cfg.pmu1) || (prefetched && pmu_passthrough);
+        Bool direct = skip_pmu_cfg;
+        if(prefetched && pmu_passthrough &&& cfg.pmu1 matches tagged Valid (tagged Tag_Bufferize .b))
+            ring_out=zeroExtend(b.data_output_idx);
         output_id<=tagged Valid GlobalPortID{sid:cfg.id,pid:0};
         output_order<=zeroExtend(cfg.order_index);
         output_prefetched<=prefetched;output_shared<=direct;
         shared_output_port<=ring_out;replay_input_port<=replay_in;
         shared_output_closed<=!prefetched;
         execution_io.set_new_config(prefetched ? tagged Invalid : cfg.io1,cfg.id);
-        if(prefetched) pmu1.fifo_context.configure_output(GlobalPortID{sid:cfg.id,pid:zeroExtend(ring_out)},!direct);
-        if(!direct) pmu1.set_new_config(cfg.pmu1);
+        if(prefetched) pmu1.fifo_context.configure_output(GlobalPortID{sid:cfg.id,pid:zeroExtend(ring_out)},replay);
+        pmu1.set_new_config(skip_pmu_cfg ? tagged Invalid : cfg.pmu1);
         mu1.set_new_config(cfg.mu1,cfg.id);mu2.set_new_config(cfg.mu2,cfg.id);mu3.set_new_config(cfg.mu3,cfg.id);
         targets<=cfg.targets;
         Bit#(NUM_PORTS) auxiliary=prefetched ? ioAuxiliaryInputs(cfg) : 0;
@@ -841,15 +1029,20 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
 `ifdef DAM_PHASED_CONFIG
                 if(cfg.io1 matches tagged Valid (tagged Tag_PhasedAddressStream .p)) phase=p.phase;
 `endif
-                UInt#(16) quota=0;
-                if(cfg.pmu1 matches tagged Valid .pc &&& pc matches tagged Tag_Bufferize .b
+                UInt#(16) quota=stream.prefetch_quota;
+                Maybe#(UInt#(16)) ooo_quota=stream.ooo_prefetch_quota;
+                if(quota==0 &&& cfg.pmu1 matches tagged Valid .pc &&& pc matches tagged Tag_Bufferize .b
                    &&& b.passthrough && (b.storage_limit>>16)==32'h8000) begin
                     UInt#(16) limit=truncate(b.storage_limit);
                     if(limit==0 || zeroExtend(limit)>UInt#(32)'(fromInteger(valueOf(FIFO_MAX_ENTRIES))))
                         $fatal(1,"Invalid prefetch quota");
                     if(zeroExtend(limit)<UInt#(32)'(fromInteger(valueOf(FIFO_MAX_ENTRIES)))) quota=limit;
                 end
-                queued_io.write_config(PrefetchDescriptor{order:zeroExtend(cfg.order_index),stream:stream,sid:cfg.id,phase:phase,quota:quota});
+                queued_io.write_config(PrefetchDescriptor{order:zeroExtend(cfg.order_index),stream:stream,sid:cfg.id,phase:phase,quota:quota,ooo_quota:ooo_quota});
+            end else begin
+                Bit#(MAX_STREAM_IDS_PER_TYPE) npp = non_prefetch_pending[1];
+                npp[cfg.order_index] = 1;
+                non_prefetch_pending[1] <= npp;
             end
         end
     endmethod
@@ -863,8 +1056,9 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
     endmethod
     method Bool is_finished() = transport_idle_wire && scheduler.is_finished() && input_scheduler.is_finished()
         && input_transport_idle_wire && done_sent && !output_active && !isValid(pending_config)
-        && io1.all_outputs_end_token_dequeued && !loaded_order.notEmpty
-        && !memory_request_queue.notEmpty && !response_stage.notEmpty;
+        && io1.all_outputs_end_token_dequeued && loaded_orders==0
+        && !memory_request_queue.notEmpty && !response_stage.notEmpty
+        && !pmu1.has_remote_output();
 
     method Action transport_idle(Bool idle);
         transport_idle_wire <= idle;
@@ -884,6 +1078,9 @@ module mkReconfigurableIO_3META_PMU#(Location location, Location memory_location
 
     method Bool offchip_read_credit_wanted();
         return rg_oc_rd_want[0];
+    endmethod
+    method Bit#(2) offchip_read_occ_tier();
+        return rg_oc_rd_tier[0];
     endmethod
     method Bool offchip_write_credit_wanted();
         return rg_oc_wr_want[0];
