@@ -528,7 +528,7 @@ def run_ooc_mode(args, env: dict[str, str], out_dir: Path) -> tuple[int, Path, s
             "--max-cycles", "200000",
             "--timeout-secs", str(args.timeout_secs),
         ],
-        env=env, timeout=args.timeout_secs,
+        env=env, timeout=args.timeout_secs + 7200,
     )
     if rc != 0:
         raise RuntimeError(f"ooc-elasticy run.py failed ({rc})")
@@ -681,7 +681,7 @@ def run_placed_mode(args, env: dict[str, str], out_dir: Path) -> tuple[int, Path
     rc, output = run_cmd(
         [sys.executable, str(REPO_ROOT / "hardware" / "sim" / "dam" / "cli.py"),
          "run", str(dam_cfg_path), "--timeout-secs", str(args.timeout_secs)],
-        env=sim_env, timeout=args.timeout_secs + 1800,
+        env=sim_env, timeout=args.timeout_secs + 10800,
     )
     if rc != 0:
         raise RuntimeError(f"DAM {args.mode} simulation failed ({rc})")

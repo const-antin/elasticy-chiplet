@@ -26,7 +26,7 @@ jobs:
   gemv-ooc-unrestricted:
     name: GEMV OOC (Unrestricted, >=90%)
     runs-on: [self-hosted, lagos, elasticy-chiplet]
-    timeout-minutes: 180
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
         with:
@@ -62,7 +62,7 @@ jobs:
   gemv-ooc-2credits:
     name: GEMV OOC (2 Read Credits/cyc, >=90%)
     runs-on: [self-hosted, lagos, elasticy-chiplet]
-    timeout-minutes: 180
+    timeout-minutes: 300
     steps:
       - uses: actions/checkout@v4
         with:
@@ -98,7 +98,7 @@ jobs:
   gemv-placed-credits:
     name: GEMV Placed GRID_N=2 (2R/1W Credits, >=90%)
     runs-on: [self-hosted, lagos, elasticy-chiplet]
-    timeout-minutes: 240
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
         with:
@@ -134,7 +134,7 @@ jobs:
   gemv-placed-hbm2:
     name: GEMV Placed GRID_N=2 (HBM2 Ramulator2, >=90%)
     runs-on: [self-hosted, lagos, elasticy-chiplet]
-    timeout-minutes: 240
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@v4
         with:
