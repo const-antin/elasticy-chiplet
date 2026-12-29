@@ -147,7 +147,6 @@ jobs:
         run: |
           mkdir -p "$TMPDIR" ci-out/placed-hbm2 \
             /local/ssd/scratch/hossfeld/ci-cache/dam-node-cache \
-            /local/ssd/scratch/hossfeld/ci-cache/ramulator2 \
             /local/ssd/scratch/hossfeld/ci-cache/hbm2-gate \
             hardware/sim/dam/artifacts
           rm -rf hardware/sim/dam/artifacts/node-cache

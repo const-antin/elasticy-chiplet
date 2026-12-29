@@ -133,6 +133,9 @@ class ChipletConfig:
             raise ValueError('--chiplet-dam-grid requires --separate-chiplets (or --design)')
         if self.hierarchical is None and not self.design:
             object.__setattr__(self, 'hierarchical', self.separate)
+        if self.separate and not self.design and self.hierarchical is False:
+            raise ValueError('chiplet designs require hierarchical routing with a COMM node; '
+                             'omit --separate-chiplets for monolithic mode without COMM')
         design, _ = self.resolved_design()   # Validate the fabric before anything is built.
         if self.design:
             object.__setattr__(self, 'separate', design.mode == 'chiplet')
@@ -220,7 +223,7 @@ def add_chiplet_arguments(parser):
                        help='DAM contexts per chiplet (e.g. 2x2 with --separate-chiplets)')
     group.add_argument('--hierarchical', action=argparse.BooleanOptionalAction, default=None,
                        help='Use hierarchical hybrid interconnect with a COMM node per chiplet '
-                            '(default: on for --separate-chiplets)')
+                            '(required for --separate-chiplets; disallowed for monolithic mode)')
 
 
 def resolve_chiplets(args, parser):

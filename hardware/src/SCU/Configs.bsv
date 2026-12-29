@@ -1121,8 +1121,8 @@ typedef struct {
     // target as fast as the output accepts, using the unbounded spill hierarchy only
     // as overflow so it never backpressures its producer (credit-less cross-chip use).
     // storage_limit is ignored except the opt-in encoding 0x8000_NNNN:
-    // NNNN (1..FIFO_MAX_ENTRIES, i.e. 1..8192) caps stored tiles, refunding on data drain. This bounded
-    // mode backpressures instead of overflowing into the spill hierarchy.
+    // NNNN (1..65535) caps stored tiles, refunding on data drain. Without 0x8000_NNNN
+    // (and prefetch_quota == 0), IO prefetching scales unboundedly across physical local + neighbor SRAM.
     // Original stop levels are preserved;
     // repeat/parallel/accum transforms are disabled in this mode.
     // See CrossChipCompilerRequirements.md.

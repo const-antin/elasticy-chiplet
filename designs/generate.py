@@ -63,11 +63,13 @@ def monolithic_partition(n: int, chips_x: int, chips_y: int) -> dict:
     return {'col_widths': cols, 'row_heights': rows}
 
 
-def chiplet_grid(n: int, chips_x: int, chips_y: int, hierarchical: bool = False) -> list[list[str]]:
-    """Replicate the local (2n+1)x(2n+2) tile, IO ring and all."""
+def chiplet_grid(n: int, chips_x: int, chips_y: int, hierarchical: bool = True) -> list[list[str]]:
+    """Replicate the local (2n+1)x(2n+2) tile, IO ring and all, with COMM at (0,0)."""
+    if not hierarchical:
+        raise ValueError('chiplet designs require hierarchical routing with a COMM node; '
+                         'use non-chiplet (monolithic) mode for fabrics without COMM')
     local = monolithic_grid(n, n)
-    if hierarchical:
-        local[0][0] = 'COMM'  # Dedicated collective PSG at top-left (0,0), saving a column.
+    local[0][0] = 'COMM'  # Dedicated collective PSG at top-left (0,0), saving a column.
     w, h = len(local[0]), len(local)
     return [[local[r % h][c % w] for c in range(chips_x * w)] for r in range(chips_y * h)]
 
@@ -82,7 +84,10 @@ def build(mode: str, grid_n: int, chips_x: int, chips_y: int, io_edges=EDGES,
     if grid_n < 1 or chips_x < 1 or chips_y < 1 or dam_x < 1 or dam_y < 1:
         raise SystemExit('grid_n, chip counts, and dam_grid must be positive')
     if hierarchical is None:
-        hierarchical = (mode == 'chiplet' and (dam_x, dam_y) != (1, 1))
+        hierarchical = (mode == 'chiplet')
+    if mode == 'chiplet' and not hierarchical:
+        raise ValueError('chiplet designs require hierarchical routing with a COMM node; '
+                         'use non-chiplet (monolithic) mode for fabrics without COMM')
     if hierarchical and mode != 'chiplet':
         raise ValueError('hierarchical routing requires a chiplet design')
     if (dam_x, dam_y) != (1, 1) and mode != 'chiplet':
@@ -173,7 +178,7 @@ def main() -> None:
                         help='Fabric clock frequency in GHz (default 1.0)')
     parser.add_argument('--hierarchical', action=argparse.BooleanOptionalAction, default=None,
                         help='Add an upper router and dedicated collective COMM PSG per chiplet '
-                             '(default: on for partitioned chiplets)')
+                             '(required for chiplet mode; disallowed for non-chiplet monolithic mode)')
     parser.add_argument('-o', '--output', type=Path, help='write here instead of stdout')
     parser.add_argument('--render', action='store_true', help='also print the tile map')
     args = parser.parse_args()

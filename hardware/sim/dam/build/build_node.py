@@ -172,10 +172,16 @@ def main():
     parser.add_argument('--memory-clients', type=int, default=18)
     args = parser.parse_args()
     lower=None
+    psg_raw = os.environ.get('DAM_PSG_TILES')
+    if psg_raw is not None and psg_raw not in ('0', '1'):
+        parser.error('DAM_PSG_TILES must be 0 or 1')
+    psg_tiles = (psg_raw == '1') if psg_raw is not None else (
+        args.transport_mode == 'hybrid' and not args.cache_memory and not args.l2_node and not args.composed_service
+    )
     if args.composed_lower:
         if args.design or args.cache_memory or args.l2_node or args.composed_service or args.transport_mode!='hybrid':
             parser.error('composed lower needs regular-PMU hybrid transport and its own layout')
-        if os.environ.get('DAM_PSG_TILES')!='1' or os.environ.get('DAM_IO_RAMULATOR')=='1':
+        if not psg_tiles or os.environ.get('DAM_IO_RAMULATOR')=='1':
             parser.error('composed lower requires PSG tiles and the separate memory service')
         lower=json.loads(args.composed_lower.read_text())
         if not 0<lower['credit_clients']<=256 or lower['lanes']>1024:
@@ -239,6 +245,9 @@ def main():
     else:
         width, height = 2*args.grid_n+1, 2*args.grid_n+2
     hierarchical=bool(lower or args.composed_service or (design and design.is_hierarchical()))
+    if design and design.mode == 'chiplet' and not args.l2_node and not hierarchical:
+        parser.error('chiplet designs require hierarchical routing with a COMM node; '
+                     'use non-chiplet (monolithic) mode for fabrics without COMM')
     if hierarchical and not (args.composed_service or lower) and (args.transport_mode != 'hybrid' or design.mode != 'chiplet' or args.l2_node):
         parser.error('hierarchical routing requires a hybrid chiplet fabric')
     partitioned_hier = bool(design and node and not args.l2_node and design.is_partitioned_chiplet() and hierarchical)
@@ -286,7 +295,7 @@ def main():
     inputs = {'boundary_pipeline_latency': args.boundary_pipeline_latency, 'local_memory_read_tiles_per_cycle': local_read_tiles, 'scalar_bits': args.scalar_bits, 'link_mode': args.link_mode, 'cxx': compiler, 'jobs': args.jobs, 'grid_n': args.grid_n, 'opt_level': args.opt_level,
               'protocol_version': PROTOCOL, 'config_bits': config_bits, 'bsc': str(Path(bsc).resolve()),
               'architecture': platform.machine(),
-              'psg_tile_boundaries': os.environ.get('DAM_PSG_TILES') == '1',
+              'psg_tile_boundaries': psg_tiles,
               'native_tail_o0': os.environ.get('DAM_CXX_TAIL_O0') == '1',
               'transport_mode': int(args.transport_mode == 'hybrid'),
               'grid_x': args.grid_x, 'grid_y': args.grid_y,
@@ -547,11 +556,15 @@ def main():
     else:
         source = ROOT / 'NodeWorker.bsv'
         top = 'mkDamNode'
-    if os.environ.get('DAM_PSG_TILES') == '1':
+    if psg_tiles:
         common += ['-D', 'HYBRID_PSG_TILES']
     if os.environ.get('DAM_BSC_PROFILE'):
         common += ['-verbose', '-show-stats']
-    if os.environ.get('DAM_PARALLEL_BSV') == '1':
+    par_bsv_raw = os.environ.get('DAM_PARALLEL_BSV')
+    if par_bsv_raw is not None and par_bsv_raw not in ('0', '1'):
+        parser.error('DAM_PARALLEL_BSV must be 0 or 1')
+    parallel_bsv = (par_bsv_raw == '1') if par_bsv_raw is not None else (args.jobs > 1)
+    if parallel_bsv:
         # Reuse make lightning's preprocessor-aware package dependency graph.
         # Each package owns its .bo and synthesized .ba outputs; dependencies
         # finish before consumers start. Keep the DAM hardware/compiler flags.

@@ -422,3 +422,75 @@ fn operator_dfsim_strips_token_self_loop_for_retile_transpose_bufferize() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn shuffle_unpacked_1x2048_without_retile_boundary_scales_rank_by_2() {
+    let c_x = ChannelID::new();
+    let c_split = ChannelID::new();
+    let c_idx = ChannelID::new();
+    let c_sh_out = ChannelID::new();
+    let c_sh_idx_out = ChannelID::new();
+
+    let rd_x = nodes::AddressReader::new_with_tile_size(
+        c_x,
+        0,
+        [SymTileDim::Static(16), SymTileDim::Static(2048)],
+        vec![SymTileDim::Static(1), SymTileDim::Static(1)],
+        vec![SymTileDim::Static(1)],
+        vec![SymTileDim::Static(1)],
+        false,
+        Scalar::FP32(0.0),
+    );
+    let split = nodes::RetileStreamify::new_with_tile_size(
+        c_x,
+        c_split,
+        true,
+        None,
+        [SymTileDim::Static(1), SymTileDim::Static(2048)],
+    );
+    let sg = nodes::SelectGen::new_with_tile_size(
+        c_idx,
+        1,
+        [SymTileDim::Static(1), SymTileDim::Static(1)],
+        vec![SymTileDim::Static(16)],
+        true,
+    );
+    let sh = nodes::Shuffle::new(
+        c_split,
+        c_idx,
+        c_sh_out,
+        c_sh_idx_out,
+        1,
+        60,
+        [SymTileDim::Static(1), SymTileDim::Static(2048)],
+    );
+    let pr_data = nodes::Printer::new_with_tile_size(
+        c_sh_out,
+        [SymTileDim::Static(1), SymTileDim::Static(2048)],
+    );
+    let pr_idx = nodes::Printer::new_with_tile_size(
+        c_sh_idx_out,
+        [SymTileDim::Static(1), SymTileDim::Static(1)],
+    );
+
+    let lowered = Downtiler::downtile(
+        vec![
+            Box::new(rd_x),
+            Box::new(split),
+            Box::new(sg),
+            Box::new(sh),
+            Box::new(pr_data),
+            Box::new(pr_idx),
+        ],
+        16,
+    );
+
+    assert!(lowered.iter().all(|n| !n.as_any().is::<nodes::RetileReblock>()));
+    assert!(lowered.iter().all(|n| !n.as_any().is::<nodes::RetileUnblock>()));
+    let sh_low = lowered
+        .iter()
+        .find_map(|n| n.as_any().downcast_ref::<nodes::Shuffle>())
+        .expect("expected lowered Shuffle");
+    assert_eq!(sh_low.rank, 3);
+    assert_eq!(sh_low.logical_rank, 1);
+}

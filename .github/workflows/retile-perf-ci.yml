@@ -2,9 +2,6 @@ name: RetileTranspose PMU Performance & Correctness CI
 
 on:
   pull_request:
-    branches:
-      - chiplet-main
-      - main
   push:
     branches:
       - chiplet-main
@@ -53,6 +50,19 @@ jobs:
             TOPMODULE=mkPMUMoEAblationTest \
             BSC_DEFS="-D SIM_SCALAR_BITS=4" | tee ci-out/retile-perf/moe_ablation.log
           grep -q "PASS MOE_ABLATION" ci-out/retile-perf/moe_ablation.log
+      - name: Run Multi-Hop Donor Chained Read & Unbounded Barbell OoO Tests
+        run: |
+          set -euo pipefail
+          make -C hardware b_compile_mono b_link b_sim \
+            TOPFILE=test/SMU/PMUDonorChainedReadPerfTest.bsv \
+            TOPMODULE=mkPMUDonorChainedReadPerfTest \
+            BSC_DEFS="-D SIM_SCALAR_BITS=4" | tee ci-out/retile-perf/donor_chained_read.log
+          grep -q "PASS PMUDonorChainedReadPerfTest" ci-out/retile-perf/donor_chained_read.log
+          make -C hardware b_compile_mono b_link b_sim \
+            TOPFILE=test/SMU/PMUUnboundedBarbellOoOTest.bsv \
+            TOPMODULE=mkPMUUnboundedBarbellOoOTest \
+            BSC_DEFS="-D SIM_SCALAR_BITS=4" | tee ci-out/retile-perf/unbounded_barbell_ooo.log
+          grep -q "PASS PMUUnboundedBarbellOoOTest" ci-out/retile-perf/unbounded_barbell_ooo.log
       - name: Generate Retiling Performance Plots & Metrics JSON
         if: always()
         run: |

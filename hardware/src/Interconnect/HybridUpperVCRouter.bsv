@@ -258,7 +258,7 @@ module mkHybridUpperVCRouterCore#(Location initial_location)(HybridUpperVCRouter
                                  destination[o - valueOf(HybridMeshPorts)] == 1;
                 eligible_head[o][i] <= isValid(head) && executable && stream_ready;
                 Bool routed = o < valueOf(HybridMeshPorts) ? route == unpack(fromInteger(o)) :
-                    route == HLocal && f.key.target_port.pid == fromInteger(o-valueOf(HybridMeshPorts));
+                    route == HLocal && (zeroExtend(f.key.target_port.pid) == UInt#(8)'(fromInteger(o-valueOf(HybridMeshPorts))));
                 frontier_head[o][i] <= isValid(head) && routed && f.private_mode && !isValid(route_cache[i]) &&
                     (o>=valueOf(HybridMeshPorts) || !isValid(stream_links[o].free_private));
             endrule
@@ -511,8 +511,11 @@ endfunction
 
 // The implementation parameter is elaboration-time only. The two synthesized
 // wrappers below expose identical ports; runtime relocation never selects FIFO
-// types. Alternate them across every direct mesh link, including cell seams.
-module mkHybridVCRouterCoreImpl#(Bool bypassInputs, Location initial_location)(HybridUpperVCRouterCore);
+// types. Alternate mkPipelineFIFOF (twoSlotInputs=False) and 2-entry mkFIFOF
+// (twoSlotInputs=True) across every direct mesh link, including cell seams,
+// breaking forward bypass paths at every router while keeping 1 flit/cycle
+// throughput and registered readiness on mkFIFOF nodes.
+module mkHybridVCRouterCoreImpl#(Bool twoSlotInputs, Location initial_location)(HybridUpperVCRouterCore);
     Reg#(Maybe#(Location)) relocated <- mkConfigReg(tagged Invalid);
     Location location=fromMaybe(initial_location,relocated);
     staticAssert(valueOf(HybridPrivateVCs) > 0 && valueOf(HybridE2EVCs) > 0,
@@ -520,8 +523,9 @@ module mkHybridVCRouterCoreImpl#(Bool bypassInputs, Location initial_location)(H
     staticAssert(valueOf(HybridVCDepth) == 1 &&
                  valueOf(HybridVCDepth) * valueOf(HybridDataVCs) == valueOf(HybridDirectionSlots),
                  "Hybrid router requires one elastic slot per VC");
+    Integer bank_depth = twoSlotInputs ? 2 : valueOf(HybridVCDepth);
     Vector#(HybridMeshPorts, Vector#(HybridDataVCs, FIFOF#(HybridDataFlit))) banks;
-    if (bypassInputs) banks <- replicateM(replicateM(mkBypassFIFOF));
+    if (twoSlotInputs) banks <- replicateM(replicateM(mkFIFOF));
     else banks <- replicateM(replicateM(mkPipelineFIFOF));
     Vector#(12, FIFOF#(HybridDataFlit)) injection <- replicateM(mkPipelineFIFOF);
     Vector#(HybridMeshPorts, Vector#(HybridPrivateVCs, Reg#(Maybe#(HybridBinding)))) bindings <-
@@ -531,9 +535,9 @@ module mkHybridVCRouterCoreImpl#(Bool bypassInputs, Location initial_location)(H
     Vector#(HybridMeshPorts, RWire#(HybridDataFlit)) incoming <- replicateM(mkRWire);
     Vector#(HybridMeshPorts, RWire#(HybridVCID)) reservations <- replicateM(mkRWire);
     Vector#(HybridMeshPorts, Wire#(Bool)) reserved_arrival <- replicateM(mkDWire(False));
-    Vector#(HybridMeshPorts, Vector#(HybridDataVCs, Reg#(UInt#(TLog#(TAdd#(HybridVCDepth, 1)))))) used_slots <-
+    Vector#(HybridMeshPorts, Vector#(HybridDataVCs, Reg#(UInt#(TLog#(TAdd#(TMax#(HybridVCDepth, 2), 1)))))) used_slots <-
         replicateM(replicateM(mkReg(0)));
-    Vector#(HybridMeshPorts, Vector#(HybridDataVCs, Reg#(UInt#(TLog#(TAdd#(HybridVCDepth, 1)))))) promised_slots <-
+    Vector#(HybridMeshPorts, Vector#(HybridDataVCs, Reg#(UInt#(TLog#(TAdd#(TMax#(HybridVCDepth, 2), 1)))))) promised_slots <-
         replicateM(replicateM(mkReg(0)));
     Vector#(HybridMeshPorts, Vector#(HybridDataVCs, PulseWire)) enqueued <- replicateM(replicateM(mkPulseWire));
     Vector#(HybridMeshPorts, Vector#(HybridDataVCs, PulseWire)) dequeued <- replicateM(replicateM(mkPulseWire));
@@ -557,8 +561,7 @@ module mkHybridVCRouterCoreImpl#(Bool bypassInputs, Location initial_location)(H
             // Snapshot occupancy before enqueue: a direct notEmpty read in
             // set_binding creates an enqueue/binding-read scheduling cycle.
             rule snapshot_occupancy;
-                // Bypass notEmpty includes a current-cycle arrival. Ownership
-                // checks need pre-enqueue occupancy and separately test arrival.
+                // Ownership checks need pre-enqueue occupancy and separately test arrival.
                 occupied[d][v] <= used_slots[d][v] != 0;
             endrule
         end
@@ -593,7 +596,7 @@ module mkHybridVCRouterCoreImpl#(Bool bypassInputs, Location initial_location)(H
                     reserve_now = vc == fromInteger(v);
                 Bool consume_promise = enqueued[d][v] && reserved_arrival[d];
                 UInt#(32) total = zeroExtend(used_slots[d][v]) + zeroExtend(promised_slots[d][v]);
-                if ((reserve_now && total >= fromInteger(valueOf(HybridVCDepth)) && (bypassInputs || !dequeued[d][v])) ||
+                if ((reserve_now && total >= fromInteger(bank_depth) && (twoSlotInputs || !dequeued[d][v])) ||
                     (consume_promise && promised_slots[d][v] == 0 && !reserve_now)) begin
                     $display("FATAL hybrid boundary reservation violation direction=%0d vc=%0d", d, v);
                     $finish(1);
@@ -667,7 +670,7 @@ module mkHybridVCRouterCoreImpl#(Bool bypassInputs, Location initial_location)(H
                         let owner = destination_identity[lp];
                         Bool owns = !isValid(owner) || owner == tagged Valid hybridConnectionID(f.key);
                         Bool ready = f.kind==HData ? destination[lp]==1 : marker_destination[lp]==1;
-                        executable = route==HLocal && f.key.target_port.pid==fromInteger(lp) && owns && ready;
+                        executable = route==HLocal && (zeroExtend(f.key.target_port.pid)==UInt#(8)'(fromInteger(lp))) && owns && ready;
                     end
                 end
                 Bool elig_i = isValid(head) && executable;
@@ -704,8 +707,8 @@ module mkHybridVCRouterCoreImpl#(Bool bypassInputs, Location initial_location)(H
                 for (Integer v = 0; v < valueOf(HybridDataVCs); v = v + 1) begin
                     UInt#(32) total = zeroExtend(used_slots[d][v]) + zeroExtend(promised_slots[d][v]);
                     mask[v] = pack(banks[d][v].notFull &&
-                        (total < fromInteger(valueOf(HybridVCDepth)) ||
-                         (!bypassInputs && total == fromInteger(valueOf(HybridVCDepth)) && dequeued[d][v])));
+                        (total < fromInteger(bank_depth) ||
+                         (!twoSlotInputs && total == fromInteger(bank_depth) && dequeued[d][v])));
                 end
                 return mask;
             endmethod
@@ -716,8 +719,8 @@ module mkHybridVCRouterCoreImpl#(Bool bypassInputs, Location initial_location)(H
                 Bit#(HybridDataVCs) mask = 0;
                 for (Integer v = 0; v < valueOf(HybridDataVCs); v = v + 1) begin
                     UInt#(32) total = zeroExtend(used_slots[d][v]) + zeroExtend(promised_slots[d][v]);
-                    mask[v] = pack(total < fromInteger(valueOf(HybridVCDepth)) ||
-                        (!bypassInputs && total == fromInteger(valueOf(HybridVCDepth)) && dequeued[d][v]));
+                    mask[v] = pack(total < fromInteger(bank_depth) ||
+                        (!twoSlotInputs && total == fromInteger(bank_depth) && dequeued[d][v]));
                 end
                 return mask;
             endmethod
