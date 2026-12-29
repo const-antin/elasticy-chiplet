@@ -398,8 +398,17 @@ module mkPMUSpillMeshRouter#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
     endrule
 
     // ========================================================================
-    // Rule 2: Hole-Aware XY Dealloc Router (surplus leases + client + transit)
+    // Rule 2: Hole-Aware XY Dealloc Router (transit-first, ready-aware, 0 HoL)
     // ========================================================================
+    function Bool canRouteDealloc(PMUDeallocMsg m);
+        if (m.hdr.target_x == px && m.hdr.target_y == py)
+            return dnr_dealloc_q.notFull;
+        else if (routingDirection(px, py, m.hdr.target_x, m.hdr.target_y) matches tagged Valid .dd)
+            return fifo_out_dealloc[pack(dd)].notFull;
+        else
+            return True;
+    endfunction
+
     rule route_dealloc (surplus_dealloc_q.notEmpty || cli_dealloc_q.notEmpty
                         || fifo_in_dealloc[0].notEmpty || fifo_in_dealloc[1].notEmpty
                         || fifo_in_dealloc[2].notEmpty || fifo_in_dealloc[3].notEmpty);
@@ -407,23 +416,32 @@ module mkPMUSpillMeshRouter#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
         Bit#(3) src_tag = 0; // 1 = surplus, 2 = client, 4+d = in_dealloc[d]
         PMUDeallocMsg dmsg = ?;
 
-        if (surplus_dealloc_q.notEmpty) begin
-            VPReference vr = surplus_dealloc_q.first;
-            dmsg     = msgDealloc(px, py, vr, vr.x, vr.y);
-            have_pkt = True;
-            src_tag  = 3'd1;
-        end else if (cli_dealloc_q.notEmpty) begin
-            dmsg     = unpack(cli_dealloc_q.first);
-            have_pkt = True;
-            src_tag  = 3'd2;
-        end else begin
-            for (Integer k = 0; k < valueOf(NUM_DIRS); k = k + 1) begin
-                Bit#(2) d = rg_dealloc_rr + fromInteger(k);
-                if (!have_pkt && fifo_in_dealloc[d].notEmpty) begin
-                    dmsg     = unpack(fifo_in_dealloc[d].first);
+        for (Integer k = 0; k < valueOf(NUM_DIRS); k = k + 1) begin
+            Bit#(2) d = rg_dealloc_rr + fromInteger(k);
+            if (!have_pkt && fifo_in_dealloc[d].notEmpty) begin
+                PMUDeallocMsg cand = unpack(fifo_in_dealloc[d].first);
+                if (canRouteDealloc(cand)) begin
+                    dmsg     = cand;
                     have_pkt = True;
                     src_tag  = 3'd4 | zeroExtend(d);
                 end
+            end
+        end
+        if (!have_pkt && surplus_dealloc_q.notEmpty) begin
+            VPReference vr = surplus_dealloc_q.first;
+            PMUDeallocMsg cand = msgDealloc(px, py, vr, vr.x, vr.y);
+            if (canRouteDealloc(cand)) begin
+                dmsg     = cand;
+                have_pkt = True;
+                src_tag  = 3'd1;
+            end
+        end
+        if (!have_pkt && cli_dealloc_q.notEmpty) begin
+            PMUDeallocMsg cand = unpack(cli_dealloc_q.first);
+            if (canRouteDealloc(cand)) begin
+                dmsg     = cand;
+                have_pkt = True;
+                src_tag  = 3'd2;
             end
         end
 
@@ -458,8 +476,17 @@ module mkPMUSpillMeshRouter#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
     endrule
 
     // ========================================================================
-    // Rule 3: Hole-Aware XY ReqData Router (client + transit + local donor)
+    // Rule 3: Hole-Aware XY ReqData Router (transit-first, ready-aware, 0 HoL)
     // ========================================================================
+    function Bool canRouteReqData(PMUReqDataMsg m);
+        if (m.hdr.target_x == px && m.hdr.target_y == py)
+            return dnr_req_data_q.notFull;
+        else if (routingDirection(px, py, m.hdr.target_x, m.hdr.target_y) matches tagged Valid .dd)
+            return fifo_out_req_data[pack(dd)].notFull;
+        else
+            return True;
+    endfunction
+
     rule route_req_data (cli_req_data_q.notEmpty
                          || fifo_in_req_data[0].notEmpty || fifo_in_req_data[1].notEmpty
                          || fifo_in_req_data[2].notEmpty || fifo_in_req_data[3].notEmpty);
@@ -468,19 +495,24 @@ module mkPMUSpillMeshRouter#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
         Bit#(2) in_d  = 0;
         PMUReqDataMsg rmsg = ?;
 
-        if (cli_req_data_q.notEmpty) begin
-            rmsg     = unpack(cli_req_data_q.first);
-            have_pkt = True;
-            from_cli = True;
-        end else begin
-            for (Integer k = 0; k < valueOf(NUM_DIRS); k = k + 1) begin
-                Bit#(2) d = rg_req_data_rr + fromInteger(k);
-                if (!have_pkt && fifo_in_req_data[d].notEmpty) begin
-                    rmsg     = unpack(fifo_in_req_data[d].first);
+        for (Integer k = 0; k < valueOf(NUM_DIRS); k = k + 1) begin
+            Bit#(2) d = rg_req_data_rr + fromInteger(k);
+            if (!have_pkt && fifo_in_req_data[d].notEmpty) begin
+                PMUReqDataMsg cand = unpack(fifo_in_req_data[d].first);
+                if (canRouteReqData(cand)) begin
+                    rmsg     = cand;
                     have_pkt = True;
                     from_cli = False;
                     in_d     = d;
                 end
+            end
+        end
+        if (!have_pkt && cli_req_data_q.notEmpty) begin
+            PMUReqDataMsg cand = unpack(cli_req_data_q.first);
+            if (canRouteReqData(cand)) begin
+                rmsg     = cand;
+                have_pkt = True;
+                from_cli = True;
             end
         end
 
@@ -512,8 +544,17 @@ module mkPMUSpillMeshRouter#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
     endrule
 
     // ========================================================================
-    // Rule 4: Hole-Aware XY Upd Router (cross-page link updates)
+    // Rule 4: Hole-Aware XY Upd Router (transit-first, ready-aware, 0 HoL)
     // ========================================================================
+    function Bool canRouteUpd(PMUUpdMsg m);
+        if (m.hdr.target_x == px && m.hdr.target_y == py)
+            return local_upd_noc_q.notFull;
+        else if (routingDirection(px, py, m.hdr.target_x, m.hdr.target_y) matches tagged Valid .dd)
+            return fifo_out_upd[pack(dd)].notFull;
+        else
+            return True;
+    endfunction
+
     rule route_upd (cli_upd_q.notEmpty
                     || fifo_in_upd[0].notEmpty || fifo_in_upd[1].notEmpty
                     || fifo_in_upd[2].notEmpty || fifo_in_upd[3].notEmpty);
@@ -522,19 +563,24 @@ module mkPMUSpillMeshRouter#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
         Bit#(2) in_d  = 0;
         PMUUpdMsg umsg = ?;
 
-        if (cli_upd_q.notEmpty) begin
-            umsg     = unpack(cli_upd_q.first);
-            have_pkt = True;
-            from_cli = True;
-        end else begin
-            for (Integer k = 0; k < valueOf(NUM_DIRS); k = k + 1) begin
-                Bit#(2) d = rg_upd_rr + fromInteger(k);
-                if (!have_pkt && fifo_in_upd[d].notEmpty) begin
-                    umsg     = unpack(fifo_in_upd[d].first);
+        for (Integer k = 0; k < valueOf(NUM_DIRS); k = k + 1) begin
+            Bit#(2) d = rg_upd_rr + fromInteger(k);
+            if (!have_pkt && fifo_in_upd[d].notEmpty) begin
+                PMUUpdMsg cand = unpack(fifo_in_upd[d].first);
+                if (canRouteUpd(cand)) begin
+                    umsg     = cand;
                     have_pkt = True;
                     from_cli = False;
                     in_d     = d;
                 end
+            end
+        end
+        if (!have_pkt && cli_upd_q.notEmpty) begin
+            PMUUpdMsg cand = unpack(cli_upd_q.first);
+            if (canRouteUpd(cand)) begin
+                umsg     = cand;
+                have_pkt = True;
+                from_cli = True;
             end
         end
 
@@ -572,8 +618,17 @@ module mkPMUSpillMeshRouter#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
     endrule
 
     // ========================================================================
-    // Rule 5: Hole-Aware XY AccumAck Router (donor + NoC + directional mesh)
+    // Rule 5: Hole-Aware XY AccumAck Router (transit-first, ready-aware, 0 HoL)
     // ========================================================================
+    function Bool canRouteAccumAck(PMUAccumCompletion m);
+        if (m.target_x == px && m.target_y == py)
+            return cli_accum_ack_q.notFull;
+        else if (routingDirection(px, py, m.target_x, m.target_y) matches tagged Valid .dd)
+            return fifo_out_accum_ack[pack(dd)].notFull;
+        else
+            return True;
+    endfunction
+
     rule route_accum_ack (dnr_accum_ack_q.notEmpty || noc_accum_ack_q.notEmpty
                           || fifo_in_accum_ack[0].notEmpty || fifo_in_accum_ack[1].notEmpty
                           || fifo_in_accum_ack[2].notEmpty || fifo_in_accum_ack[3].notEmpty);
@@ -581,22 +636,31 @@ module mkPMUSpillMeshRouter#(PMUCoord px_loc, PMUCoord py_loc, Bit#(NUM_DIRS) nb
         Bit#(3) src_tag = 0; // 1 = dnr_accum_ack_q, 2 = noc_accum_ack_q, 4+d = in_accum_ack[d]
         PMUAccumCompletion cmsg = ?;
 
-        if (dnr_accum_ack_q.notEmpty) begin
-            cmsg     = unpack(dnr_accum_ack_q.first);
-            have_pkt = True;
-            src_tag  = 3'd1;
-        end else if (noc_accum_ack_q.notEmpty) begin
-            cmsg     = unpack(noc_accum_ack_q.first);
-            have_pkt = True;
-            src_tag  = 3'd2;
-        end else begin
-            for (Integer k = 0; k < valueOf(NUM_DIRS); k = k + 1) begin
-                Bit#(2) d = rg_accum_ack_rr + fromInteger(k);
-                if (!have_pkt && fifo_in_accum_ack[d].notEmpty) begin
-                    cmsg     = unpack(fifo_in_accum_ack[d].first);
+        for (Integer k = 0; k < valueOf(NUM_DIRS); k = k + 1) begin
+            Bit#(2) d = rg_accum_ack_rr + fromInteger(k);
+            if (!have_pkt && fifo_in_accum_ack[d].notEmpty) begin
+                PMUAccumCompletion cand = unpack(fifo_in_accum_ack[d].first);
+                if (canRouteAccumAck(cand)) begin
+                    cmsg     = cand;
                     have_pkt = True;
                     src_tag  = 3'd4 | zeroExtend(d);
                 end
+            end
+        end
+        if (!have_pkt && dnr_accum_ack_q.notEmpty) begin
+            PMUAccumCompletion cand = unpack(dnr_accum_ack_q.first);
+            if (canRouteAccumAck(cand)) begin
+                cmsg     = cand;
+                have_pkt = True;
+                src_tag  = 3'd1;
+            end
+        end
+        if (!have_pkt && noc_accum_ack_q.notEmpty) begin
+            PMUAccumCompletion cand = unpack(noc_accum_ack_q.first);
+            if (canRouteAccumAck(cand)) begin
+                cmsg     = cand;
+                have_pkt = True;
+                src_tag  = 3'd2;
             end
         end
 
