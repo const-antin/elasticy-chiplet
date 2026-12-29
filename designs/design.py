@@ -468,7 +468,7 @@ class Design:
     def uses_external_offchip_pool(self, node: Node | None = None) -> bool:
         """True when off-chip credits are arbitrated across >1 DAM nodes per chip."""
         if self.mode == 'non-chiplet':
-            return True
+            return len(self.nodes()) > 1
         if node is not None:
             return len(self.chiplet_nodes(self.chiplet_of(node))) > 1
         return self.is_partitioned_chiplet()
