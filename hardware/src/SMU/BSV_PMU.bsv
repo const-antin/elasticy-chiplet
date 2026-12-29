@@ -278,7 +278,9 @@ typedef struct {
 
 typedef struct {
     ModeRetireEntry entry;
-    Bool            matches_last_stored;
+    PageSlotId      slot;
+    Bool            check_slot_last;
+    Bool            is_par_last;
     Bool            rt2d_batch_done;
 } TopRetireItem deriving (Bits, Eq, FShow);
 
@@ -462,6 +464,8 @@ module mkBSV_PMU#(
     PulseWire                                   pw_clr_token_et       <- mkPulseWire;
     PulseWire                                   pw_clr_et_all         <- mkPulseWire;
     PulseWire                                   pw_last_retired_now   <- mkPulseWire;
+    PulseWire                                   pw_new_store_now      <- mkPulseWire;
+    PulseWire                                   pw_close_end_now      <- mkPulseWire;
     PulseWire                                   pw_set_tok_closed     <- mkPulseWire;
 
     FIFOF#(PMUTokenDescriptor)                  norm_store_tok_q      <- mkUGSizedFIFOF(4);
@@ -720,12 +724,14 @@ module mkBSV_PMU#(
     (* fire_when_enabled, no_implicit_conditions *)
     rule canon_et_latches (pw_clr_et_all || pw_set_data_et || pw_clr_data_et
                            || pw_set_token_et || pw_clr_token_et
-                           || pw_set_rt_eos || pw_clr_rt_eos || pw_set_tok_closed);
+                           || pw_set_rt_eos || pw_clr_rt_eos || pw_set_tok_closed
+                           || pw_new_store_now || pw_last_retired_now);
         if (pw_clr_et_all) begin
-            rg_data_et_pending   <= False;
-            rg_token_et_pending  <= False;
-            rg_rt_eos_pending    <= False;
-            rg_tok_stream_closed <= False;
+            rg_data_et_pending    <= False;
+            rg_token_et_pending   <= False;
+            rg_rt_eos_pending     <= False;
+            rg_tok_stream_closed  <= False;
+            rg_last_store_retired <= False;
         end else begin
             if (pw_set_data_et)       rg_data_et_pending <= True;
             else if (pw_clr_data_et)  rg_data_et_pending <= False;
@@ -737,6 +743,9 @@ module mkBSV_PMU#(
             else if (pw_clr_rt_eos)   rg_rt_eos_pending  <= False;
 
             if (pw_set_tok_closed)    rg_tok_stream_closed <= True;
+
+            if (pw_new_store_now)         rg_last_store_retired <= False;
+            else if (pw_last_retired_now) rg_last_store_retired <= True;
         end
     endrule
 
@@ -1075,7 +1084,6 @@ module mkBSV_PMU#(
             rg_rt1d_spilled       <= False;
             pw_rob_clear.send();
             rg_last_stored_slot   <= tagged Invalid;
-            rg_last_store_retired <= False;
             pw_clr_et_all.send();
             norm_store_tok_q.clear();
             par_store_tok_q.clear();
@@ -1511,11 +1519,12 @@ module mkBSV_PMU#(
                         end else begin
                             if (!rg_mode_cfg.passthrough)
                                 pw_set_token_et.send();
+                            if (!plan.emit_token)
+                                pw_close_end_now.send();
                             if (rg_mode_cfg.shuffle_enabled
                                 || (!plan.emit_token
                                     && (!isValid(rg_last_stored_slot)
-                                        || rg_last_store_retired
-                                        || pw_last_retired_now))) begin
+                                        || rg_last_store_retired))) begin
                                 pw_set_data_et.send();
                             end
                         end
@@ -1604,7 +1613,7 @@ module mkBSV_PMU#(
 
                         wag.commit_step(cm_bits, eff_slot, nxt_acc);
                         rg_last_stored_slot   <= tagged Valid eff_slot;
-                        rg_last_store_retired <= False;
+                        pw_new_store_now.send();
 
                         // Note: Tag_EndToken force-drain step 1 does NOT consume Tag_EndToken yet!
                         Bool consume_input = is_data_tile;
@@ -1723,7 +1732,7 @@ module mkBSV_PMU#(
 
                             rg_last_data_gid      <= cm.id;
                             rg_last_stored_slot   <= tagged Valid target_slot;
-                            rg_last_store_retired <= False;
+                            pw_new_store_now.send();
                             wag.commit_step(cm_bits, target_slot, tagged Invalid);
 
                             // Multi-hot fanout only accepts data_in once the final bucket commits!
@@ -1852,7 +1861,7 @@ module mkBSV_PMU#(
 
                             rg_last_data_gid      <= cm.id;
                             rg_last_stored_slot   <= tagged Valid target_slot;
-                            rg_last_store_retired <= False;
+                            pw_new_store_now.send();
                             wag.commit_step(cm_bits, target_slot, tagged Invalid);
 
                             if (from_replay) begin
@@ -1947,7 +1956,9 @@ module mkBSV_PMU#(
                     shuffle_bucket_done: False,
                     is_et_last: meta.is_et_last
                 },
-                matches_last_stored: False,
+                slot: meta.slot,
+                check_slot_last: False,
+                is_par_last: False,
                 rt2d_batch_done: False
             });
         end else begin
@@ -1974,7 +1985,9 @@ module mkBSV_PMU#(
                     shuffle_bucket_done: False,
                     is_et_last: False
                 },
-                matches_last_stored: False,
+                slot: meta.slot,
+                check_slot_last: False,
+                is_par_last: False,
                 rt2d_batch_done: rg_rt_use_mem_stage && meta.free_vp
             });
         end
@@ -2073,8 +2086,6 @@ module mkBSV_PMU#(
     rule commit_mode_data_out_ack (rg_mode_cfg.active && !rg_rt_active && (pw_data_out_ack || pw_auto_retire_pt_res));
         if (pw_auto_retire_pt_res) begin
             ModeRobMeta meta = rob_meta_rf.sub(rg_rob_head);
-            Bool match_last = !meta.par_read && meta.free_vp
-                              && (rg_last_stored_slot == tagged Valid meta.slot);
             pw_rob_deq.send();
             w_retire_enq.wset(TopRetireItem {
                 entry: ModeRetireEntry {
@@ -2083,15 +2094,15 @@ module mkBSV_PMU#(
                     head_idx: 1, // bit0=1 -> pt_resolve needs explicit free_mode_page
                     matrix_done: False,
                     shuffle_bucket_done: False,
-                    is_et_last: meta.is_et_last || (match_last && wag.data_stream_closed())
+                    is_et_last: meta.is_et_last
                 },
-                matches_last_stored: match_last,
+                slot: meta.slot,
+                check_slot_last: !meta.par_read && meta.free_vp,
+                is_par_last: False,
                 rt2d_batch_done: False
             });
         end else if (w_data_out_kind == 1) begin
             ModeRobMeta meta = rob_meta_rf.sub(rg_rob_head);
-            Bool match_last = !meta.par_read && meta.free_vp
-                              && (rg_last_stored_slot == tagged Valid meta.slot);
             if (!rob_head_is_zero)
                 vsc.portMode.mode_resp_ack(rg_rob_head);
             pw_rob_deq.send();
@@ -2104,9 +2115,11 @@ module mkBSV_PMU#(
                     shuffle_bucket_done: meta.shuffle_bucket_done,
                     is_et_last: meta.par_read
                         ? (meta.matrix_done && wag.data_stream_closed())
-                        : (meta.is_et_last || (match_last && wag.data_stream_closed()))
+                        : meta.is_et_last
                 },
-                matches_last_stored: meta.par_read ? meta.matrix_done : match_last,
+                slot: meta.slot,
+                check_slot_last: !meta.par_read && meta.free_vp,
+                is_par_last: meta.par_read && meta.matrix_done,
                 rt2d_batch_done: False
             });
         end else if (w_data_out_kind == 2) begin
@@ -2157,12 +2170,15 @@ module mkBSV_PMU#(
                 rg_top_shuf_draining <= False;
         end
 
-        if (item.matches_last_stored) begin
-            rg_last_store_retired <= True;
+        Bool still_last_stored = item.is_par_last
+            || (item.check_slot_last && !pw_new_store_now
+                && (rg_last_stored_slot == tagged Valid item.slot));
+        if (still_last_stored) begin
             pw_last_retired_now.send();
         end
 
-        if (ret.is_et_last || (item.matches_last_stored && wag.data_stream_closed())) begin
+        if (ret.is_et_last
+            || (still_last_stored && (wag.data_stream_closed() || pw_close_end_now))) begin
             pw_set_data_et.send();
         end
     endrule
