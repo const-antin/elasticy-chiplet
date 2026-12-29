@@ -164,6 +164,13 @@ def run_cmd(cmd: list[str], *, env: dict[str, str], timeout: int, cwd: Path = RE
 
 def ensure_pnr_binary(env: dict[str, str]) -> Path:
     target_dir = Path(env["CARGO_TARGET_DIR"]) if env.get("CARGO_TARGET_DIR") else (REPO_ROOT / "compiler" / "target")
+    # Touch step_perf_ir .proto files so compiler/build.rs always regenerates
+    # OUT_DIR/step_perf_ir.rs for this checkout even when CARGO_TARGET_DIR is
+    # shared across runners/branches with different submodule revisions.
+    proto_dir = REPO_ROOT / "compiler" / "step_perf_ir" / "proto"
+    if proto_dir.is_dir():
+        for proto in proto_dir.glob("*.proto"):
+            proto.touch()
     # Always run cargo build (incremental when up-to-date) because CARGO_TARGET_DIR
     # is shared across branches on self-hosted runners; reusing a stale pnr built
     # from another branch can emit BSV configs incompatible with this checkout.

@@ -128,6 +128,21 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
 
     /****** Internal Units ******/
     let io1 <- mkReconfigurableIOUnit(internal_fifos[0], internal_fifos[1], id, 0);
+`ifdef RAMULATOR_IO
+    // Decouple external Ramulator request/response ports from the internal
+    // mkPipelineFIFOF datapath so mkIOReadMemory's issue/respond rules do not
+    // form a combsched cycle with output_handshakes across mkDamNode.
+    FIFOF#(AddressRequest) mem_req_q <- mkFIFOF;
+    FIFOF#(Tile) mem_resp_q <- mkFIFOF;
+    rule forward_mem_req;
+        let req <- io1.request.get;
+        mem_req_q.enq(req);
+    endrule
+    rule forward_mem_resp;
+        io1.response.put(mem_resp_q.first);
+        mem_resp_q.deq;
+    endrule
+`endif
     let mu1 <- mkReconfigurableMetaUnit(internal_fifos[1], internal_fifos[2], id, 1);
     let mu2 <- mkReconfigurableMetaUnit(internal_fifos[2], internal_fifos[3], id, 2);
     let mu3 <- mkReconfigurableMetaUnit(internal_fifos[3], internal_fifos[4], id, 3);
@@ -528,8 +543,13 @@ module mkReconfigurableIO_3META#(Location location)(ReconfigurableIO_3META);
         return reconfig_applied_pulse;
     endmethod
 
+`ifdef RAMULATOR_IO
+    interface memory_requests = toGet(mem_req_q);
+    interface memory_responses = toPut(mem_resp_q);
+`else
     interface memory_requests = io1.request;
     interface memory_responses = io1.response;
+`endif
     interface recvs = map(get_recv, frominterconnect_fifof);
     interface sends = map(get_send, output_handshakes);
     interface get_port_responses = genWith(mkGetPortResponse);
