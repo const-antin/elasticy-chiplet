@@ -12,6 +12,7 @@ use crate::compiler::graph::nodetype::NodeType;
 #[path = "chiplet.rs"]
 mod chiplet_placer;
 mod scan_placement;
+mod seeding;
 pub use scan_placement::{extract_scan_recurrences, apply_scan_refinement, ScanRecurrence};
 pub mod scan_traffic;
 
@@ -1106,6 +1107,7 @@ struct LinkUsageMap {
     active_links: usize,
     congested_links: usize,
     total_congestion: u32,
+    total_congestion_cubed: u64,
     max_usage: u32,
     max_usage_count: u32,
 }
@@ -1123,6 +1125,7 @@ impl LinkUsageMap {
             active_links: 0,
             congested_links: 0,
             total_congestion: 0,
+            total_congestion_cubed: 0,
             max_usage: 0,
             max_usage_count: 0,
         }
@@ -1142,6 +1145,7 @@ impl LinkUsageMap {
             active_links: 0,
             congested_links: 0,
             total_congestion: 0,
+            total_congestion_cubed: 0,
             max_usage: 0,
             max_usage_count: 0,
         }
@@ -1155,6 +1159,7 @@ impl LinkUsageMap {
         self.active_links = 0;
         self.congested_links = 0;
         self.total_congestion = 0;
+        self.total_congestion_cubed = 0;
         self.max_usage = 0;
         self.max_usage_count = 0;
     }
@@ -1231,7 +1236,10 @@ impl LinkUsageMap {
         if old <= 1 && new > 1 {
             self.congested_links += 1;
         }
+        let old_c = old.saturating_sub(1) as u64;
+        let new_c = new.saturating_sub(1) as u64;
         self.total_congestion = self.total_congestion - old.saturating_sub(1) + new.saturating_sub(1);
+        self.total_congestion_cubed = self.total_congestion_cubed - old_c * old_c * old_c + new_c * new_c * new_c;
         if new > self.max_usage {
             self.max_usage = new;
             self.max_usage_count = 1;
@@ -1256,7 +1264,10 @@ impl LinkUsageMap {
         if old > 1 && new <= 1 {
             self.congested_links -= 1;
         }
+        let old_c = old.saturating_sub(1) as u64;
+        let new_c = new.saturating_sub(1) as u64;
         self.total_congestion = self.total_congestion - old.saturating_sub(1) + new.saturating_sub(1);
+        self.total_congestion_cubed = self.total_congestion_cubed - old_c * old_c * old_c + new_c * new_c * new_c;
         if old == self.max_usage && new < self.max_usage {
             self.max_usage_count -= 1;
         }
@@ -1857,6 +1868,169 @@ impl CongestionMap {
         self.usage.total_congestion
     }
 
+    /// Convex cubic congestion = sum of max(0, usage - 1)^3 across all links.
+    #[inline]
+    fn total_congestion_cubed(&self) -> u64 {
+        self.usage.total_congestion_cubed
+    }
+
+    #[inline]
+    fn route_local_yx(&mut self, r1: usize, c1: usize, r2: usize, c2: usize, weight: u32) {
+        let cols = self.usage.cols;
+        let mut r = r1;
+        if r2 > r {
+            while r < r2 {
+                self.usage.add_dense(((r * cols + c1) << 2) | 2, weight);
+                r += 1;
+            }
+        } else {
+            while r > r2 {
+                self.usage.add_dense(((r * cols + c1) << 2) | 3, weight);
+                r -= 1;
+            }
+        }
+        let mut c = c1;
+        if c2 > c {
+            while c < c2 {
+                self.usage.add_dense(((r * cols + c) << 2) | 0, weight);
+                c += 1;
+            }
+        } else {
+            while c > c2 {
+                self.usage.add_dense(((r * cols + c) << 2) | 1, weight);
+                c -= 1;
+            }
+        }
+    }
+
+    #[inline]
+    fn unroute_local_yx(&mut self, r1: usize, c1: usize, r2: usize, c2: usize, weight: u32) {
+        let cols = self.usage.cols;
+        let mut r = r1;
+        if r2 > r {
+            while r < r2 {
+                self.usage.sub_dense(((r * cols + c1) << 2) | 2, weight);
+                r += 1;
+            }
+        } else {
+            while r > r2 {
+                self.usage.sub_dense(((r * cols + c1) << 2) | 3, weight);
+                r -= 1;
+            }
+        }
+        let mut c = c1;
+        if c2 > c {
+            while c < c2 {
+                self.usage.sub_dense(((r * cols + c) << 2) | 0, weight);
+                c += 1;
+            }
+        } else {
+            while c > c2 {
+                self.usage.sub_dense(((r * cols + c) << 2) | 1, weight);
+                c -= 1;
+            }
+        }
+    }
+
+    #[inline]
+    fn route_with_yx(&mut self, r1: usize, c1: usize, r2: usize, c2: usize, weight: u32, yx: bool) {
+        if !yx {
+            self.route(r1, c1, r2, c2, weight);
+            return;
+        }
+        if (r1, c1) == (r2, c2) || weight == 0 {
+            return;
+        }
+        let rows = self.usage.rows;
+        let cols = self.usage.cols;
+        if self.hierarchy.is_none() && rows > 0 && r1 < rows && c1 < cols && r2 < rows && c2 < cols {
+            self.route_local_yx(r1, c1, r2, c2, weight);
+        } else {
+            self.route(r1, c1, r2, c2, weight);
+        }
+    }
+
+    #[inline]
+    fn unroute_with_yx(&mut self, r1: usize, c1: usize, r2: usize, c2: usize, weight: u32, yx: bool) {
+        if !yx {
+            self.unroute(r1, c1, r2, c2, weight);
+            return;
+        }
+        if (r1, c1) == (r2, c2) || weight == 0 {
+            return;
+        }
+        let rows = self.usage.rows;
+        let cols = self.usage.cols;
+        if self.hierarchy.is_none() && rows > 0 && r1 < rows && c1 < cols && r2 < rows && c2 < cols {
+            self.unroute_local_yx(r1, c1, r2, c2, weight);
+        } else {
+            self.unroute(r1, c1, r2, c2, weight);
+        }
+    }
+
+    /// True if any directed link on the local XY route from (r1,c1) to (r2,c2)
+    /// has usage >= `threshold`.
+    #[inline]
+    fn xy_hits_usage(&self, r1: usize, c1: usize, r2: usize, c2: usize, threshold: u32) -> bool {
+        let cols = self.usage.cols;
+        if cols == 0 || self.usage.dense.is_empty() {
+            return false;
+        }
+        let mut r = r1;
+        let mut c = c1;
+        while c != c2 {
+            let (nc, dir) = if c2 > c { (c + 1, 0) } else { (c - 1, 1) };
+            if self.usage.dense[((r * cols + c) << 2) | dir] >= threshold {
+                return true;
+            }
+            c = nc;
+        }
+        while r != r2 {
+            let (nr, dir) = if r2 > r { (r + 1, 2) } else { (r - 1, 3) };
+            if self.usage.dense[((r * cols + c) << 2) | dir] >= threshold {
+                return true;
+            }
+            r = nr;
+        }
+        false
+    }
+
+    /// True if any directed link on the local YX route from (r1,c1) to (r2,c2)
+    /// has usage >= `threshold`.
+    #[inline]
+    fn yx_hits_usage(&self, r1: usize, c1: usize, r2: usize, c2: usize, threshold: u32) -> bool {
+        let cols = self.usage.cols;
+        if cols == 0 || self.usage.dense.is_empty() {
+            return false;
+        }
+        let mut r = r1;
+        let mut c = c1;
+        while r != r2 {
+            let (nr, dir) = if r2 > r { (r + 1, 2) } else { (r - 1, 3) };
+            if self.usage.dense[((r * cols + c) << 2) | dir] >= threshold {
+                return true;
+            }
+            r = nr;
+        }
+        while c != c2 {
+            let (nc, dir) = if c2 > c { (c + 1, 0) } else { (c - 1, 1) };
+            if self.usage.dense[((r * cols + c) << 2) | dir] >= threshold {
+                return true;
+            }
+            c = nc;
+        }
+        false
+    }
+
+    #[inline]
+    fn route_hits_usage(&self, r1: usize, c1: usize, r2: usize, c2: usize, threshold: u32, yx: bool) -> bool {
+        if yx && self.hierarchy.is_none() {
+            self.yx_hits_usage(r1, c1, r2, c2, threshold)
+        } else {
+            self.xy_hits_usage(r1, c1, r2, c2, threshold)
+        }
+    }
+
     /// Max congestion on any single link.
     #[inline]
     fn max_congestion(&self) -> u32 {
@@ -2193,6 +2367,9 @@ impl PlacementResult {
 /// When co-location sets are present, all members of a set are placed on the
 /// same tile.  Multi-context occupancy allows one group per context per tile.
 fn initial_placement(problem: &PlacementProblem) -> PlacementState {
+    if let Some(state) = seeding::try_seeded_initial(problem) {
+        return state;
+    }
     let mut state = PlacementState::new();
     let multi_ctx = !problem.group_context.is_empty();
 
@@ -2453,6 +2630,16 @@ impl BiasedBucket {
     }
 
     #[inline]
+    fn refresh(&mut self, group_wl: &[u32]) {
+        if self.ids.len() > 1 {
+            self.sorted.clear();
+            self.sorted.extend_from_slice(&self.ids);
+            self.sorted.sort_by(|&a, &b| group_wl[b].cmp(&group_wl[a]));
+        }
+        self.dirty = false;
+    }
+
+    #[inline]
     fn pick(&mut self, group_wl: &[u32], rng: &mut impl rand::Rng) -> usize {
         if self.ids.len() <= 1 {
             return self.ids[0];
@@ -2460,6 +2647,25 @@ impl BiasedBucket {
         if rng.gen::<f64>() < 0.5 {
             let top_n = (self.ids.len() / 4).max(1);
             if self.dirty {
+                self.sorted.clear();
+                self.sorted.extend_from_slice(&self.ids);
+                self.sorted.sort_by(|&a, &b| group_wl[b].cmp(&group_wl[a]));
+                self.dirty = false;
+            }
+            self.sorted[rng.gen_range(0..top_n)]
+        } else {
+            self.ids[rng.gen_range(0..self.ids.len())]
+        }
+    }
+
+    #[inline]
+    fn pick_fast(&mut self, group_wl: &[u32], rng: &mut impl rand::Rng, lazy: bool) -> usize {
+        if self.ids.len() <= 1 {
+            return self.ids[0];
+        }
+        if rng.gen::<f64>() < 0.5 {
+            let top_n = (self.ids.len() / 4).max(1);
+            if !lazy && self.dirty {
                 self.sorted.clear();
                 self.sorted.extend_from_slice(&self.ids);
                 self.sorted.sort_by(|&a, &b| group_wl[b].cmp(&group_wl[a]));
@@ -2493,6 +2699,37 @@ pub(super) fn iteration_budget(config: &AnnealConfig) -> usize {
 /// Uses incremental cost evaluation and biased move selection.
 /// Includes cross-type "full swap" moves that co-optimize fabric layout.
 pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> PlacementResult {
+    anneal_with_config_inner(problem, config, None, None, None, false)
+}
+
+/// Parallel per-chiplet Stage-2 entry point using the V5 monolithic SA engine
+/// (`FAST + GUIDED + 2-Phase + RLIM + SMOOTH_CONG + CONVEX_W + HOTSPOT`),
+/// with explicit local seed, per-chiplet RNG seed, and per-chiplet budget.
+pub(super) fn anneal_local_v5(
+    problem: &PlacementProblem,
+    config: &AnnealConfig,
+    initial_state: PlacementState,
+    seed: u64,
+    budget: usize,
+) -> PlacementResult {
+    anneal_with_config_inner(
+        problem,
+        config,
+        Some(initial_state),
+        Some(seed),
+        Some(budget),
+        true,
+    )
+}
+
+fn anneal_with_config_inner(
+    problem: &PlacementProblem,
+    config: &AnnealConfig,
+    initial_override: Option<PlacementState>,
+    seed_override: Option<u64>,
+    budget_override: Option<usize>,
+    is_local_v5: bool,
+) -> PlacementResult {
     let weighted;
     let problem = if std::env::var_os("HWSIM_PLACER_TRACE_VOLUMES").is_some() {
         eprintln!("Trace-volume placement: congestion/cost use whole-trace tile loads (zero-data control edges have weight 1), not simultaneous rates or VC utilization; renderings retain logical channel counts.");
@@ -2524,10 +2761,16 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
         return result;
     }
     let start_time = std::time::Instant::now();
-    let mut rng = placer_std_rng();
+    let mut rng = match seed_override {
+        Some(s) => rand::rngs::StdRng::seed_from_u64(s),
+        None => placer_std_rng(),
+    };
     let mut fabric = problem.fabric.clone();
     let mut local_problem = problem.clone();
-    let mut state = initial_placement(&local_problem);
+    let mut state = match initial_override {
+        Some(s) => s,
+        None => initial_placement(&local_problem),
+    };
     place_fixed_endpoints(&local_problem, config, &mut state);
 
     let initial_state = state.clone();
@@ -2544,12 +2787,12 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
             idx_to_id.push(g.id);
         }
     }
-    for &gid in state.pos.keys() {
-        if !id_to_idx.contains_key(&gid) {
-            let idx = idx_to_id.len();
-            id_to_idx.insert(gid, idx);
-            idx_to_id.push(gid);
-        }
+    let mut extra_gids: Vec<usize> = state.pos.keys().copied().filter(|gid| !id_to_idx.contains_key(gid)).collect();
+    extra_gids.sort_unstable();
+    for gid in extra_gids {
+        let idx = idx_to_id.len();
+        id_to_idx.insert(gid, idx);
+        idx_to_id.push(gid);
     }
     let num_ids = idx_to_id.len();
 
@@ -2614,14 +2857,18 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
 
     let mut cmaps: Vec<CongestionMap> = vec![CongestionMap::for_fabric(&problem.fabric); nc];
     let mut per_cluster_wl: Vec<u32> = vec![0; nc];
+    let mut per_cluster_wl_sq: Vec<u64> = vec![0; nc];
     for (ci, ep) in conn_endpoints.iter().enumerate() {
         if let Some((si, di, weight)) = *ep {
             let (r1, c1) = pos[si];
             let (r2, c2) = pos[di];
-            let wl = cmaps[0].distance(r1, c1, r2, c2) * weight;
+            let dist = cmaps[0].distance(r1, c1, r2, c2);
+            let wl = dist * weight;
+            let wl_sq = (dist as u64) * (dist as u64) * (weight as u64);
             for &cluster in &conn_to_clusters[ci] {
                 cmaps[cluster].route(r1, c1, r2, c2, weight);
                 per_cluster_wl[cluster] += wl;
+                per_cluster_wl_sq[cluster] += wl_sq;
             }
         }
     }
@@ -2631,11 +2878,72 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
         let max_cong: u32 = cmaps.iter().map(|c| c.max_congestion()).max().unwrap_or(0);
         1000.0 * max_cong as f64 + 10.0 * total_cong as f64 + 5.0 * total_wl as f64
     };
+    let env_bool = |key: &str, default: bool| -> bool {
+        match std::env::var(key).ok().as_deref() {
+            Some("1") => true,
+            Some("0") => false,
+            _ => default,
+        }
+    };
+    let convex_w: f64 = std::env::var("HWSIM_SA_CONVEX_W")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0.5);
+    let quad_wl_w: f64 = std::env::var("HWSIM_SA_QUAD_WL")
+        .ok()
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1.0);
+    let quad_frac: f64 = std::env::var("HWSIM_SA_QUAD_FRAC")
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+        .unwrap_or(0.40)
+        .clamp(0.05, 0.90);
+    let use_hotspot = env_bool("HWSIM_SA_HOTSPOT_MOVES", true);
+    let cost_from_clusters_w = |cmaps: &[CongestionMap],
+                                wls: &[u32],
+                                wl_sqs: &[u64],
+                                max_cong_w: f64,
+                                cong_w: f64,
+                                convex_w_eff: f64,
+                                quad_w_eff: f64|
+     -> f64 {
+        let total_wl: u32 = wls.iter().sum();
+        let total_cong: u32 = cmaps.iter().map(|c| c.total_congestion()).sum();
+        let max_cong: u32 = cmaps.iter().map(|c| c.max_congestion()).max().unwrap_or(0);
+        let mut c = max_cong_w * max_cong as f64
+            + cong_w * total_cong as f64
+            + 5.0 * total_wl as f64;
+        if convex_w_eff > 0.0 {
+            let cong3: u64 = cmaps.iter().map(|cm| cm.total_congestion_cubed()).sum();
+            c += convex_w_eff * cong3 as f64;
+        }
+        if quad_w_eff > 0.0 {
+            let total_wl_sq: u64 = wl_sqs.iter().sum();
+            c += quad_w_eff * total_wl_sq as f64;
+        }
+        c
+    };
+    let lex_from_clusters = |cmaps: &[CongestionMap], wls: &[u32]| -> (u32, u32, u32) {
+        let max_cong: u32 = cmaps.iter().map(|c| c.max_congestion()).max().unwrap_or(0);
+        let total_cong: u32 = cmaps.iter().map(|c| c.total_congestion()).sum();
+        let total_wl: u32 = wls.iter().sum();
+        (max_cong, total_cong, total_wl)
+    };
+    let use_rlim = env_bool("HWSIM_SA_RLIM", true);
+    let smooth_cong = env_bool("HWSIM_SA_SMOOTH_CONG", true);
+    let use_fast = env_bool("HWSIM_SA_FAST", true);
+    let use_guided = env_bool("HWSIM_SA_GUIDED", true);
+    let use_blocks = env_bool("HWSIM_SA_BLOCKS", false);
+    let use_xyyx = env_bool("HWSIM_SA_XYYX", false);
+    let sa_surrogate = smooth_cong || convex_w > 0.0 || quad_wl_w > 0.0 || is_local_v5;
     let mut current_cost = cost_from_clusters(&cmaps, &per_cluster_wl);
     let initial_cost = current_cost;
 
+    let mut conn_route_yx: Vec<bool> = vec![false; problem.connections.len()];
+    let mut best_route_yx: Vec<bool> = conn_route_yx.clone();
     let mut best_pos = pos.clone();
     let mut best_cost = current_cost;
+    let mut best_lex = lex_from_clusters(&cmaps, &per_cluster_wl);
     let mut best_fabric = fabric.clone();
 
     // --- Per-group wirelength for biased selection (dense Vec) ---
@@ -2771,10 +3079,101 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
         }
     }
 
+    // --- Precomputed spatial index: top-8 nearest same-type tiles per grid cell ---
+    let build_spatial = (use_guided || use_blocks || use_fast)
+        && !multi_ctx
+        && rows > 0
+        && cols > 0
+        && rows * cols <= 16_384;
+    let mut nearest_tiles: [Vec<[(usize, usize); 8]>; 7] = std::array::from_fn(|_| Vec::new());
+    let mut nearest_tiles_len: [Vec<u8>; 7] = std::array::from_fn(|_| Vec::new());
+    if build_spatial {
+        for &ty in &present_types {
+            let tiles = fabric.tiles_of_type(ty);
+            if tiles.is_empty() {
+                continue;
+            }
+            let mut table = vec![[(0usize, 0usize); 8]; rows * cols];
+            let mut lens = vec![0u8; rows * cols];
+            for r in 0..rows {
+                for c in 0..cols {
+                    let mut best: [(u32, usize, usize); 8] = [(u32::MAX, 0, 0); 8];
+                    let mut cnt = 0usize;
+                    for &(tr, tc) in &tiles {
+                        let d = manhattan(r, c, tr, tc);
+                        if cnt < 8 || d < best[cnt - 1].0 {
+                            let mut pos_i = cnt.min(7);
+                            if cnt < 8 {
+                                cnt += 1;
+                            }
+                            best[pos_i] = (d, tr, tc);
+                            while pos_i > 0 && best[pos_i].0 < best[pos_i - 1].0 {
+                                best.swap(pos_i, pos_i - 1);
+                                pos_i -= 1;
+                            }
+                        }
+                    }
+                    let cell = r * cols + c;
+                    lens[cell] = cnt as u8;
+                    for i in 0..cnt {
+                        table[cell][i] = (best[i].1, best[i].2);
+                    }
+                }
+            }
+            nearest_tiles[ty as usize] = table;
+            nearest_tiles_len[ty as usize] = lens;
+        }
+    }
+
+    // --- Precomputed parity-matched interior rectangular block anchors ---
+    struct BlockBucket {
+        bh: usize,
+        bw: usize,
+        anchors: Vec<(usize, usize)>,
+    }
+    let mut block_buckets: Vec<BlockBucket> = Vec::new();
+    if use_blocks && !multi_ctx && rows >= 2 && cols >= 2 {
+        for &(bh, bw) in &[(2usize, 2usize), (2, 3), (3, 2)] {
+            if rows < bh || cols < bw {
+                continue;
+            }
+            let mut by_pat: HashMap<u64, Vec<(usize, usize)>> = HashMap::new();
+            for r in 0..=(rows - bh) {
+                for c in 0..=(cols - bw) {
+                    let mut pat = 0u64;
+                    let mut ok = true;
+                    for dr in 0..bh {
+                        for dc in 0..bw {
+                            let ty = fabric.grid[r + dr][c + dc];
+                            if ty == TileType::IO || ty == TileType::Reserved {
+                                ok = false;
+                                break;
+                            }
+                            pat = (pat << 4) | (ty as u64);
+                        }
+                        if !ok {
+                            break;
+                        }
+                    }
+                    if ok {
+                        by_pat.entry(pat).or_default().push((r, c));
+                    }
+                }
+            }
+            let mut pats: Vec<u64> = by_pat.keys().copied().filter(|k| by_pat[k].len() >= 2).collect();
+            pats.sort_unstable();
+            for pat in pats {
+                let anchors = by_pat.remove(&pat).unwrap();
+                block_buckets.push(BlockBucket { bh, bw, anchors });
+            }
+        }
+    }
+
     let mut_pos = if config.fixed_fabric { vec![] } else { mutable_positions(&fabric) };
     // SA parameters
     let n_groups = problem.groups.len();
-    let t_init = (current_cost * 0.1).max(10.0);
+    let temp_scale = seeding::sa_temp_scale_for(is_local_v5);
+    let t_init = ((current_cost * 0.1).max(10.0) * temp_scale).max(config.t_min);
     let inner_iters = (n_groups * 4).max(50);
 
     let mut temperature = t_init;
@@ -2823,19 +3222,28 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
     fn unroute_fast(
         cmaps: &mut [CongestionMap],
         per_cluster_wl: &mut [u32],
+        per_cluster_wl_sq: &mut [u64],
         conn_indices: &[usize],
         conn_to_clusters: &[Vec<usize>],
         conn_endpoints: &[Option<(usize, usize, u32)>],
         pos: &[(usize, usize)],
+        conn_route_yx: &[bool],
+        skip_cmaps: bool,
     ) {
         for &ci in conn_indices {
             if let Some((si, di, weight)) = conn_endpoints[ci] {
                 let (r1, c1) = pos[si];
                 let (r2, c2) = pos[di];
-                let wl = cmaps[0].distance(r1, c1, r2, c2) * weight;
+                let dist = cmaps[0].distance(r1, c1, r2, c2);
+                let wl = dist * weight;
+                let wl_sq = (dist as u64) * (dist as u64) * (weight as u64);
+                let yx = conn_route_yx[ci];
                 for &cluster in &conn_to_clusters[ci] {
-                    cmaps[cluster].unroute(r1, c1, r2, c2, weight);
+                    if !skip_cmaps {
+                        cmaps[cluster].unroute_with_yx(r1, c1, r2, c2, weight, yx);
+                    }
                     per_cluster_wl[cluster] = per_cluster_wl[cluster].saturating_sub(wl);
+                    per_cluster_wl_sq[cluster] = per_cluster_wl_sq[cluster].saturating_sub(wl_sq);
                 }
             }
         }
@@ -2845,25 +3253,187 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
     fn route_fast(
         cmaps: &mut [CongestionMap],
         per_cluster_wl: &mut [u32],
+        per_cluster_wl_sq: &mut [u64],
         conn_indices: &[usize],
         conn_to_clusters: &[Vec<usize>],
         conn_endpoints: &[Option<(usize, usize, u32)>],
         pos: &[(usize, usize)],
+        conn_route_yx: &[bool],
+        skip_cmaps: bool,
     ) {
         for &ci in conn_indices {
             if let Some((si, di, weight)) = conn_endpoints[ci] {
                 let (r1, c1) = pos[si];
                 let (r2, c2) = pos[di];
-                let wl = cmaps[0].distance(r1, c1, r2, c2) * weight;
+                let dist = cmaps[0].distance(r1, c1, r2, c2);
+                let wl = dist * weight;
+                let wl_sq = (dist as u64) * (dist as u64) * (weight as u64);
+                let yx = conn_route_yx[ci];
                 for &cluster in &conn_to_clusters[ci] {
-                    cmaps[cluster].route(r1, c1, r2, c2, weight);
+                    if !skip_cmaps {
+                        cmaps[cluster].route_with_yx(r1, c1, r2, c2, weight, yx);
+                    }
                     per_cluster_wl[cluster] += wl;
+                    per_cluster_wl_sq[cluster] += wl_sq;
+                }
+            }
+        }
+        if !skip_cmaps {
+            for cmap in cmaps.iter_mut() {
+                cmap.refresh_max_if_dirty();
+            }
+        }
+    }
+
+    fn rebuild_cmaps(
+        cmaps: &mut [CongestionMap],
+        per_cluster_wl: &mut [u32],
+        per_cluster_wl_sq: &mut [u64],
+        conn_endpoints: &[Option<(usize, usize, u32)>],
+        conn_to_clusters: &[Vec<usize>],
+        pos: &[(usize, usize)],
+        conn_route_yx: &[bool],
+    ) {
+        for cmap in cmaps.iter_mut() {
+            cmap.clear();
+        }
+        per_cluster_wl.fill(0);
+        per_cluster_wl_sq.fill(0);
+        for (ci, ep) in conn_endpoints.iter().enumerate() {
+            if let Some((si, di, weight)) = *ep {
+                let (r1, c1) = pos[si];
+                let (r2, c2) = pos[di];
+                let dist = cmaps[0].distance(r1, c1, r2, c2);
+                let wl = dist * weight;
+                let wl_sq = (dist as u64) * (dist as u64) * (weight as u64);
+                let yx = conn_route_yx[ci];
+                for &cluster in &conn_to_clusters[ci] {
+                    cmaps[cluster].route_with_yx(r1, c1, r2, c2, weight, yx);
+                    per_cluster_wl[cluster] += wl;
+                    per_cluster_wl_sq[cluster] += wl_sq;
                 }
             }
         }
         for cmap in cmaps.iter_mut() {
             cmap.refresh_max_if_dirty();
         }
+    }
+
+    #[inline]
+    fn weighted_median_target(
+        g: usize,
+        conns_for_group: &[Vec<usize>],
+        conn_endpoints: &[Option<(usize, usize, u32)>],
+        pos: &[(usize, usize)],
+        rows: usize,
+        cols: usize,
+    ) -> Option<(usize, usize)> {
+        let conns = &conns_for_group[g];
+        if conns.is_empty() || rows == 0 || cols == 0 {
+            return None;
+        }
+        let mut rs = [(0usize, 0u32); 32];
+        let mut cs = [(0usize, 0u32); 32];
+        let mut n = 0usize;
+        let mut sum_r: u64 = 0;
+        let mut sum_c: u64 = 0;
+        let mut sum_w: u64 = 0;
+        for &ci in conns {
+            if let Some((si, di, weight)) = conn_endpoints[ci] {
+                let nb = if si == g { di } else { si };
+                if nb == g {
+                    continue;
+                }
+                let (nr, nc) = pos[nb];
+                if nr >= rows || nc >= cols {
+                    continue;
+                }
+                let w = weight.max(1);
+                sum_r += nr as u64 * w as u64;
+                sum_c += nc as u64 * w as u64;
+                sum_w += w as u64;
+                if n < 32 {
+                    rs[n] = (nr, w);
+                    cs[n] = (nc, w);
+                    n += 1;
+                } else {
+                    n = 33;
+                }
+            }
+        }
+        if sum_w == 0 {
+            return None;
+        }
+        if n > 32 {
+            return Some((
+                ((sum_r + sum_w / 2) / sum_w).min((rows - 1) as u64) as usize,
+                ((sum_c + sum_w / 2) / sum_w).min((cols - 1) as u64) as usize,
+            ));
+        }
+        for i in 1..n {
+            let mut j = i;
+            while j > 0 && rs[j].0 < rs[j - 1].0 {
+                rs.swap(j, j - 1);
+                j -= 1;
+            }
+            let mut k = i;
+            while k > 0 && cs[k].0 < cs[k - 1].0 {
+                cs.swap(k, k - 1);
+                k -= 1;
+            }
+        }
+        let half = (sum_w + 1) / 2;
+        let mut acc = 0u64;
+        let mut mr = rs[n - 1].0;
+        for i in 0..n {
+            acc += rs[i].1 as u64;
+            if acc >= half {
+                mr = rs[i].0;
+                break;
+            }
+        }
+        acc = 0;
+        let mut mc = cs[n - 1].0;
+        for i in 0..n {
+            acc += cs[i].1 as u64;
+            if acc >= half {
+                mc = cs[i].0;
+                break;
+            }
+        }
+        Some((mr.min(rows - 1), mc.min(cols - 1)))
+    }
+
+    #[inline]
+    fn jitter_target(
+        pa: (usize, usize),
+        med: (usize, usize),
+        r_lim: usize,
+        rows: usize,
+        cols: usize,
+        rng: &mut impl rand::Rng,
+    ) -> (usize, usize) {
+        let (base_r, base_c) = if r_lim < usize::MAX && rng.gen_bool(0.5) {
+            let dr = med.0 as isize - pa.0 as isize;
+            let dc = med.1 as isize - pa.1 as isize;
+            let d = (dr.abs() + dc.abs()) as usize;
+            if d > r_lim && d > 0 {
+                let scale = r_lim as f64 / d as f64;
+                (
+                    (pa.0 as f64 + dr as f64 * scale).round() as isize,
+                    (pa.1 as f64 + dc as f64 * scale).round() as isize,
+                )
+            } else {
+                (med.0 as isize, med.1 as isize)
+            }
+        } else {
+            (med.0 as isize, med.1 as isize)
+        };
+        let jr = rng.gen_range(-2isize..=2isize);
+        let jc = rng.gen_range(-2isize..=2isize);
+        let tr = (base_r + jr).clamp(0, (rows - 1) as isize) as usize;
+        let tc = (base_c + jc).clamp(0, (cols - 1) as isize) as usize;
+        (tr, tc)
     }
 
     #[inline]
@@ -2910,26 +3480,495 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
         println!("Initial cost: {:.1} (WL={}, MaxCong={}, TotalCong={}, CongLinks={})",
             current_cost, init_wl, init_max_c, init_tot_c, init_clinks);
     }
-    let iter_budget = iteration_budget(config);
-    println!("T_init={:.2}, T_min={:.4}, inner_iters={}, max_proposals={}",
-        t_init, config.t_min, inner_iters, iter_budget);
+    let iter_budget = budget_override.unwrap_or_else(|| iteration_budget(config));
+    let mc_peak_w = if is_local_v5 { 10_000.0 } else { 1000.0 };
+    let mc_base_w = if is_local_v5 { 500.0 } else { 50.0 };
+    if !is_local_v5 {
+        println!("T_init={:.2}, T_min={:.4}, inner_iters={}, max_proposals={}, rlim={}, smooth_cong={}, convex_w={:.2}, quad_wl_w={:.2}, hotspot={}, fast={}, guided={}, blocks={}, xyyx={}",
+            t_init, config.t_min, inner_iters, iter_budget, use_rlim, smooth_cong, convex_w, quad_wl_w, use_hotspot, use_fast, use_guided, use_blocks, use_xyyx);
+    }
+    let max_dim = rows.max(cols).max(1) as f64;
+    let r_start = if temp_scale < 0.5 { max_dim * 0.6 } else { max_dim };
+    let mut hotspot_groups: Vec<usize> = Vec::new();
+    let mut hotspot_conns: Vec<usize> = Vec::new();
+    let mut hotspot_mark: Vec<u32> = vec![0; num_ids];
+    let mut hotspot_gen: u32 = 0;
+    let mut cmaps_synced = true;
     let mut outer = 0;
     while total_iters < iter_budget && n_groups > 0 {
         let frac = total_iters as f64 / iter_budget as f64;
-        temperature = t_init * (config.t_min / t_init).powf(frac);
+        let in_quad_phase = quad_wl_w > 0.0 && frac < quad_frac;
+        let skip_cmaps = use_fast && in_quad_phase;
+        let (max_cong_w, cong_w, convex_w_eff, quad_w_eff, r_lim) = if quad_wl_w > 0.0 {
+            if in_quad_phase {
+                let p = frac / quad_frac;
+                // Phase A: cool from t_init down to t_init * 0.05 while untangling WL^2.
+                let t_end_a = (t_init * 0.05).max(config.t_min);
+                temperature = t_init * (t_end_a / t_init).powf(p);
+                let rl = if use_rlim {
+                    ((max_dim * 0.65) * (1.0 - p).powf(0.6)).max(6.0) as usize
+                } else {
+                    usize::MAX
+                };
+                (0.0, if skip_cmaps { 0.0 } else { 2.0 }, 0.0, quad_wl_w, rl)
+            } else {
+                let p = ((frac - quad_frac) / (1.0 - quad_frac)).clamp(0.0, 1.0);
+                // Phase B: gentle reheat then cool to t_min while spreading congestion.
+                let t_start_b = (t_init * 0.35).max(config.t_min);
+                temperature = t_start_b * (config.t_min / t_start_b).powf(p);
+                let mc_w = if smooth_cong {
+                    mc_base_w + (mc_peak_w - mc_base_w) * (p * 2.0).min(1.0)
+                } else {
+                    mc_peak_w
+                };
+                let rl = if use_rlim {
+                    ((max_dim * 0.40) * (1.0 - p).powf(0.8)).max(4.0) as usize
+                } else {
+                    usize::MAX
+                };
+                (mc_w, 10.0, convex_w, 0.0, rl)
+            }
+        } else {
+            temperature = t_init * (config.t_min / t_init).powf(frac);
+            let mc_w = if smooth_cong {
+                mc_base_w + (mc_peak_w - mc_base_w) * (frac * 2.0).min(1.0)
+            } else {
+                mc_peak_w
+            };
+            let rl = if use_rlim {
+                (r_start * (1.0 - frac).powf(0.8)).max(4.0) as usize
+            } else {
+                usize::MAX
+            };
+            (mc_w, 10.0, convex_w, 0.0, rl)
+        };
+        if !skip_cmaps && !cmaps_synced {
+            rebuild_cmaps(
+                &mut cmaps,
+                &mut per_cluster_wl,
+                &mut per_cluster_wl_sq,
+                &conn_endpoints,
+                &conn_to_clusters,
+                &pos,
+                &conn_route_yx,
+            );
+            cmaps_synced = true;
+            let tc = cost_from_clusters(&cmaps, &per_cluster_wl);
+            let better = if is_local_v5 {
+                let lex = lex_from_clusters(&cmaps, &per_cluster_wl);
+                if lex < best_lex {
+                    best_lex = lex;
+                    true
+                } else {
+                    false
+                }
+            } else {
+                tc < best_cost
+            };
+            if better {
+                best_pos.copy_from_slice(&pos);
+                best_cost = tc;
+                if use_xyyx {
+                    best_route_yx.copy_from_slice(&conn_route_yx);
+                }
+                if !config.fixed_fabric {
+                    best_fabric = fabric.clone();
+                }
+            }
+        } else if skip_cmaps {
+            cmaps_synced = false;
+        }
+        if use_fast {
+            group_wl.fill(0);
+            for ep in &conn_endpoints {
+                if let Some((si, di, weight)) = *ep {
+                    let (r1, c1) = pos[si];
+                    let (r2, c2) = pos[di];
+                    let d = manhattan(r1, c1, r2, c2) * weight;
+                    group_wl[si] += d;
+                    group_wl[di] += d;
+                }
+            }
+            if !multi_ctx {
+                for &ty in &present_types {
+                    buckets_by_type[ty as usize].refresh(&group_wl);
+                }
+            } else {
+                all_gs_bucket.refresh(&group_wl);
+                for b in &mut buckets_by_type_ctx {
+                    b.refresh(&group_wl);
+                }
+            }
+        }
+        if sa_surrogate || skip_cmaps {
+            current_cost = cost_from_clusters_w(
+                &cmaps,
+                &per_cluster_wl,
+                &per_cluster_wl_sq,
+                max_cong_w,
+                cong_w,
+                convex_w_eff,
+                quad_w_eff,
+            );
+        }
+        if (use_hotspot || use_xyyx) && !multi_ctx && !in_quad_phase && !skip_cmaps {
+            hotspot_groups.clear();
+            hotspot_conns.clear();
+            hotspot_gen = hotspot_gen.wrapping_add(1);
+            let peak_u = cmaps.iter().map(|c| c.usage.max_usage).max().unwrap_or(0);
+            if peak_u >= 3 {
+                let thresh = peak_u;
+                for (ci, &ep) in conn_endpoints.iter().enumerate() {
+                    if let Some((si, di, _)) = ep {
+                        let (r1, c1) = pos[si];
+                        let (r2, c2) = pos[di];
+                        let yx = conn_route_yx[ci];
+                        if cmaps.iter().any(|cm| cm.route_hits_usage(r1, c1, r2, c2, thresh, yx)) {
+                            if use_xyyx && r1 != r2 && c1 != c2 {
+                                hotspot_conns.push(ci);
+                            }
+                            if use_hotspot {
+                                if hotspot_mark[si] != hotspot_gen && buckets_by_type[group_type[si] as usize].ids.len() >= 2 {
+                                    hotspot_mark[si] = hotspot_gen;
+                                    hotspot_groups.push(si);
+                                }
+                                if hotspot_mark[di] != hotspot_gen && buckets_by_type[group_type[di] as usize].ids.len() >= 2 {
+                                    hotspot_mark[di] = hotspot_gen;
+                                    hotspot_groups.push(di);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } else if in_quad_phase || skip_cmaps {
+            hotspot_groups.clear();
+            hotspot_conns.clear();
+        }
 
         let mut outer_accepted = 0;
         for _ in 0..inner_iters.min(iter_budget - total_iters) {
             total_iters += 1;
 
+            let move_roll = if use_xyyx && !skip_cmaps && !conn_endpoints.is_empty() && rng.gen_range(0..100) < 12 {
+                1u8 // XY/YX flip
+            } else if use_blocks && !multi_ctx && build_spatial && rng.gen_range(0..100) < 20 {
+                2u8 // Ripple chain or parity-matched block swap
+            } else {
+                0u8 // Standard SA moves (with optional median guidance)
+            };
+
+            if move_roll == 1 {
+                // XY/YX SINGLE-CONNECTION ROUTE FLIP
+                let ci = if !hotspot_conns.is_empty() && rng.gen_range(0..100) < 60 {
+                    hotspot_conns[rng.gen_range(0..hotspot_conns.len())]
+                } else {
+                    rng.gen_range(0..conn_endpoints.len())
+                };
+                if let Some((si, di, weight)) = conn_endpoints[ci] {
+                    let (r1, c1) = pos[si];
+                    let (r2, c2) = pos[di];
+                    if r1 != r2 && c1 != c2 && !conn_to_clusters[ci].is_empty() {
+                        let old_yx = conn_route_yx[ci];
+                        let new_yx = !old_yx;
+                        for &cluster in &conn_to_clusters[ci] {
+                            cmaps[cluster].unroute_with_yx(r1, c1, r2, c2, weight, old_yx);
+                            cmaps[cluster].route_with_yx(r1, c1, r2, c2, weight, new_yx);
+                            cmaps[cluster].refresh_max_if_dirty();
+                        }
+                        let new_cost = cost_from_clusters_w(&cmaps, &per_cluster_wl, &per_cluster_wl_sq, max_cong_w, cong_w, convex_w_eff, quad_w_eff);
+                        let delta = new_cost - current_cost;
+                        if delta < 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
+                            conn_route_yx[ci] = new_yx;
+                            current_cost = new_cost;
+                            accepted += 1;
+                            outer_accepted += 1;
+                        } else {
+                            for &cluster in &conn_to_clusters[ci] {
+                                cmaps[cluster].unroute_with_yx(r1, c1, r2, c2, weight, new_yx);
+                                cmaps[cluster].route_with_yx(r1, c1, r2, c2, weight, old_yx);
+                                cmaps[cluster].refresh_max_if_dirty();
+                            }
+                            rejected += 1;
+                        }
+                    }
+                }
+            } else if move_roll == 2 {
+                // BLOCK SWAP (40%) OR GUIDED 3-4-WAY RIPPLE CHAIN (60%)
+                if !block_buckets.is_empty() && rng.gen_range(0..100) < 40 {
+                    // PARITY-MATCHED RECTANGULAR BLOCK SWAP (2x2 / 2x3 / 3x2)
+                    let bi = rng.gen_range(0..block_buckets.len());
+                    let bb = &block_buckets[bi];
+                    let na = bb.anchors.len();
+                    let i1 = rng.gen_range(0..na);
+                    let (r1, c1) = bb.anchors[i1];
+                    let i2 = if use_rlim && !in_quad_phase {
+                        let mut best_i = rng.gen_range(0..na);
+                        let mut best_d = manhattan(r1, c1, bb.anchors[best_i].0, bb.anchors[best_i].1) as usize;
+                        let r_blk = r_lim.saturating_mul(2).max(6);
+                        for _ in 0..5 {
+                            if best_d <= r_blk && best_i != i1 { break; }
+                            let cand = rng.gen_range(0..na);
+                            if cand == i1 { continue; }
+                            let d = manhattan(r1, c1, bb.anchors[cand].0, bb.anchors[cand].1) as usize;
+                            if d < best_d || best_i == i1 {
+                                best_d = d;
+                                best_i = cand;
+                            }
+                        }
+                        best_i
+                    } else {
+                        rng.gen_range(0..na)
+                    };
+                    if i1 != i2 {
+                        let (r2, c2) = bb.anchors[i2];
+                        let bh = bb.bh;
+                        let bw = bb.bw;
+                        let disjoint = r1 + bh <= r2 || r2 + bh <= r1 || c1 + bw <= c2 || c2 + bw <= c1;
+                        if disjoint {
+                            let mut legal = true;
+                            moved_buf.clear();
+                            for dr in 0..bh {
+                                for dc in 0..bw {
+                                    let p1 = (r1 + dr, c1 + dc);
+                                    let p2 = (r2 + dr, c2 + dc);
+                                    if !config.fixed_fabric && fabric.grid[p1.0][p1.1] != fabric.grid[p2.0][p2.1] {
+                                        legal = false;
+                                        break;
+                                    }
+                                    let g1 = occ_single[p1.0 * cols + p1.1];
+                                    let g2 = occ_single[p2.0 * cols + p2.1];
+                                    if g1 != usize::MAX {
+                                        if coloc_set_of[g1].is_some() || group_type[g1] == TileType::Reserved {
+                                            legal = false;
+                                            break;
+                                        }
+                                        moved_buf.push(g1);
+                                    }
+                                    if g2 != usize::MAX {
+                                        if coloc_set_of[g2].is_some() || group_type[g2] == TileType::Reserved {
+                                            legal = false;
+                                            break;
+                                        }
+                                        moved_buf.push(g2);
+                                    }
+                                }
+                                if !legal { break; }
+                            }
+                            if legal && !moved_buf.is_empty() {
+                                collect_affected(&moved_buf, &conns_for_group, &mut seen_gen, &mut gen_counter, &mut aff_buf);
+                                unroute_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, skip_cmaps);
+                                for dr in 0..bh {
+                                    for dc in 0..bw {
+                                        let p1 = (r1 + dr, c1 + dc);
+                                        let p2 = (r2 + dr, c2 + dc);
+                                        let g1 = occ_single[p1.0 * cols + p1.1];
+                                        let g2 = occ_single[p2.0 * cols + p2.1];
+                                        if g1 != usize::MAX { pos[g1] = p2; }
+                                        if g2 != usize::MAX { pos[g2] = p1; }
+                                    }
+                                }
+                                route_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, skip_cmaps);
+                                let new_cost = cost_from_clusters_w(&cmaps, &per_cluster_wl, &per_cluster_wl_sq, max_cong_w, cong_w, convex_w_eff, quad_w_eff);
+                                let delta = new_cost - current_cost;
+                                if delta < 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
+                                    current_cost = new_cost;
+                                    for dr in 0..bh {
+                                        for dc in 0..bw {
+                                            let p1 = (r1 + dr, c1 + dc);
+                                            let p2 = (r2 + dr, c2 + dc);
+                                            let cell1 = p1.0 * cols + p1.1;
+                                            let cell2 = p2.0 * cols + p2.1;
+                                            let g1 = occ_single[cell1];
+                                            let g2 = occ_single[cell2];
+                                            occ_single[cell1] = g2;
+                                            occ_single[cell2] = g1;
+                                            if (g1 == usize::MAX) != (g2 == usize::MAX) {
+                                                let ty = fabric.grid[p1.0][p1.1];
+                                                if g1 == usize::MAX {
+                                                    remove_empty_sorted(&mut empties_by_type[ty as usize], p1);
+                                                    add_empty_sorted(&mut empties_by_type[ty as usize], p2);
+                                                } else {
+                                                    remove_empty_sorted(&mut empties_by_type[ty as usize], p2);
+                                                    add_empty_sorted(&mut empties_by_type[ty as usize], p1);
+                                                }
+                                            }
+                                        }
+                                    }
+                                    if !use_fast {
+                                        for &g in &moved_buf {
+                                            group_wl[g] = 0;
+                                            buckets_by_type[group_type[g] as usize].dirty = true;
+                                        }
+                                        for &ci in &aff_buf {
+                                            if let Some((si, di, weight)) = conn_endpoints[ci] {
+                                                let d = manhattan(pos[si].0, pos[si].1, pos[di].0, pos[di].1) * weight;
+                                                group_wl[si] += d;
+                                                group_wl[di] += d;
+                                                buckets_by_type[group_type[si] as usize].dirty = true;
+                                                buckets_by_type[group_type[di] as usize].dirty = true;
+                                            }
+                                        }
+                                    }
+                                    accepted += 1;
+                                    outer_accepted += 1;
+                                } else {
+                                    unroute_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, skip_cmaps);
+                                    for dr in 0..bh {
+                                        for dc in 0..bw {
+                                            let p1 = (r1 + dr, c1 + dc);
+                                            let p2 = (r2 + dr, c2 + dc);
+                                            let g1 = occ_single[p1.0 * cols + p1.1];
+                                            let g2 = occ_single[p2.0 * cols + p2.1];
+                                            if g1 != usize::MAX { pos[g1] = p1; }
+                                            if g2 != usize::MAX { pos[g2] = p2; }
+                                        }
+                                    }
+                                    route_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, skip_cmaps);
+                                    rejected += 1;
+                                }
+                            }
+                        }
+                    }
+                } else if !types_with_multiple.is_empty() {
+                    // GUIDED 3-4-WAY EJECTION / RIPPLE CHAIN (closed cycle or open to empty)
+                    let (g0, ty) = if use_hotspot && !hotspot_groups.is_empty() && rng.gen_range(0..100) < 35 {
+                        let ha = hotspot_groups[rng.gen_range(0..hotspot_groups.len())];
+                        (ha, group_type[ha])
+                    } else {
+                        let ty = types_with_multiple[rng.gen_range(0..types_with_multiple.len())];
+                        let a = buckets_by_type[ty as usize].pick_fast(&group_wl, &mut rng, use_fast);
+                        (a, ty)
+                    };
+                    let tbl = &nearest_tiles[ty as usize];
+                    let lens = &nearest_tiles_len[ty as usize];
+                    if !tbl.is_empty() && coloc_set_of[g0].is_none() {
+                        let max_len = if rng.gen_bool(0.6) { 3usize } else { 4usize };
+                        let mut chain_g = [0usize; 4];
+                        let mut chain_p = [(0usize, 0usize); 4];
+                        chain_g[0] = g0;
+                        chain_p[0] = pos[g0];
+                        let mut len = 1usize;
+                        let mut open_end: Option<(usize, usize)> = None;
+                        for _ in 1..max_len {
+                            let cur = chain_g[len - 1];
+                            let p_cur = chain_p[len - 1];
+                            let (tr, tc) = match weighted_median_target(cur, &conns_for_group, &conn_endpoints, &pos, rows, cols) {
+                                Some(med) => jitter_target(p_cur, med, r_lim, rows, cols, &mut rng),
+                                None => (rng.gen_range(0..rows), rng.gen_range(0..cols)),
+                            };
+                            let cell = tr * cols + tc;
+                            let k = (lens[cell] as usize).min(4);
+                            if k == 0 { break; }
+                            let start_i = rng.gen_range(0..k);
+                            let mut extended = false;
+                            for off in 0..k {
+                                let cand_p = tbl[cell][(start_i + off) % k];
+                                if fabric.grid[cand_p.0][cand_p.1] != ty { continue; }
+                                if chain_p[..len].contains(&cand_p) { continue; }
+                                let occ = occ_single[cand_p.0 * cols + cand_p.1];
+                                if occ == usize::MAX {
+                                    open_end = Some(cand_p);
+                                    extended = true;
+                                    break;
+                                } else if group_type[occ] == ty && coloc_set_of[occ].is_none() && !chain_g[..len].contains(&occ) {
+                                    chain_g[len] = occ;
+                                    chain_p[len] = cand_p;
+                                    len += 1;
+                                    extended = true;
+                                    break;
+                                }
+                            }
+                            if !extended || open_end.is_some() { break; }
+                        }
+                        if (open_end.is_some() && len >= 2) || (open_end.is_none() && len >= 3) {
+                            moved_buf.clear();
+                            moved_buf.extend_from_slice(&chain_g[..len]);
+                            collect_affected(&moved_buf, &conns_for_group, &mut seen_gen, &mut gen_counter, &mut aff_buf);
+                            unroute_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, skip_cmaps);
+                            if let Some(end_p) = open_end {
+                                for i in 0..(len - 1) {
+                                    pos[chain_g[i]] = chain_p[i + 1];
+                                }
+                                pos[chain_g[len - 1]] = end_p;
+                            } else {
+                                for i in 0..len {
+                                    pos[chain_g[i]] = chain_p[(i + 1) % len];
+                                }
+                            }
+                            route_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, skip_cmaps);
+                            let new_cost = cost_from_clusters_w(&cmaps, &per_cluster_wl, &per_cluster_wl_sq, max_cong_w, cong_w, convex_w_eff, quad_w_eff);
+                            let delta = new_cost - current_cost;
+                            if delta < 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
+                                current_cost = new_cost;
+                                if let Some(end_p) = open_end {
+                                    occ_single[chain_p[0].0 * cols + chain_p[0].1] = usize::MAX;
+                                    for i in 0..(len - 1) {
+                                        let p_dst = chain_p[i + 1];
+                                        occ_single[p_dst.0 * cols + p_dst.1] = chain_g[i];
+                                    }
+                                    occ_single[end_p.0 * cols + end_p.1] = chain_g[len - 1];
+                                    remove_empty_sorted(&mut empties_by_type[ty as usize], end_p);
+                                    add_empty_sorted(&mut empties_by_type[ty as usize], chain_p[0]);
+                                } else {
+                                    for i in 0..len {
+                                        let p_dst = chain_p[(i + 1) % len];
+                                        occ_single[p_dst.0 * cols + p_dst.1] = chain_g[i];
+                                    }
+                                }
+                                if !use_fast {
+                                    for &g in &moved_buf {
+                                        group_wl[g] = 0;
+                                        buckets_by_type[group_type[g] as usize].dirty = true;
+                                    }
+                                    for &ci in &aff_buf {
+                                        if let Some((si, di, weight)) = conn_endpoints[ci] {
+                                            let d = manhattan(pos[si].0, pos[si].1, pos[di].0, pos[di].1) * weight;
+                                            group_wl[si] += d;
+                                            group_wl[di] += d;
+                                            buckets_by_type[group_type[si] as usize].dirty = true;
+                                            buckets_by_type[group_type[di] as usize].dirty = true;
+                                        }
+                                    }
+                                }
+                                accepted += 1;
+                                outer_accepted += 1;
+                            } else {
+                                unroute_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, skip_cmaps);
+                                for i in 0..len {
+                                    pos[chain_g[i]] = chain_p[i];
+                                }
+                                route_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, skip_cmaps);
+                                rejected += 1;
+                            }
+                        }
+                    }
+                }
+            } else {
             let move_kind = rng.gen_range(0..100);
 
             if move_kind < 20 && !mut_pos.is_empty() {
                 // FULL SWAP: swap tile types + occupants at two non-IO positions
                 let ia = rng.gen_range(0..mut_pos.len());
-                let ib = rng.gen_range(0..mut_pos.len());
-                if ia == ib { continue; }
                 let (ra, ca) = mut_pos[ia];
+                let ib = if use_rlim {
+                    let mut best_i = rng.gen_range(0..mut_pos.len());
+                    let mut best_d = manhattan(ra, ca, mut_pos[best_i].0, mut_pos[best_i].1) as usize;
+                    for _ in 0..7 {
+                        if best_d <= r_lim && best_i != ia { break; }
+                        let cand = rng.gen_range(0..mut_pos.len());
+                        if cand == ia { continue; }
+                        let d = manhattan(ra, ca, mut_pos[cand].0, mut_pos[cand].1) as usize;
+                        if d < best_d || best_i == ia {
+                            best_d = d;
+                            best_i = cand;
+                        }
+                    }
+                    best_i
+                } else {
+                    rng.gen_range(0..mut_pos.len())
+                };
+                if ia == ib { continue; }
                 let (rb, cb) = mut_pos[ib];
 
                 let ty_a = fabric.grid[ra][ca];
@@ -2987,7 +4026,7 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
                 collect_affected(moved, &conns_for_group, &mut seen_gen, &mut gen_counter, &mut aff_buf);
 
                 // Unroute affected connections
-                unroute_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
+                unroute_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, skip_cmaps);
 
                 // Apply move
                 fabric.grid[ra][ca] = ty_b;
@@ -2996,9 +4035,9 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
                 if let Some(gb) = g_b { pos[gb] = (ra, ca); }
 
                 // Re-route affected connections
-                route_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
+                route_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, skip_cmaps);
 
-                let new_cost = cost_from_clusters(&cmaps, &per_cluster_wl);
+                let new_cost = cost_from_clusters_w(&cmaps, &per_cluster_wl, &per_cluster_wl_sq, max_cong_w, cong_w, convex_w_eff, quad_w_eff);
                 let delta = new_cost - current_cost;
 
                 if delta < 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
@@ -3021,29 +4060,31 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
                         if let Some(gb) = g_b { occ_multi[cell_a].push(gb); }
                     }
                     // Update per-group wirelength & invalidate dirty buckets
-                    for &g in moved {
-                        group_wl[g] = 0;
-                        if !multi_ctx {
-                            buckets_by_type[group_type[g] as usize].dirty = true;
-                        } else {
-                            all_gs_bucket.dirty = true;
-                            if let Some(bi) = group_ctx_bucket[g] { buckets_by_type_ctx[bi].dirty = true; }
-                        }
-                    }
-                    for &ci in &aff_buf {
-                        if let Some((si, di, weight)) = conn_endpoints[ci] {
-                            let (r1, c1) = pos[si];
-                            let (r2, c2) = pos[di];
-                            let d = manhattan(r1, c1, r2, c2) * weight;
-                            group_wl[si] += d;
-                            group_wl[di] += d;
+                    if !use_fast {
+                        for &g in moved {
+                            group_wl[g] = 0;
                             if !multi_ctx {
-                                buckets_by_type[group_type[si] as usize].dirty = true;
-                                buckets_by_type[group_type[di] as usize].dirty = true;
+                                buckets_by_type[group_type[g] as usize].dirty = true;
                             } else {
                                 all_gs_bucket.dirty = true;
-                                if let Some(bi) = group_ctx_bucket[si] { buckets_by_type_ctx[bi].dirty = true; }
-                                if let Some(bi) = group_ctx_bucket[di] { buckets_by_type_ctx[bi].dirty = true; }
+                                if let Some(bi) = group_ctx_bucket[g] { buckets_by_type_ctx[bi].dirty = true; }
+                            }
+                        }
+                        for &ci in &aff_buf {
+                            if let Some((si, di, weight)) = conn_endpoints[ci] {
+                                let (r1, c1) = pos[si];
+                                let (r2, c2) = pos[di];
+                                let d = manhattan(r1, c1, r2, c2) * weight;
+                                group_wl[si] += d;
+                                group_wl[di] += d;
+                                if !multi_ctx {
+                                    buckets_by_type[group_type[si] as usize].dirty = true;
+                                    buckets_by_type[group_type[di] as usize].dirty = true;
+                                } else {
+                                    all_gs_bucket.dirty = true;
+                                    if let Some(bi) = group_ctx_bucket[si] { buckets_by_type_ctx[bi].dirty = true; }
+                                    if let Some(bi) = group_ctx_bucket[di] { buckets_by_type_ctx[bi].dirty = true; }
+                                }
                             }
                         }
                     }
@@ -3051,34 +4092,137 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
                     outer_accepted += 1;
                 } else {
                     // Undo: unroute new, undo move, re-route old
-                    unroute_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
+                    unroute_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, skip_cmaps);
 
                     fabric.grid[ra][ca] = ty_a;
                     fabric.grid[rb][cb] = ty_b;
                     if let Some(ga) = g_a { pos[ga] = (ra, ca); }
                     if let Some(gb) = g_b { pos[gb] = (rb, cb); }
 
-                    route_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
+                    route_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, skip_cmaps);
 
                     rejected += 1;
                 }
             } else if move_kind < 70 {
                 // PLACEMENT SWAP: two same-type groups (same context for multi-ctx)
+                let mut guided_empty_move: Option<(usize, TileType, (usize, usize))> = None;
                 let (g1, g2) = if multi_ctx {
                     if buckets_by_type_ctx.is_empty() { continue; }
                     let bi = rng.gen_range(0..buckets_by_type_ctx.len());
                     let bucket = &mut buckets_by_type_ctx[bi];
-                    let a = bucket.pick(&group_wl, &mut rng);
-                    let b = bucket.ids[rng.gen_range(0..bucket.ids.len())];
+                    let a = bucket.pick_fast(&group_wl, &mut rng, use_fast);
+                    let pa = pos[a];
+                    let b = if use_rlim {
+                        let mut best_b = bucket.ids[rng.gen_range(0..bucket.ids.len())];
+                        let mut best_d = manhattan(pa.0, pa.1, pos[best_b].0, pos[best_b].1) as usize;
+                        for _ in 0..7 {
+                            if best_d <= r_lim && best_b != a { break; }
+                            let cand = bucket.ids[rng.gen_range(0..bucket.ids.len())];
+                            if cand == a { continue; }
+                            let d = manhattan(pa.0, pa.1, pos[cand].0, pos[cand].1) as usize;
+                            if d < best_d || best_b == a {
+                                best_d = d;
+                                best_b = cand;
+                            }
+                        }
+                        best_b
+                    } else {
+                        bucket.ids[rng.gen_range(0..bucket.ids.len())]
+                    };
                     (a, b)
                 } else {
                     if types_with_multiple.is_empty() { continue; }
-                    let ty = types_with_multiple[rng.gen_range(0..types_with_multiple.len())];
-                    let bucket = &mut buckets_by_type[ty as usize];
-                    let a = bucket.pick(&group_wl, &mut rng);
-                    let b = bucket.ids[rng.gen_range(0..bucket.ids.len())];
-                    (a, b)
+                    let (a, ty) = if use_hotspot && !hotspot_groups.is_empty() && rng.gen_range(0..100) < 35 {
+                        let ha = hotspot_groups[rng.gen_range(0..hotspot_groups.len())];
+                        (ha, group_type[ha])
+                    } else {
+                        let ty = types_with_multiple[rng.gen_range(0..types_with_multiple.len())];
+                        let a = buckets_by_type[ty as usize].pick_fast(&group_wl, &mut rng, use_fast);
+                        (a, ty)
+                    };
+                    let pa = pos[a];
+                    let mut guided_partner: Option<usize> = None;
+                    if use_guided && build_spatial && !nearest_tiles[ty as usize].is_empty() && rng.gen_range(0..100) < 55 {
+                        if let Some(med) = weighted_median_target(a, &conns_for_group, &conn_endpoints, &pos, rows, cols) {
+                            let (tr, tc) = jitter_target(pa, med, r_lim, rows, cols, &mut rng);
+                            let cell = tr * cols + tc;
+                            let k = (nearest_tiles_len[ty as usize][cell] as usize).min(4);
+                            if k > 0 {
+                                let cand_p = nearest_tiles[ty as usize][cell][rng.gen_range(0..k)];
+                                if cand_p != pa && fabric.grid[cand_p.0][cand_p.1] == ty {
+                                    let occ = occ_single[cand_p.0 * cols + cand_p.1];
+                                    if occ == usize::MAX && coloc_set_of[a].is_none() {
+                                        guided_empty_move = Some((a, ty, cand_p));
+                                    } else if occ != usize::MAX && occ != a && group_type[occ] == ty {
+                                        guided_partner = Some(occ);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if let Some(b) = guided_partner {
+                        (a, b)
+                    } else if guided_empty_move.is_some() {
+                        (a, a)
+                    } else {
+                        let bucket = &mut buckets_by_type[ty as usize];
+                        let b = if use_rlim {
+                            let mut best_b = bucket.ids[rng.gen_range(0..bucket.ids.len())];
+                            let mut best_d = manhattan(pa.0, pa.1, pos[best_b].0, pos[best_b].1) as usize;
+                            for _ in 0..7 {
+                                if best_d <= r_lim && best_b != a { break; }
+                                let cand = bucket.ids[rng.gen_range(0..bucket.ids.len())];
+                                if cand == a { continue; }
+                                let d = manhattan(pa.0, pa.1, pos[cand].0, pos[cand].1) as usize;
+                                if d < best_d || best_b == a {
+                                    best_d = d;
+                                    best_b = cand;
+                                }
+                            }
+                            best_b
+                        } else {
+                            bucket.ids[rng.gen_range(0..bucket.ids.len())]
+                        };
+                        (a, b)
+                    }
                 };
+                if let Some((g, ty, new_pos)) = guided_empty_move {
+                    let old_pos = pos[g];
+                    let moved = [g];
+                    collect_affected(&moved, &conns_for_group, &mut seen_gen, &mut gen_counter, &mut aff_buf);
+                    unroute_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, skip_cmaps);
+                    pos[g] = new_pos;
+                    route_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, skip_cmaps);
+                    let new_cost = cost_from_clusters_w(&cmaps, &per_cluster_wl, &per_cluster_wl_sq, max_cong_w, cong_w, convex_w_eff, quad_w_eff);
+                    let delta = new_cost - current_cost;
+                    if delta < 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
+                        current_cost = new_cost;
+                        occ_single[old_pos.0 * cols + old_pos.1] = usize::MAX;
+                        occ_single[new_pos.0 * cols + new_pos.1] = g;
+                        remove_empty_sorted(&mut empties_by_type[ty as usize], new_pos);
+                        add_empty_sorted(&mut empties_by_type[ty as usize], old_pos);
+                        if !use_fast {
+                            group_wl[g] = 0;
+                            buckets_by_type[ty as usize].dirty = true;
+                            for &ci in &aff_buf {
+                                if let Some((si, di, weight)) = conn_endpoints[ci] {
+                                    let d = manhattan(pos[si].0, pos[si].1, pos[di].0, pos[di].1) * weight;
+                                    group_wl[si] += d;
+                                    group_wl[di] += d;
+                                    buckets_by_type[group_type[si] as usize].dirty = true;
+                                    buckets_by_type[group_type[di] as usize].dirty = true;
+                                }
+                            }
+                        }
+                        accepted += 1;
+                        outer_accepted += 1;
+                    } else {
+                        unroute_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, skip_cmaps);
+                        pos[g] = old_pos;
+                        route_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, skip_cmaps);
+                        rejected += 1;
+                    }
+                } else {
                 if g1 == g2 { continue; }
 
                 // Borrow full co-location sets without cloning
@@ -3130,14 +4274,14 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
                 moved_buf.extend_from_slice(set2);
                 collect_affected(&moved_buf, &conns_for_group, &mut seen_gen, &mut gen_counter, &mut aff_buf);
 
-                unroute_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
+                unroute_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, skip_cmaps);
 
                 for &gi in set1 { pos[gi] = p2; }
                 for &gi in set2 { pos[gi] = p1; }
 
-                route_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
+                route_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, skip_cmaps);
 
-                let new_cost = cost_from_clusters(&cmaps, &per_cluster_wl);
+                let new_cost = cost_from_clusters_w(&cmaps, &per_cluster_wl, &per_cluster_wl_sq, max_cong_w, cong_w, convex_w_eff, quad_w_eff);
                 let delta = new_cost - current_cost;
 
                 if delta < 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
@@ -3151,46 +4295,49 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
                         for &gi in set1 { occ_multi[cell2].push(gi); }
                         for &gi in set2 { occ_multi[cell1].push(gi); }
                     }
-                    for &g in &moved_buf {
-                        group_wl[g] = 0;
-                        if !multi_ctx {
-                            buckets_by_type[group_type[g] as usize].dirty = true;
-                        } else {
-                            all_gs_bucket.dirty = true;
-                            if let Some(bi) = group_ctx_bucket[g] { buckets_by_type_ctx[bi].dirty = true; }
-                        }
-                    }
-                    for &ci in &aff_buf {
-                        if let Some((si, di, weight)) = conn_endpoints[ci] {
-                            let (r1, c1) = pos[si];
-                            let (r2, c2) = pos[di];
-                            let d = manhattan(r1, c1, r2, c2) * weight;
-                            group_wl[si] += d;
-                            group_wl[di] += d;
+                    if !use_fast {
+                        for &g in &moved_buf {
+                            group_wl[g] = 0;
                             if !multi_ctx {
-                                buckets_by_type[group_type[si] as usize].dirty = true;
-                                buckets_by_type[group_type[di] as usize].dirty = true;
+                                buckets_by_type[group_type[g] as usize].dirty = true;
                             } else {
                                 all_gs_bucket.dirty = true;
-                                if let Some(bi) = group_ctx_bucket[si] { buckets_by_type_ctx[bi].dirty = true; }
-                                if let Some(bi) = group_ctx_bucket[di] { buckets_by_type_ctx[bi].dirty = true; }
+                                if let Some(bi) = group_ctx_bucket[g] { buckets_by_type_ctx[bi].dirty = true; }
+                            }
+                        }
+                        for &ci in &aff_buf {
+                            if let Some((si, di, weight)) = conn_endpoints[ci] {
+                                let (r1, c1) = pos[si];
+                                let (r2, c2) = pos[di];
+                                let d = manhattan(r1, c1, r2, c2) * weight;
+                                group_wl[si] += d;
+                                group_wl[di] += d;
+                                if !multi_ctx {
+                                    buckets_by_type[group_type[si] as usize].dirty = true;
+                                    buckets_by_type[group_type[di] as usize].dirty = true;
+                                } else {
+                                    all_gs_bucket.dirty = true;
+                                    if let Some(bi) = group_ctx_bucket[si] { buckets_by_type_ctx[bi].dirty = true; }
+                                    if let Some(bi) = group_ctx_bucket[di] { buckets_by_type_ctx[bi].dirty = true; }
+                                }
                             }
                         }
                     }
                     accepted += 1;
                     outer_accepted += 1;
                 } else {
-                    unroute_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
+                    unroute_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, skip_cmaps);
                     for &gi in set1 { pos[gi] = p1; }
                     for &gi in set2 { pos[gi] = p2; }
-                    route_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
+                    route_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, skip_cmaps);
                     rejected += 1;
+                }
                 }
             } else {
                 // MOVE TO AVAILABLE: move a group (+ co-location partners) to a
                 // tile that has no context conflict.
                 if multi_ctx {
-                    let g = all_gs_bucket.pick(&group_wl, &mut rng);
+                    let g = all_gs_bucket.pick_fast(&group_wl, &mut rng, use_fast);
                     let coloc: &[usize] = match coloc_set_of[g] {
                         Some(si) => &coloc_sets_idx[si],
                         None => std::slice::from_ref(&g),
@@ -3244,13 +4391,13 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
                     let old_pos = pos[g];
 
                     collect_affected(coloc, &conns_for_group, &mut seen_gen, &mut gen_counter, &mut aff_buf);
-                    unroute_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
+                    unroute_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, skip_cmaps);
 
                     for &gi in coloc { pos[gi] = new_pos; }
 
-                    route_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
+                    route_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, skip_cmaps);
 
-                    let new_cost = cost_from_clusters(&cmaps, &per_cluster_wl);
+                    let new_cost = cost_from_clusters_w(&cmaps, &per_cluster_wl, &per_cluster_wl_sq, max_cong_w, cong_w, convex_w_eff, quad_w_eff);
                     let delta = new_cost - current_cost;
 
                     if delta < 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
@@ -3260,28 +4407,32 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
                         for &gi in coloc {
                             occ_multi[old_cell].retain(|&x| x != gi);
                             occ_multi[new_cell].push(gi);
-                            group_wl[gi] = 0;
-                            all_gs_bucket.dirty = true;
-                            if let Some(bi) = group_ctx_bucket[gi] { buckets_by_type_ctx[bi].dirty = true; }
-                        }
-                        for &ci in &aff_buf {
-                            if let Some((si, di, weight)) = conn_endpoints[ci] {
-                                let (r1, c1) = pos[si];
-                                let (r2, c2) = pos[di];
-                                let d = manhattan(r1, c1, r2, c2) * weight;
-                                group_wl[si] += d;
-                                group_wl[di] += d;
+                            if !use_fast {
+                                group_wl[gi] = 0;
                                 all_gs_bucket.dirty = true;
-                                if let Some(bi) = group_ctx_bucket[si] { buckets_by_type_ctx[bi].dirty = true; }
-                                if let Some(bi) = group_ctx_bucket[di] { buckets_by_type_ctx[bi].dirty = true; }
+                                if let Some(bi) = group_ctx_bucket[gi] { buckets_by_type_ctx[bi].dirty = true; }
+                            }
+                        }
+                        if !use_fast {
+                            for &ci in &aff_buf {
+                                if let Some((si, di, weight)) = conn_endpoints[ci] {
+                                    let (r1, c1) = pos[si];
+                                    let (r2, c2) = pos[di];
+                                    let d = manhattan(r1, c1, r2, c2) * weight;
+                                    group_wl[si] += d;
+                                    group_wl[di] += d;
+                                    all_gs_bucket.dirty = true;
+                                    if let Some(bi) = group_ctx_bucket[si] { buckets_by_type_ctx[bi].dirty = true; }
+                                    if let Some(bi) = group_ctx_bucket[di] { buckets_by_type_ctx[bi].dirty = true; }
+                                }
                             }
                         }
                         accepted += 1;
                         outer_accepted += 1;
                     } else {
-                        unroute_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
+                        unroute_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, skip_cmaps);
                         for &gi in coloc { pos[gi] = old_pos; }
-                        route_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
+                        route_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, skip_cmaps);
                         rejected += 1;
                     }
                 } else {
@@ -3297,21 +4448,69 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
                     if n_types == 0 { continue; }
 
                     let ty = types_with_empties[rng.gen_range(0..n_types)];
-                    let g = buckets_by_type[ty as usize].pick(&group_wl, &mut rng);
+                    let g = buckets_by_type[ty as usize].pick_fast(&group_wl, &mut rng, use_fast);
                     let empty_list = &empties_by_type[ty as usize];
-                    let new_pos = empty_list[rng.gen_range(0..empty_list.len())];
                     let old_pos = pos[g];
+                    let new_pos = if use_guided && build_spatial && rng.gen_range(0..100) < 55 {
+                        if let Some(med) = weighted_median_target(g, &conns_for_group, &conn_endpoints, &pos, rows, cols) {
+                            let (tr, tc) = jitter_target(old_pos, med, r_lim, rows, cols, &mut rng);
+                            let mut found: Option<(usize, usize)> = None;
+                            if !nearest_tiles[ty as usize].is_empty() {
+                                let cell = tr * cols + tc;
+                                let k = (nearest_tiles_len[ty as usize][cell] as usize).min(8);
+                                for i in 0..k {
+                                    let p = nearest_tiles[ty as usize][cell][i];
+                                    if fabric.grid[p.0][p.1] == ty && occ_single[p.0 * cols + p.1] == usize::MAX {
+                                        found = Some(p);
+                                        break;
+                                    }
+                                }
+                            }
+                            if let Some(p) = found {
+                                p
+                            } else {
+                                let mut best_p = empty_list[rng.gen_range(0..empty_list.len())];
+                                let mut best_d = manhattan(tr, tc, best_p.0, best_p.1);
+                                for _ in 0..7 {
+                                    let cand = empty_list[rng.gen_range(0..empty_list.len())];
+                                    let d = manhattan(tr, tc, cand.0, cand.1);
+                                    if d < best_d {
+                                        best_d = d;
+                                        best_p = cand;
+                                    }
+                                }
+                                best_p
+                            }
+                        } else {
+                            empty_list[rng.gen_range(0..empty_list.len())]
+                        }
+                    } else if use_rlim {
+                        let mut best_p = empty_list[rng.gen_range(0..empty_list.len())];
+                        let mut best_d = manhattan(old_pos.0, old_pos.1, best_p.0, best_p.1) as usize;
+                        for _ in 0..7 {
+                            if best_d <= r_lim { break; }
+                            let cand = empty_list[rng.gen_range(0..empty_list.len())];
+                            let d = manhattan(old_pos.0, old_pos.1, cand.0, cand.1) as usize;
+                            if d < best_d {
+                                best_d = d;
+                                best_p = cand;
+                            }
+                        }
+                        best_p
+                    } else {
+                        empty_list[rng.gen_range(0..empty_list.len())]
+                    };
 
                     let moved = [g];
                     collect_affected(&moved, &conns_for_group, &mut seen_gen, &mut gen_counter, &mut aff_buf);
 
-                    unroute_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
+                    unroute_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, skip_cmaps);
 
                     pos[g] = new_pos;
 
-                    route_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
+                    route_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, skip_cmaps);
 
-                    let new_cost = cost_from_clusters(&cmaps, &per_cluster_wl);
+                    let new_cost = cost_from_clusters_w(&cmaps, &per_cluster_wl, &per_cluster_wl_sq, max_cong_w, cong_w, convex_w_eff, quad_w_eff);
                     let delta = new_cost - current_cost;
 
                     if delta < 0.0 || rng.gen::<f64>() < (-delta / temperature).exp() {
@@ -3320,42 +4519,67 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
                         occ_single[new_pos.0 * cols + new_pos.1] = g;
                         remove_empty_sorted(&mut empties_by_type[ty as usize], new_pos);
                         add_empty_sorted(&mut empties_by_type[ty as usize], old_pos);
-                        group_wl[g] = 0;
-                        buckets_by_type[ty as usize].dirty = true;
-                        for &ci in &aff_buf {
-                            if let Some((si, di, weight)) = conn_endpoints[ci] {
-                                let (r1, c1) = pos[si];
-                                let (r2, c2) = pos[di];
-                                let d = manhattan(r1, c1, r2, c2) * weight;
-                                group_wl[si] += d;
-                                group_wl[di] += d;
-                                buckets_by_type[group_type[si] as usize].dirty = true;
-                                buckets_by_type[group_type[di] as usize].dirty = true;
+                        if !use_fast {
+                            group_wl[g] = 0;
+                            buckets_by_type[ty as usize].dirty = true;
+                            for &ci in &aff_buf {
+                                if let Some((si, di, weight)) = conn_endpoints[ci] {
+                                    let (r1, c1) = pos[si];
+                                    let (r2, c2) = pos[di];
+                                    let d = manhattan(r1, c1, r2, c2) * weight;
+                                    group_wl[si] += d;
+                                    group_wl[di] += d;
+                                    buckets_by_type[group_type[si] as usize].dirty = true;
+                                    buckets_by_type[group_type[di] as usize].dirty = true;
+                                }
                             }
                         }
                         accepted += 1;
                         outer_accepted += 1;
                     } else {
-                        unroute_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
+                        unroute_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, skip_cmaps);
                         pos[g] = old_pos;
-                        route_fast(&mut cmaps, &mut per_cluster_wl, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos);
+                        route_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, skip_cmaps);
                         rejected += 1;
                     }
                 }
             }
+            }
 
-            // Track best
-            if current_cost < best_cost {
-                best_pos.copy_from_slice(&pos);
-                best_cost = current_cost;
-                if !config.fixed_fabric {
-                    best_fabric = fabric.clone();
+            // Track best on the EXACT true objective (1000*MaxCong + 10*TotalCong + 5*WL),
+            // or lexicographic (MaxCong, TotalCong, WL) for chiplet local V5 PhysicalObjective alignment.
+            if !skip_cmaps {
+                let is_better = if is_local_v5 {
+                    let lex = lex_from_clusters(&cmaps, &per_cluster_wl);
+                    if lex < best_lex {
+                        best_lex = lex;
+                        true
+                    } else {
+                        false
+                    }
+                } else {
+                    let true_cost = if sa_surrogate {
+                        cost_from_clusters(&cmaps, &per_cluster_wl)
+                    } else {
+                        current_cost
+                    };
+                    true_cost < best_cost
+                };
+                if is_better {
+                    best_pos.copy_from_slice(&pos);
+                    best_cost = cost_from_clusters(&cmaps, &per_cluster_wl);
+                    if use_xyyx {
+                        best_route_yx.copy_from_slice(&conn_route_yx);
+                    }
+                    if !config.fixed_fabric {
+                        best_fabric = fabric.clone();
+                    }
                 }
             }
 
             // Periodic verification in debug builds
             #[cfg(debug_assertions)]
-            if total_iters % 5000 == 0 {
+            if total_iters % 5000 == 0 && !skip_cmaps && !use_xyyx {
                 let mut verify_state = PlacementState::new();
                 for (gi, &(r, c)) in pos.iter().enumerate() {
                     if r < rows && c < cols {
@@ -3364,17 +4588,18 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
                 }
                 local_problem.fabric = fabric.clone();
                 let (verify_cost, _) = compute_cost(&local_problem, &verify_state);
+                let inc_true = cost_from_clusters(&cmaps, &per_cluster_wl);
                 assert!(
-                    (verify_cost - current_cost).abs() < 1.0,
+                    (verify_cost - inc_true).abs() < 1.0,
                     "Incremental cost drift: incremental={:.1}, full={:.1}, iter={}",
-                    current_cost, verify_cost, total_iters
+                    inc_true, verify_cost, total_iters
                 );
             }
         }
 
         cost_history.push((total_iters, current_cost));
 
-        if outer % 100 == 0 {
+        if !is_local_v5 && outer % 100 == 0 {
             let rate = if accepted + rejected > 0 {
                 accepted as f64 / (accepted + rejected) as f64
             } else {
@@ -3386,8 +4611,239 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
         outer += 1;
 
         if outer > 200 && outer_accepted == 0 {
-            println!("  Frozen at outer iteration {} (no accepts in inner loop)", outer);
+            if !is_local_v5 {
+                println!("  Frozen at outer iteration {} (no accepts in inner loop)", outer);
+            }
             break;
+        }
+    }
+
+    if !cmaps_synced {
+        rebuild_cmaps(
+            &mut cmaps,
+            &mut per_cluster_wl,
+            &mut per_cluster_wl_sq,
+            &conn_endpoints,
+            &conn_to_clusters,
+            &pos,
+            &conn_route_yx,
+        );
+        let tc = cost_from_clusters(&cmaps, &per_cluster_wl);
+        let better = if is_local_v5 {
+            let lex = lex_from_clusters(&cmaps, &per_cluster_wl);
+            if lex < best_lex {
+                best_lex = lex;
+                true
+            } else {
+                false
+            }
+        } else {
+            tc < best_cost
+        };
+        if better {
+            best_pos.copy_from_slice(&pos);
+            best_cost = tc;
+            if use_xyyx {
+                best_route_yx.copy_from_slice(&conn_route_yx);
+            }
+            if !config.fixed_fabric {
+                best_fabric = fabric.clone();
+            }
+        }
+    }
+
+    // --- Post-SA deterministic greedy 2-opt polish (HWSIM_SA_FAST=1) & 15-pass XY/YX RRR (HWSIM_SA_XYYX=1) ---
+    if iter_budget > 0 && n_groups > 0 && (use_fast || use_xyyx) {
+        pos.copy_from_slice(&best_pos);
+        fabric = best_fabric.clone();
+        conn_route_yx.copy_from_slice(&best_route_yx);
+        if !multi_ctx {
+            occ_single.fill(usize::MAX);
+            for (gi, &(r, c)) in pos.iter().enumerate() {
+                if r < rows && c < cols {
+                    occ_single[r * cols + c] = gi;
+                }
+            }
+        }
+        rebuild_cmaps(
+            &mut cmaps,
+            &mut per_cluster_wl,
+            &mut per_cluster_wl_sq,
+            &conn_endpoints,
+            &conn_to_clusters,
+            &pos,
+            &conn_route_yx,
+        );
+        let mut polish_cost = cost_from_clusters(&cmaps, &per_cluster_wl);
+        let mut polish_lex = lex_from_clusters(&cmaps, &per_cluster_wl);
+
+        if use_fast && !multi_ctx && build_spatial {
+            let mut polish_moves = 0usize;
+            for _sweep in 0..3 {
+                let mut improved = false;
+                for g1 in 0..num_ids {
+                    let ty = group_type[g1];
+                    if ty == TileType::Reserved || coloc_set_of[g1].is_some() {
+                        continue;
+                    }
+                    let tbl = &nearest_tiles[ty as usize];
+                    let lens = &nearest_tiles_len[ty as usize];
+                    if tbl.is_empty() {
+                        continue;
+                    }
+                    let p1 = pos[g1];
+                    if p1.0 >= rows || p1.1 >= cols {
+                        continue;
+                    }
+                    let mut cands: [(usize, usize); 12] = [(0, 0); 12];
+                    let mut ncands = 0usize;
+                    let cell1 = p1.0 * cols + p1.1;
+                    let k1 = (lens[cell1] as usize).min(8);
+                    for i in 0..k1 {
+                        let p = tbl[cell1][i];
+                        if p != p1 && fabric.grid[p.0][p.1] == ty {
+                            cands[ncands] = p;
+                            ncands += 1;
+                        }
+                    }
+                    if let Some((mr, mc)) = weighted_median_target(g1, &conns_for_group, &conn_endpoints, &pos, rows, cols) {
+                        let mcell = mr * cols + mc;
+                        let km = (lens[mcell] as usize).min(4);
+                        for i in 0..km {
+                            let p = tbl[mcell][i];
+                            if p != p1 && fabric.grid[p.0][p.1] == ty && !cands[..ncands].contains(&p) && ncands < 12 {
+                                cands[ncands] = p;
+                                ncands += 1;
+                            }
+                        }
+                    }
+                    for ci_p in 0..ncands {
+                        let p1_cur = pos[g1];
+                        let p2 = cands[ci_p];
+                        if p2 == p1_cur {
+                            continue;
+                        }
+                        let c1_idx = p1_cur.0 * cols + p1_cur.1;
+                        let c2_idx = p2.0 * cols + p2.1;
+                        let g2 = occ_single[c2_idx];
+                        if g2 == usize::MAX {
+                            let moved = [g1];
+                            collect_affected(&moved, &conns_for_group, &mut seen_gen, &mut gen_counter, &mut aff_buf);
+                            unroute_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, false);
+                            pos[g1] = p2;
+                            route_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, false);
+                            let nc_val = cost_from_clusters(&cmaps, &per_cluster_wl);
+                            let nc_lex = lex_from_clusters(&cmaps, &per_cluster_wl);
+                            let accept_p = if is_local_v5 { nc_lex < polish_lex } else { nc_val < polish_cost - 1e-9 };
+                            if accept_p {
+                                polish_cost = nc_val;
+                                polish_lex = nc_lex;
+                                occ_single[c1_idx] = usize::MAX;
+                                occ_single[c2_idx] = g1;
+                                improved = true;
+                                polish_moves += 1;
+                            } else {
+                                unroute_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, false);
+                                pos[g1] = p1_cur;
+                                route_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, false);
+                            }
+                        } else if g2 != g1 && group_type[g2] == ty && coloc_set_of[g2].is_none() {
+                            let moved = [g1, g2];
+                            collect_affected(&moved, &conns_for_group, &mut seen_gen, &mut gen_counter, &mut aff_buf);
+                            unroute_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, false);
+                            pos[g1] = p2;
+                            pos[g2] = p1_cur;
+                            route_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, false);
+                            let nc_val = cost_from_clusters(&cmaps, &per_cluster_wl);
+                            let nc_lex = lex_from_clusters(&cmaps, &per_cluster_wl);
+                            let accept_p = if is_local_v5 { nc_lex < polish_lex } else { nc_val < polish_cost - 1e-9 };
+                            if accept_p {
+                                polish_cost = nc_val;
+                                polish_lex = nc_lex;
+                                occ_single[c1_idx] = g2;
+                                occ_single[c2_idx] = g1;
+                                improved = true;
+                                polish_moves += 1;
+                            } else {
+                                unroute_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, false);
+                                pos[g1] = p1_cur;
+                                pos[g2] = p2;
+                                route_fast(&mut cmaps, &mut per_cluster_wl, &mut per_cluster_wl_sq, &aff_buf, &conn_to_clusters, &conn_endpoints, &pos, &conn_route_yx, false);
+                            }
+                        }
+                    }
+                }
+                if !improved {
+                    break;
+                }
+            }
+            if polish_moves > 0 && (if is_local_v5 { polish_lex < best_lex } else { polish_cost < best_cost }) {
+                best_pos.copy_from_slice(&pos);
+                best_cost = polish_cost;
+                best_lex = polish_lex;
+            }
+        }
+
+        if use_xyyx {
+            let mut diag_conns: Vec<usize> = Vec::new();
+            for (ci, ep) in conn_endpoints.iter().enumerate() {
+                if let Some((si, di, _)) = *ep {
+                    let (r1, c1) = pos[si];
+                    let (r2, c2) = pos[di];
+                    if r1 != r2 && c1 != c2 && !conn_to_clusters[ci].is_empty() {
+                        diag_conns.push(ci);
+                    }
+                }
+            }
+            for _pass in 0..15 {
+                let peak_u = cmaps.iter().map(|c| c.usage.max_usage).max().unwrap_or(0);
+                // Prioritize connections currently hitting peak_u links
+                diag_conns.sort_by_key(|&ci| {
+                    let (si, di, _) = conn_endpoints[ci].unwrap();
+                    let (r1, c1) = pos[si];
+                    let (r2, c2) = pos[di];
+                    let yx = conn_route_yx[ci];
+                    let hits_peak = peak_u >= 2 && cmaps.iter().any(|cm| cm.route_hits_usage(r1, c1, r2, c2, peak_u, yx));
+                    u8::from(!hits_peak)
+                });
+                let mut flips = 0usize;
+                for &ci in &diag_conns {
+                    let (si, di, weight) = conn_endpoints[ci].unwrap();
+                    let (r1, c1) = pos[si];
+                    let (r2, c2) = pos[di];
+                    let old_mc: u32 = cmaps.iter().map(|c| c.max_congestion()).max().unwrap_or(0);
+                    let old_tc: u32 = cmaps.iter().map(|c| c.total_congestion()).sum();
+                    let old_c3: u64 = cmaps.iter().map(|c| c.total_congestion_cubed()).sum();
+                    let old_yx = conn_route_yx[ci];
+                    let new_yx = !old_yx;
+                    for &cluster in &conn_to_clusters[ci] {
+                        cmaps[cluster].unroute_with_yx(r1, c1, r2, c2, weight, old_yx);
+                        cmaps[cluster].route_with_yx(r1, c1, r2, c2, weight, new_yx);
+                        cmaps[cluster].refresh_max_if_dirty();
+                    }
+                    let new_mc: u32 = cmaps.iter().map(|c| c.max_congestion()).max().unwrap_or(0);
+                    let new_tc: u32 = cmaps.iter().map(|c| c.total_congestion()).sum();
+                    let new_c3: u64 = cmaps.iter().map(|c| c.total_congestion_cubed()).sum();
+                    let old_obj = 1000.0 * old_mc as f64 + 10.0 * old_tc as f64;
+                    let new_obj = 1000.0 * new_mc as f64 + 10.0 * new_tc as f64;
+                    if new_obj < old_obj - 1e-9 || ((new_obj - old_obj).abs() <= 1e-9 && new_c3 < old_c3) {
+                        conn_route_yx[ci] = new_yx;
+                        flips += 1;
+                    } else {
+                        for &cluster in &conn_to_clusters[ci] {
+                            cmaps[cluster].unroute_with_yx(r1, c1, r2, c2, weight, new_yx);
+                            cmaps[cluster].route_with_yx(r1, c1, r2, c2, weight, old_yx);
+                            cmaps[cluster].refresh_max_if_dirty();
+                        }
+                    }
+                }
+                if flips == 0 {
+                    break;
+                }
+            }
+            let xyyx_cost = cost_from_clusters(&cmaps, &per_cluster_wl);
+            best_route_yx.copy_from_slice(&conn_route_yx);
+            best_cost = xyyx_cost;
         }
     }
 
@@ -3401,27 +4857,52 @@ pub fn anneal_with_config(problem: &PlacementProblem, config: &AnnealConfig) -> 
 
     // Final verification with full cost computation
     local_problem.fabric = best_fabric.clone();
-    let (verify_cost, final_breakdown) = compute_cost(&local_problem, &best_state);
+    let (verify_cost, final_wl, final_tc, final_mc, final_clinks) = if use_xyyx {
+        let mut vcmaps: Vec<CongestionMap> = vec![CongestionMap::for_fabric(&best_fabric); nc];
+        let mut vwls: Vec<u32> = vec![0; nc];
+        let mut vwl_sqs: Vec<u64> = vec![0; nc];
+        rebuild_cmaps(
+            &mut vcmaps,
+            &mut vwls,
+            &mut vwl_sqs,
+            &conn_endpoints,
+            &conn_to_clusters,
+            &best_pos,
+            &best_route_yx,
+        );
+        let wl: u32 = vwls.iter().sum();
+        let tc: u32 = vcmaps.iter().map(|c| c.total_congestion()).sum();
+        let mc: u32 = vcmaps.iter().map(|c| c.max_congestion()).max().unwrap_or(0);
+        let clinks: usize = vcmaps.iter().map(|c| c.congested_link_count()).sum();
+        let vcost = 1000.0 * mc as f64 + 10.0 * tc as f64 + 5.0 * wl as f64;
+        println!("[xyyx] WL={} TotalCong={} MaxCong={} Cost={:.1}", wl, tc, mc, vcost);
+        (vcost, wl, tc, mc, clinks)
+    } else {
+        let (vcost, fb) = compute_cost(&local_problem, &best_state);
+        (vcost, fb.total_wirelength, fb.total_congestion, fb.max_congestion, fb.congested_links)
+    };
 
     let elapsed = start_time.elapsed().as_secs_f64();
-    println!("\n=== Placement Result ({:.2}s, {:.0} iter/s) ===", elapsed, total_iters as f64 / elapsed);
-    println!("Total iterations: {}", total_iters);
-    println!("Accepted: {}, Rejected: {}", accepted, rejected);
-    println!("Final cost: {:.1} (verified: {:.1})", best_cost, verify_cost);
-    println!("  Wirelength:      {}", final_breakdown.total_wirelength);
-    println!("  Total congestion: {}", final_breakdown.total_congestion);
-    println!("  Max congestion:   {}", final_breakdown.max_congestion);
-    println!("  Congested links:  {}", final_breakdown.congested_links);
+    if !is_local_v5 {
+        println!("\n=== Placement Result ({:.2}s, {:.0} iter/s) ===", elapsed, total_iters as f64 / elapsed.max(1e-9));
+        println!("Total iterations: {}", total_iters);
+        println!("Accepted: {}, Rejected: {}", accepted, rejected);
+        println!("Final cost: {:.1} (verified: {:.1})", best_cost, verify_cost);
+        println!("  Wirelength:      {}", final_wl);
+        println!("  Total congestion: {}", final_tc);
+        println!("  Max congestion:   {}", final_mc);
+        println!("  Congested links:  {}", final_clinks);
+    }
 
     PlacementResult {
         initial_state,
         initial_cost,
         state: best_state,
         cost: best_cost,
-        total_wirelength: final_breakdown.total_wirelength,
-        total_congestion: final_breakdown.total_congestion,
-        max_congestion: final_breakdown.max_congestion,
-        congested_links: final_breakdown.congested_links,
+        total_wirelength: final_wl,
+        total_congestion: final_tc,
+        max_congestion: final_mc,
+        congested_links: final_clinks,
         cost_history,
         final_fabric: Some(best_fabric),
     }
@@ -3537,7 +5018,7 @@ pub fn anneal_co_optimize(
     let mut_pos = mutable_positions(&fabric);
 
     let n_groups = problem.groups.len();
-    let t_init = (current_cost * 0.1).max(10.0);
+    let t_init = ((current_cost * 0.1).max(10.0) * seeding::sa_temp_scale()).max(config.t_min);
     let inner_iters = (n_groups * 4).max(50);
 
     let mut temperature = t_init;

@@ -52,8 +52,419 @@ fn local_problem(p:&PlacementProblem,s:&PlacementState,chip:(usize,usize))->(Pla
     (q,local)
 }
 
+fn use_local_v5() -> bool {
+    std::env::var("HWSIM_CHIPLET_LOCAL_V5").as_deref() != Ok("0")
+}
+
+/// Evaluate exact local Manhattan wirelength (including edges to fixed gateway aliases).
+fn local_exact_wl(
+    local_q: &PlacementProblem,
+    state: &PlacementState,
+    fixed_positions: &HashMap<usize, (usize, usize)>,
+) -> u64 {
+    let pos_of = |id: usize| -> Option<(usize, usize)> {
+        state.pos.get(&id).copied().or_else(|| fixed_positions.get(&id).copied())
+    };
+    let mut wl = 0u64;
+    for e in &local_q.connections {
+        if let (Some((r1, c1)), Some((r2, c2))) = (pos_of(e.src), pos_of(e.dst)) {
+            wl += (r1.abs_diff(r2) + c1.abs_diff(c2)) as u64 * e.weight as u64;
+        }
+    }
+    wl
+}
+
+/// Deterministic weighted-median local WL polish anchored to fixed gateway endpoints.
+fn local_median_polish(
+    state: &mut PlacementState,
+    local_q: &PlacementProblem,
+    fixed_positions: &HashMap<usize, (usize, usize)>,
+    passes: usize,
+) -> u64 {
+    let h = local_q.fabric.rows();
+    let w = local_q.fabric.cols();
+    if h == 0 || w == 0 || local_q.groups.is_empty() {
+        return local_exact_wl(local_q, state, fixed_positions);
+    }
+    let mut adj: HashMap<usize, Vec<(usize, u32)>> = HashMap::new();
+    for e in &local_q.connections {
+        if e.src == e.dst { continue; }
+        adj.entry(e.src).or_default().push((e.dst, e.weight.max(1)));
+        adj.entry(e.dst).or_default().push((e.src, e.weight.max(1)));
+    }
+    let mut occ = vec![usize::MAX; h * w];
+    let mut gtype: HashMap<usize, TileType> = HashMap::new();
+    for g in &local_q.groups {
+        gtype.insert(g.id, g.tile_type);
+        if let Some(&(r, c)) = state.pos.get(&g.id) {
+            occ[r * w + c] = g.id;
+        }
+    }
+    let mut gids: Vec<usize> = local_q.groups.iter().map(|g| g.id).collect();
+    gids.sort_unstable();
+
+    let pos_of = |id: usize, st: &PlacementState| -> Option<(usize, usize)> {
+        st.pos.get(&id).copied().or_else(|| fixed_positions.get(&id).copied())
+    };
+    let incident_wl = |g: usize, p: (usize, usize), other: Option<(usize, (usize, usize))>, st: &PlacementState| -> i64 {
+        let Some(nbs) = adj.get(&g) else { return 0; };
+        let mut s = 0i64;
+        for &(nb, wt) in nbs {
+            let np = if let Some((og, op)) = other {
+                if nb == og { op } else if let Some(q) = pos_of(nb, st) { q } else { continue; }
+            } else if let Some(q) = pos_of(nb, st) {
+                q
+            } else {
+                continue;
+            };
+            s += (p.0.abs_diff(np.0) + p.1.abs_diff(np.1)) as i64 * wt as i64;
+        }
+        s
+    };
+
+    for _ in 0..passes {
+        let mut improved = false;
+        for &g1 in &gids {
+            let ty = gtype[&g1];
+            let p1 = state.pos[&g1];
+            let Some(nbs) = adj.get(&g1) else { continue; };
+            let mut rs: Vec<(usize, u32)> = Vec::with_capacity(nbs.len());
+            let mut cs: Vec<(usize, u32)> = Vec::with_capacity(nbs.len());
+            let mut tot_w = 0u64;
+            for &(nb, wt) in nbs {
+                if let Some((nr, nc)) = pos_of(nb, state) {
+                    rs.push((nr, wt));
+                    cs.push((nc, wt));
+                    tot_w += wt as u64;
+                }
+            }
+            if tot_w == 0 { continue; }
+            rs.sort_unstable_by_key(|x| x.0);
+            cs.sort_unstable_by_key(|x| x.0);
+            let half = (tot_w + 1) / 2;
+            let mut acc = 0u64;
+            let mut mr = p1.0;
+            for &(r, wt) in &rs { acc += wt as u64; if acc >= half { mr = r; break; } }
+            acc = 0;
+            let mut mc = p1.1;
+            for &(c, wt) in &cs { acc += wt as u64; if acc >= half { mc = c; break; } }
+
+            let r_lo = mr.saturating_sub(3);
+            let r_hi = (mr + 3).min(h - 1);
+            let c_lo = mc.saturating_sub(3);
+            let c_hi = (mc + 3).min(w - 1);
+            let mut best_delta = 0i64;
+            let mut best_cand: Option<(usize, usize, usize)> = None;
+            let base1 = incident_wl(g1, p1, None, state);
+            for rr in r_lo..=r_hi {
+                for cc in c_lo..=c_hi {
+                    if (rr, cc) == p1 || local_q.fabric.grid[rr][cc] != ty { continue; }
+                    let g2 = occ[rr * w + cc];
+                    let delta = if g2 == usize::MAX {
+                        incident_wl(g1, (rr, cc), None, state) - base1
+                    } else if g2 != g1 {
+                        let base2 = incident_wl(g2, (rr, cc), None, state);
+                        let new1 = incident_wl(g1, (rr, cc), Some((g2, p1)), state);
+                        let new2 = incident_wl(g2, p1, Some((g1, (rr, cc))), state);
+                        (new1 + new2) - (base1 + base2)
+                    } else {
+                        0
+                    };
+                    if delta < best_delta {
+                        best_delta = delta;
+                        best_cand = Some((rr, cc, g2));
+                    }
+                }
+            }
+            if let Some((rr, cc, g2)) = best_cand {
+                if g2 == usize::MAX {
+                    occ[p1.0 * w + p1.1] = usize::MAX;
+                    occ[rr * w + cc] = g1;
+                    state.place(g1, rr, cc);
+                } else {
+                    occ[p1.0 * w + p1.1] = g2;
+                    occ[rr * w + cc] = g1;
+                    state.swap(g1, g2);
+                }
+                improved = true;
+            }
+        }
+        if !improved { break; }
+    }
+    local_exact_wl(local_q, state, fixed_positions)
+}
+
+/// Build a gateway-anchored local seed (max-connected-first barycenter + median polish)
+/// and keep whichever of {gateway-anchored seed, polished translated Stage-1 init} has lower WL.
+fn seed_local_gateway_anchored(
+    local_q: &PlacementProblem,
+    fixed_positions: &HashMap<usize, (usize, usize)>,
+    translated_init: &PlacementState,
+) -> PlacementState {
+    let h = local_q.fabric.rows();
+    let w = local_q.fabric.cols();
+    let mut adj: HashMap<usize, Vec<(usize, u32)>> = HashMap::new();
+    let mut total_deg: HashMap<usize, u64> = HashMap::new();
+    for e in &local_q.connections {
+        if e.src == e.dst { continue; }
+        let wt = e.weight.max(1);
+        adj.entry(e.src).or_default().push((e.dst, wt));
+        adj.entry(e.dst).or_default().push((e.src, wt));
+        *total_deg.entry(e.src).or_default() += wt as u64;
+        *total_deg.entry(e.dst).or_default() += wt as u64;
+    }
+
+    let mut free_by_type: HashMap<TileType, Vec<(usize, usize)>> = HashMap::new();
+    for r in 0..h {
+        for c in 0..w {
+            let ty = local_q.fabric.grid[r][c];
+            if ty != TileType::Reserved {
+                free_by_type.entry(ty).or_default().push((r, c));
+            }
+        }
+    }
+
+    let mut placed_pos: HashMap<usize, (usize, usize)> = fixed_positions.clone();
+    let mut conn_to_placed: HashMap<usize, u64> = HashMap::new();
+    for (&fg, _) in fixed_positions {
+        if let Some(nbs) = adj.get(&fg) {
+            for &(nb, wt) in nbs {
+                *conn_to_placed.entry(nb).or_default() += wt as u64;
+            }
+        }
+    }
+
+    let mut unplaced: Vec<(usize, TileType)> = local_q.groups.iter().map(|g| (g.id, g.tile_type)).collect();
+    unplaced.sort_by_key(|x| x.0);
+    let mut gw_state = PlacementState::new();
+    let mut gw_ok = true;
+
+    while !unplaced.is_empty() {
+        let mut best_idx = 0usize;
+        let mut best_key = (0u64, 0u64, std::cmp::Reverse(usize::MAX));
+        for (i, &(gid, _)) in unplaced.iter().enumerate() {
+            let cp = conn_to_placed.get(&gid).copied().unwrap_or(0);
+            let td = total_deg.get(&gid).copied().unwrap_or(0);
+            let key = (cp, td, std::cmp::Reverse(gid));
+            if key > best_key {
+                best_key = key;
+                best_idx = i;
+            }
+        }
+        let (gid, ty) = unplaced.swap_remove(best_idx);
+        let (mut sr, mut sc, mut sw) = (0.0f64, 0.0f64, 0.0f64);
+        if let Some(nbs) = adj.get(&gid) {
+            for &(nb, wt) in nbs {
+                if let Some(&(nr, nc)) = placed_pos.get(&nb) {
+                    sr += nr as f64 * wt as f64;
+                    sc += nc as f64 * wt as f64;
+                    sw += wt as f64;
+                }
+            }
+        }
+        let (tr, tc) = if sw > 0.0 {
+            ((sr / sw).round().clamp(0.0, (h - 1) as f64) as usize,
+             (sc / sw).round().clamp(0.0, (w - 1) as f64) as usize)
+        } else {
+            (h / 2, w / 2)
+        };
+        let Some(slots) = free_by_type.get_mut(&ty) else { gw_ok = false; break; };
+        if slots.is_empty() { gw_ok = false; break; }
+        let mut pick_i = 0usize;
+        let mut best_score = (usize::MAX, usize::MAX, usize::MAX);
+        for (i, &(r, c)) in slots.iter().enumerate() {
+            let d = r.abs_diff(tr) + c.abs_diff(tc);
+            let sc_key = (d, r, c);
+            if sc_key < best_score {
+                best_score = sc_key;
+                pick_i = i;
+            }
+        }
+        let chosen = slots.swap_remove(pick_i);
+        gw_state.place(gid, chosen.0, chosen.1);
+        placed_pos.insert(gid, chosen);
+        if let Some(nbs) = adj.get(&gid) {
+            for &(nb, wt) in nbs {
+                if !placed_pos.contains_key(&nb) {
+                    *conn_to_placed.entry(nb).or_default() += wt as u64;
+                }
+            }
+        }
+    }
+
+    let mut pol_init = translated_init.clone();
+    let wl_init = local_median_polish(&mut pol_init, local_q, fixed_positions, 5);
+    if gw_ok {
+        let wl_gw = local_median_polish(&mut gw_state, local_q, fixed_positions, 10);
+        if wl_gw < wl_init {
+            return gw_state;
+        }
+    }
+    pol_init
+}
+
+fn search_v5(
+    p: &PlacementProblem,
+    s: &PlacementState,
+    chip: (usize, usize),
+    budget: usize,
+    seed: u64,
+    tmin: f64,
+    start: std::time::Instant,
+) -> Outcome {
+    let (q, initial) = local_problem(p, s, chip);
+    let ids: Vec<_> = q.groups.iter().map(|g| g.id).collect();
+    if ids.is_empty() {
+        return Outcome { chip, state: initial, ids, records: Vec::new() };
+    }
+    let movable: HashSet<_> = ids.iter().copied().collect();
+    let fixed: HashMap<_, _> = initial
+        .pos
+        .iter()
+        .filter(|(g, _)| !movable.contains(g))
+        .map(|(&g, &pos)| (g, pos))
+        .collect();
+    let valid = |candidate: &PlacementState| {
+        legal(&q, candidate, true) && fixed.iter().all(|(g, pos)| candidate.pos.get(g) == Some(pos))
+    };
+
+    let t = q.fabric.chiplets.as_ref().unwrap();
+    let h = t.local_height;
+    let w = t.local_width;
+    let r0 = chip.0 * h;
+    let c0 = chip.1 * w;
+
+    // Slice local h x w flat sub-fabric with fixed/gateway tiles marked Reserved.
+    let mut local_grid = vec![vec![TileType::Reserved; w]; h];
+    for lr in 0..h {
+        for lc in 0..w {
+            local_grid[lr][lc] = q.fabric.grid[r0 + lr][c0 + lc];
+        }
+    }
+    let movable_tiles: HashSet<(usize, usize)> = ids.iter().map(|g| initial.pos[g]).collect();
+    let mut fixed_positions: HashMap<usize, (usize, usize)> = HashMap::new();
+    let mut local_cluster_membership = q.cluster_membership.clone();
+    for (&gid, &(gr, gc)) in &fixed {
+        if movable_tiles.contains(&(gr, gc)) {
+            // Rare multi-ctx overlap between a fixed and movable group: fall back safely.
+            return search_legacy(p, s, chip, budget, seed, tmin, start);
+        }
+        let lr = gr - r0;
+        let lc = gc - c0;
+        fixed_positions.insert(gid, (lr, lc));
+        local_grid[lr][lc] = TileType::Reserved;
+        let cm = local_cluster_membership.entry(gid).or_insert_with(|| vec![0]);
+        if cm.is_empty() {
+            cm.push(0);
+        }
+    }
+
+    let local_groups: Vec<GroupInfo> = q
+        .groups
+        .iter()
+        .map(|g| GroupInfo {
+            id: g.id,
+            tile_type: g.tile_type,
+            chiplet_placement: None,
+        })
+        .collect();
+
+    let mut local_connections: Vec<Connection> = q
+        .connections
+        .iter()
+        .map(|e| {
+            let mut c = e.clone();
+            c.weight = c.weight.max(1);
+            c
+        })
+        .collect();
+    let nc = q.num_clusters().max(1) as u64;
+    let max_hops = (h + w).max(1) as u64;
+    let sum_w: u64 = local_connections.iter().map(|e| e.weight as u64).sum();
+    let max_total = sum_w.saturating_mul(max_hops).saturating_mul(nc);
+    if max_total > (u32::MAX as u64) / 4 {
+        let div = (max_total / ((u32::MAX as u64) / 8)).max(1);
+        for e in &mut local_connections {
+            e.weight = ((e.weight as u64 + div - 1) / div).max(1) as u32;
+        }
+    }
+
+    let local_q = PlacementProblem {
+        fabric: CgraFabric {
+            grid: local_grid,
+            chiplets: None,
+        },
+        groups: local_groups,
+        connections: local_connections,
+        cluster_membership: local_cluster_membership,
+        co_location_sets: q.co_location_sets.clone(),
+        group_context: q.group_context.clone(),
+        blocked_contexts: q.blocked_contexts.clone(),
+    };
+
+    let mut translated_init = PlacementState::new();
+    for &g in &ids {
+        let (gr, gc) = initial.pos[&g];
+        translated_init.place(g, gr - r0, gc - c0);
+    }
+    let chosen_init = if local_q.group_context.is_empty() && local_q.co_location_sets.is_empty() {
+        seed_local_gateway_anchored(&local_q, &fixed_positions, &translated_init)
+    } else {
+        translated_init
+    };
+
+    let local_cfg = AnnealConfig {
+        t_min: tmin,
+        max_iterations: budget,
+        fixed_fabric: true,
+        fixed_positions,
+        ..AnnealConfig::default()
+    };
+
+    let obj = PhysicalObjective::new(&q);
+    let init_cache = IncrementalCost::new(&q, &initial);
+    let init_val = obj.evaluate(&init_cache);
+
+    let res = super::super::anneal_local_v5(&local_q, &local_cfg, chosen_init, seed, budget);
+
+    let mut candidate = initial.clone();
+    for &g in &ids {
+        let (lr, lc) = res.state.pos[&g];
+        candidate.place(g, r0 + lr, c0 + lc);
+    }
+    assert!(valid(&candidate));
+
+    let cand_cache = IncrementalCost::new(&q, &candidate);
+    let cand_val = obj.evaluate(&cand_cache);
+    let (best_state, best_val) = if cand_val <= init_val {
+        (candidate, cand_val)
+    } else {
+        (initial, init_val)
+    };
+    assert!(valid(&best_state));
+
+    let records = vec![
+        serde_json::json!({"event":"stage_start","chiplet":chip,"seed":seed,"stage_iteration":0,
+            "stage_budget":budget,"epoch":0,"temperature":0.0,"initial_temperature":0.0,
+            "minimum_temperature":tmin,"current":init_val,"best":init_val,"elapsed_seconds":start.elapsed().as_secs_f64(),
+            "scope":"local_v5 flat-XY SA with gateway-anchored seed"}),
+        serde_json::json!({"event":"stage_end","chiplet":chip,"seed":seed,"stage_iteration":budget,
+            "stage_budget":budget,"epoch":0,"temperature":tmin,"initial_temperature":0.0,
+            "minimum_temperature":tmin,"current":cand_val,"best":best_val,"elapsed_seconds":start.elapsed().as_secs_f64(),
+            "scope":"local_v5 flat-XY SA with gateway-anchored seed"}),
+    ];
+    Outcome { chip, state: best_state, ids, records }
+}
+
 struct Outcome { chip:(usize,usize), state:PlacementState, ids:Vec<usize>, records:Vec<serde_json::Value> }
 fn search(p:&PlacementProblem,s:&PlacementState,chip:(usize,usize),budget:usize,seed:u64,tmin:f64,start:std::time::Instant)->Outcome {
+    if use_local_v5() {
+        return search_v5(p,s,chip,budget,seed,tmin,start);
+    }
+    search_legacy(p,s,chip,budget,seed,tmin,start)
+}
+
+fn search_legacy(p:&PlacementProblem,s:&PlacementState,chip:(usize,usize),budget:usize,seed:u64,tmin:f64,start:std::time::Instant)->Outcome {
     let (q,initial)=local_problem(p,s,chip);
     let ids:Vec<_>=q.groups.iter().map(|g|g.id).collect();
     let movable:HashSet<_>=ids.iter().copied().collect();
@@ -86,7 +497,8 @@ fn search(p:&PlacementProblem,s:&PlacementState,chip:(usize,usize),budget:usize,
         let d=obj.score(v)-obj.score(current);
         if d>0. {deltas.push(d);}
     }
-    let hot=if deltas.is_empty(){10.}else{deltas.iter().sum::<f64>()/deltas.len() as f64/-0.8f64.ln()};
+    let raw_hot=if deltas.is_empty(){10.}else{deltas.iter().sum::<f64>()/deltas.len() as f64/-0.8f64.ln()};
+    let hot=(raw_hot*super::super::seeding::sa_temp_scale_for(true)).max(tmin);
     let mut records=Vec::new();
     let mut trace=|event:&str,step:usize,epoch:usize,temp:f64,current:(u64,u64,u64),best:(u64,u64,u64)|{
         records.push(serde_json::json!({"event":event,"chiplet":chip,"seed":seed,"stage_iteration":step,

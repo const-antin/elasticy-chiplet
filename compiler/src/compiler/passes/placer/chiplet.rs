@@ -4,7 +4,7 @@ use super::*;
 use crate::compiler::graph::nodes::ChipletPlacement;
 use rand::seq::SliceRandom;
 
-const DEFAULT_ANNEAL_MODE: &str = "physical_reheat";
+const DEFAULT_ANNEAL_MODE: &str = "two_stage";
 
 pub(super) fn traffic_cost(problem: &PlacementProblem, state: &PlacementState) -> f64 {
     let Some(topology) = &problem.fabric.chiplets else {
@@ -439,6 +439,12 @@ fn initial(problem: &PlacementProblem, rng: &mut dyn rand::RngCore) -> Placement
         if !colocated.contains(&group.id) {
             units.push(vec![group.id]);
         }
+    }
+    if let Some(state) = super::seeding::try_seeded_initial(problem) {
+        if legal(problem, &state, true) {
+            return state;
+        }
+        eprintln!("[seeding] chiplet legality check failed; falling back to legacy");
     }
     if let Some(state) = grid_initial(problem, &units, rng) {
         return state;
@@ -1828,7 +1834,7 @@ fn two_stage(
     let iterations = super::iteration_budget(config);
     let coarse_percent = std::env::var("HWSIM_CHIPLET_COARSE_PERCENT")
         .map(|v| v.parse::<usize>().expect("HWSIM_CHIPLET_COARSE_PERCENT must be an integer in 0..=100"))
-        .unwrap_or(50);
+        .unwrap_or(5);
     let stage_budgets = split_stage_budget(iterations, coarse_percent);
     println!("CHIPLET_BUDGET {}", serde_json::json!({
         "total":iterations,"coarse_percent":coarse_percent,
@@ -1900,11 +1906,12 @@ fn two_stage(
                 }
             }
         }
-        let hot = if deltas.is_empty() {
+        let raw_hot = if deltas.is_empty() {
             10.0
         } else {
             deltas.iter().sum::<f64>() / deltas.len() as f64 / -0.8f64.ln()
         };
+        let hot = (raw_hot * super::seeding::sa_temp_scale_for(true)).max(config.t_min);
         // Diagnostic only: no RNG draws, score recomputation or proposal changes.
         let trace = |event: &str, iteration: usize, epoch: usize, temperature: f64,
                      current: (u64,u64,u64), best: (u64,u64,u64)| {
@@ -2071,13 +2078,13 @@ pub(super) fn anneal(problem: &PlacementProblem, config: &AnnealConfig) -> Place
     let mut state = initial(problem, &mut *rng);
     if problem.fabric.chiplets.as_ref().is_some_and(|t|t.comm_offset.is_some()) { place_fixed_endpoints(problem, config, &mut state); }
     assert!(legal(problem, &state, true));
-    if std::env::var("HWSIM_CHIPLET_ANNEAL_MODE").as_deref() == Ok("two_stage") {
+    let mode = std::env::var("HWSIM_CHIPLET_ANNEAL_MODE").unwrap_or(DEFAULT_ANNEAL_MODE.into());
+    if mode == "two_stage" {
         return two_stage(problem, config, state, &mut *rng);
     }
     let initial_state = state.clone();
     let mut best_state = state.clone();
     let start = std::time::Instant::now();
-    let mode = std::env::var("HWSIM_CHIPLET_ANNEAL_MODE").unwrap_or(DEFAULT_ANNEAL_MODE.into());
     assert!(
         [
             "baseline",
@@ -2149,7 +2156,8 @@ pub(super) fn anneal(problem: &PlacementProblem, config: &AnnealConfig) -> Place
     let mut guided_edges_buf: Vec<usize> = Vec::new();
     let mut guided_targets_buf: Vec<(usize, usize)> = Vec::new();
     let mut touched_buf: Vec<(usize, usize)> = Vec::new();
-    let mut t_init = (current_cost * 0.1).max(10.0);
+    let temp_scale = super::seeding::sa_temp_scale_for(true);
+    let mut t_init = ((current_cost * 0.1).max(10.0) * temp_scale).max(config.t_min);
     if [
         "cooling",
         "incremental",
@@ -2239,8 +2247,8 @@ pub(super) fn anneal(problem: &PlacementProblem, config: &AnnealConfig) -> Place
             }
         }
         if !deltas.is_empty() {
-            t_init =
-                (deltas.iter().sum::<f64>() / deltas.len() as f64 / -0.8f64.ln()).max(config.t_min);
+            t_init = (deltas.iter().sum::<f64>() / deltas.len() as f64 / -0.8f64.ln() * temp_scale)
+                .max(config.t_min);
         }
     }
     let (mut valid, mut accepted, mut noops) = (0usize, 0usize, 0usize);
