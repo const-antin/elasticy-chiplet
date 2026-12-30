@@ -48,6 +48,10 @@ TITLES = {
     'accum_group': 'Grouped accumulation', 'repeat': 'Repeat',
     'passthrough': 'Passthrough',
     'retile_l2b': 'Retile linear-to-blocked', 'retile_b2l': 'Retile blocked-to-linear',
+    'shuffle': 'Shuffle (multi-bucket MoE)',
+    'retile_streamify': 'RetileStreamify (SplitRows 16->8)',
+    'accum_retile': 'AccumRetile (AccumRows 8->16)',
+    'retile_transpose': 'RetileTranspose (Diagonal Reblock 16x16)',
 }
 
 
@@ -128,23 +132,49 @@ def format_markdown_summary(pts, topology, failures):
     return '\n'.join(lines)
 
 
+def load_flat_or_dir(target: Path):
+    """Load either a selfloop-sweep.json flat export or a sweep results directory."""
+    if target.is_file():
+        raw = json.loads(target.read_text())
+        pts = {}
+        for key, row in raw.items():
+            mode, lim_s, n_s = key.split('/')
+            pts[(mode, int(lim_s.replace('limit', '')), int(n_s.replace('n', '')))] = row
+        return pts
+    pts, _ = load(target)
+    return pts
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--results', type=Path, required=True)
     ap.add_argument('--out', type=Path, default=HERE)
     ap.add_argument('--summary-md', type=Path, default=None,
                     help='Optional path (e.g. $GITHUB_STEP_SUMMARY) to append a Markdown summary table.')
+    ap.add_argument('--baseline', type=Path, default=None,
+                    help='Optional baseline selfloop-sweep.json (or results dir) to overlay with dashed circles.')
+    ap.add_argument('--baseline-label', type=str, default='Old Monolith (chiplet-main)')
+    ap.add_argument('--reference', type=Path, default=None,
+                    help='Optional historical reference selfloop-sweep.json to overlay with dotted triangles.')
+    ap.add_argument('--reference-label', type=str, default='Issue #33 Baseline (89129161)')
+    ap.add_argument('--current-label', type=str, default=None,
+                    help='Optional label prefix for the primary curves when overlays are active.')
     args = ap.parse_args()
     pts, topology = load(args.results)
+    base_pts = load_flat_or_dir(args.baseline) if args.baseline is not None else {}
+    ref_pts = load_flat_or_dir(args.reference) if args.reference is not None else {}
+    has_overlay = bool(base_pts or ref_pts)
     args.out.mkdir(parents=True, exist_ok=True)
 
     panels = [(m, l) for m in bench.MODES for l in bench.MODES[m]['limits']]
     rows = (len(panels) + 1) // 2
-    fig = plt.figure(figsize=(15.5, 3.6 * rows + 2.2))
+    top_pad = 2.35 if has_overlay else 2.05
+    total_h = 3.6 * rows + (2.50 if has_overlay else 2.2)
+    fig = plt.figure(figsize=(15.8 if has_overlay else 15.5, total_h))
     gs = fig.add_gridspec(rows, 2, hspace=.52, wspace=.17,
                           left=.058, right=.978,
-                          top=1 - 2.05 / (3.6 * rows + 2.2),
-                          bottom=1.55 / (3.6 * rows + 2.2))
+                          top=1 - top_pad / total_h,
+                          bottom=1.55 / total_h)
 
     failures = []
     for i, (mode, limit) in enumerate(panels):
@@ -161,15 +191,36 @@ def main():
             for s in ('top', 'right', 'left', 'bottom'):
                 ax.spines[s].set_visible(False)
             continue
-        for port, colour, label in (('save', STORE, 'store'), ('read', READ, 'read')):
+        for port, colour, old_col, label in (
+            ('save', STORE, '#1e5aa8', 'store'),
+            ('read', READ, '#b84618', 'read'),
+        ):
+            if ref_pts:
+                xs_r = [n for n in ns if (mode, limit, n) in ref_pts and ref_pts[(mode, limit, n)].get(port) is not None]
+                if xs_r:
+                    ys_r = [ref_pts[(mode, limit, n)][port] for n in xs_r]
+                    ax.plot(xs_r, ys_r, ls=(0, (1.5, 2.0)), marker='^', ms=4.6, lw=1.35,
+                            color=old_col, alpha=.52, mfc=SURFACE, mew=1.0, zorder=2.6)
+            if base_pts:
+                xs_b = [n for n in ns if (mode, limit, n) in base_pts and base_pts[(mode, limit, n)].get(port) is not None]
+                if xs_b:
+                    ys_b = [base_pts[(mode, limit, n)][port] for n in xs_b]
+                    ax.plot(xs_b, ys_b, ls=(0, (4.2, 2.2)), marker='o', ms=5.2, lw=1.65,
+                            color=old_col, alpha=.82, mfc=SURFACE, mew=1.25, zorder=3.2)
+                if port == 'save':
+                    for n in ns:
+                        rb = base_pts.get((mode, limit, n))
+                        if rb and (rb.get('payload', 'passed') != 'passed' or rb.get('boundary', 'passed') != 'passed'):
+                            ax.plot(n, .08, marker='X', ms=8.5, color='#b02a2a', mfc=SURFACE, mew=1.4, zorder=5.8)
             xs = [n for n in ns if pts[(mode, limit, n)][port] is not None]
             ys = [pts[(mode, limit, n)][port] for n in xs]
-            ax.plot(xs, ys, '-', marker='s', ms=5.5, lw=2.2, color=colour,
-                    label=label, zorder=4, mec=SURFACE, mew=1.1)
+            ax.plot(xs, ys, '-', marker='s', ms=5.5, lw=2.25, color=colour,
+                    label=label, zorder=4.5, mec=SURFACE, mew=1.1)
             cs = [ceilings(mode, n)[0 if port == 'save' else 1] for n in xs]
             if any(abs(c - 1.0) > 1e-9 for c in cs):
-                ax.plot(xs, cs, ls=(0, (3, 2)), lw=1.5, color=colour, alpha=.55,
-                        zorder=2)
+                ax.plot(xs, cs, ls=(0, (3, 2)), lw=1.35 if has_overlay else 1.5,
+                        color=colour, alpha=.40 if has_overlay else .55,
+                        zorder=1.8)
         for n in ns:
             r = pts[(mode, limit, n)]
             if r['payload'] != 'passed' or r['boundary'] != 'passed':
@@ -189,14 +240,33 @@ def main():
         for s in ('top', 'right'):
             ax.spines[s].set_visible(False)
 
-    handles = [Line2D([], [], color=STORE, lw=2.4, marker='s', ms=6, label='Store port'),
-               Line2D([], [], color=READ, lw=2.4, marker='s', ms=6, label='Read port'),
-               Line2D([], [], color=MUTED, lw=1.5, ls=(0, (3, 2)),
-                      label='achievable ceiling (where below 1.0)'),
-               Line2D([], [], color=AXIS, lw=1, ls=(0, (4, 3)), label='0.9 stretch goal')]
-    fig.legend(handles=handles, frameon=False, fontsize=10, ncol=4,
-               loc='upper center', bbox_to_anchor=(.5, 1 - 1.08 / (3.6 * rows + 2.2)),
-               labelcolor=INK2, columnspacing=2.4)
+    cur_prefix = f'{args.current_label} ' if (has_overlay and args.current_label) else ('Modular 9-Synth ' if has_overlay else '')
+    cur_suffix = ' (new)' if has_overlay else ' port'
+    handles = [Line2D([], [], color=STORE, lw=2.4, marker='s', ms=6, label=f'{cur_prefix}Store{cur_suffix}'),
+               Line2D([], [], color=READ, lw=2.4, marker='s', ms=6, label=f'{cur_prefix}Read{cur_suffix}')]
+    if base_pts:
+        handles += [
+            Line2D([], [], color='#1e5aa8', lw=1.7, ls=(0, (4.2, 2.2)), marker='o', ms=5.5,
+                   mfc=SURFACE, mew=1.25, label=f'{args.baseline_label} Store'),
+            Line2D([], [], color='#b84618', lw=1.7, ls=(0, (4.2, 2.2)), marker='o', ms=5.5,
+                   mfc=SURFACE, mew=1.25, label=f'{args.baseline_label} Read'),
+        ]
+    if ref_pts:
+        handles += [
+            Line2D([], [], color='#1e5aa8', lw=1.35, ls=(0, (1.5, 2.0)), marker='^', ms=5.0,
+                   mfc=SURFACE, mew=1.0, alpha=.65, label=f'{args.reference_label} Store'),
+            Line2D([], [], color='#b84618', lw=1.35, ls=(0, (1.5, 2.0)), marker='^', ms=5.0,
+                   mfc=SURFACE, mew=1.0, alpha=.65, label=f'{args.reference_label} Read'),
+        ]
+    handles += [
+        Line2D([], [], color=MUTED, lw=1.5, ls=(0, (3, 2)),
+               label='achievable ceiling (< 1.0)' if has_overlay else 'achievable ceiling (where below 1.0)'),
+        Line2D([], [], color=AXIS, lw=1, ls=(0, (4, 3)), label='0.9 stretch goal'),
+    ]
+    fig.legend(handles=handles, frameon=False, fontsize=9.3 if has_overlay else 10, ncol=4,
+               loc='upper center', bbox_to_anchor=(.5, 1 - (0.98 if has_overlay else 1.08) / total_h),
+               labelcolor=INK2, columnspacing=1.8 if has_overlay else 2.4,
+               handlelength=2.6 if has_overlay else 2.0)
 
     total = len(pts)
     clean = sum(1 for r in pts.values()
@@ -206,13 +276,35 @@ def main():
     gy = topology.get('grid_y', 4)
     gn = topology.get('grid_n', 1)
     bits = topology.get('scalar_bits', 1)
-    h = 3.6 * rows + 2.2
-    fig.text(.058, 1 - .30 / h, 'PMU throughput — self-loop sweep on the small-stream pool',
-             fontsize=19, fontweight='700', color=INK)
-    fig.text(.058, 1 - .62 / h,
-             f'DAM backend, {design} ({gx}×{gy} fabric, GRID_N={gn}, {bits}-bit lanes).  '
-             f'{clean}/{total} points pass payload and boundary checks.  Internal (self) token loops only.',
-             fontsize=10.5, color=INK2)
+    h = total_h
+    title_txt = (
+        'PMU throughput — self-loop sweep on the small-stream pool (Modular 9-Synth vs. Old PMU)'
+        if has_overlay else
+        'PMU throughput — self-loop sweep on the small-stream pool'
+    )
+    fig.text(.058, 1 - .30 / h, title_txt,
+             fontsize=17.5 if has_overlay else 19, fontweight='700', color=INK)
+    if has_overlay:
+        sub_parts = [
+            f'DAM backend, {design} ({gx}x{gy} fabric, GRID_N={gn}, {bits}-bit lanes).',
+            f'Modular 9-Synth: {clean}/{total} PASS (solid squares)',
+        ]
+        if base_pts:
+            base_clean = sum(1 for r in base_pts.values()
+                             if r.get('payload', 'passed') == 'passed' and r.get('boundary', 'passed') == 'passed')
+            sub_parts.append(f'vs. {args.baseline_label}: {base_clean}/{len(base_pts)} PASS (dashed circles)')
+        if ref_pts:
+            ref_clean = sum(1 for r in ref_pts.values()
+                            if r.get('payload', 'passed') == 'passed' and r.get('boundary', 'passed') == 'passed')
+            sub_parts.append(f'& {args.reference_label}: {ref_clean}/{len(ref_pts)} PASS (dotted triangles).')
+        sub_txt = '  '.join(sub_parts)
+    else:
+        sub_txt = (
+            f'DAM backend, {design} ({gx}×{gy} fabric, GRID_N={gn}, {bits}-bit lanes).  '
+            f'{clean}/{total} points pass payload and boundary checks.  Internal (self) token loops only.'
+        )
+    fig.text(.058, 1 - .62 / h, sub_txt,
+             fontsize=10.0 if has_overlay else 10.5, color=INK2)
     fig.text(.058, .34 / h,
              'Inclusive throughput = count / (last_cycle − first_cycle + 1).  Dashed coloured line is that port\'s achievable ceiling, derived from the mode\'s '
              'own flit counts:\na scalar reduction emits one tile per N inputs, a grouped reduction one per four chunks, and a repeat replays each stored tile four times. '

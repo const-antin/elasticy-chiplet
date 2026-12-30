@@ -19,6 +19,7 @@ import HybridSystemFabric::*;
 `ifdef HYBRID_HIERARCHICAL
 import HybridUpperVCNode::*;
 import HybridUpperVCTransportNode::*;
+import Reconfigurable_COMM::*;
 `endif
 import HybridHandshakeFabricBridge::*;
 import OrdinaryTile::*;
@@ -26,9 +27,6 @@ import OrdinaryHybridVCTransportNode::*;
 import OrdinaryHybridVCNode::*;
 import OrdinaryHybridVCControl::*;
 import OrdinaryHybridVCRouter::*;
-`ifdef HYBRID_HIERARCHICAL
-import Reconfigurable_COMM::*;
-`endif
 
 interface TileEdges;
  interface HybridMeshEdge north;

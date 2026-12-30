@@ -4339,6 +4339,7 @@ op_type: Some(op_type),
                 | Some(OpType::CacheReadAddrGen(_))
                 | Some(OpType::FilterLastTile(_))
                 | Some(OpType::StaticReassemble(_)) => {}
+                Some(OpType::ExactTopk(_)) => {}
                 Some(OpType::Scan(s)) => {
                     add(s.input_id1);
                     add(s.ctr_id);

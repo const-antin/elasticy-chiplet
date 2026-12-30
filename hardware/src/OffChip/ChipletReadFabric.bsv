@@ -17,7 +17,7 @@ interface ReadBurstPort;
     method Action accepted(Bool yes);
     method Action complete(Maybe#(Bit#(32)) tag);
 endinterface
-typedef struct { ChipletRead request; Bit#(8) phase; } PhasedRead deriving(Bits,Eq,FShow);
+typedef struct { ChipletRead request; Bit#(8) phase; Bit#(2) occ_tier; } PhasedRead deriving(Bits,Eq,FShow);
 
 interface ChipletReadFabric#(numeric type readers);
     interface Vector#(readers, Put#(ChipletRead)) requests;
@@ -128,21 +128,21 @@ module mkChipletReadFabric(ChipletReadFabric#(readers));
         UInt#(2) changed=0;
         for(Integer bank=0;bank<2;bank=bank+1)begin
             UInt#(1) selectedBank = reverseBanks ? fromInteger(1-bank) : fromInteger(bank);
-            // Compare independent (phase, RR distance, reader) keys as a tree.
+            // Compare independent (phase, occ_tier, RR distance, reader) keys as a tree.
             // Every valid distance is smaller than 64, including at phase 255.
-            Vector#(readers,Bit#(24)) keys=replicate(maxBound);
+            Vector#(readers,Bit#(26)) keys=replicate(maxBound);
             Vector#(readers,UInt#(8)) distances=replicate(maxBound);
             for (Integer r=0;r<valueOf(readers);r=r+1) begin
                 UInt#(8) distance=fromInteger(r)>=admitRR ? fromInteger(r)-admitRR : fromInteger(r+valueOf(readers))-admitRR;
                 UInt#(9) others=reserved-(occupancy[r]<4?4-occupancy[r]:0);
                 if (offered[r].wget matches tagged Valid .candidate) begin
                     if (selected[r]==0 && totalUsed+grants<256-others) begin
-                        keys[r]={candidate.phase,pack(distance),fromInteger(r)};
+                        keys[r]={candidate.phase,candidate.occ_tier,pack(distance),fromInteger(r)};
                         distances[r]=distance;
                     end
                 end
             end
-            Bit#(24) key=fold(min,cons(maxBound,keys));
+            Bit#(26) key=fold(min,cons(maxBound,keys));
             UInt#(8) best=unpack(key[15:8]);
             UInt#(8) chosen=unpack(key[7:0]);
             UInt#(8) rrBest=fold(min,cons(maxBound,distances));
@@ -262,7 +262,7 @@ module mkChipletReadFabric(ChipletReadFabric#(readers));
     for(Integer r=0;r<valueOf(readers);r=r+1)begin
         reqs[r]=interface Put;
             method Action put(ChipletRead req);
-                inputQ[r].enq(PhasedRead{request:req,phase:0});
+                inputQ[r].enq(PhasedRead{request:req,phase:0,occ_tier:0});
             endmethod
         endinterface;
         rsps[r]=toGet(outputQ[r]);

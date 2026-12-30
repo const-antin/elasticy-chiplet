@@ -6,9 +6,6 @@ on:
       - chiplet-main
       - main
   pull_request:
-    branches:
-      - chiplet-main
-      - main
   workflow_dispatch:
     inputs:
       tiles:
