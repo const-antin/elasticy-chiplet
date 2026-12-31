@@ -11,7 +11,10 @@ import NodeLayout::*;
 // PMU-specific field-width types, derived from compile-time parameters
 // ============================================================================
 
-typedef TMax#(1, TLog#(TMax#(CHIP_NEIGHBOR_WIDTH, CHIP_NEIGHBOR_HEIGHT))) PMU_COORD_SZ;
+// At least 3 bits so RetileTranspose 2D batch descriptors can pack
+// base_vaddr[2:0] in x and n_tok[7:5] (e.g. n_tok=128) in y even on
+// small/OOC grids where CHIP_NEIGHBOR_WIDTH <= 4.
+typedef TMax#(3, TLog#(TMax#(CHIP_NEIGHBOR_WIDTH, CHIP_NEIGHBOR_HEIGHT))) PMU_COORD_SZ;
 typedef TMax#(1, TLog#(TMax#(SETS, OFFCHIP_SETS)))     PMU_SET_SZ;
 typedef TMax#(1, TLog#(TMax#(FRAMES_PER_SET, OFFCHIP_FRPS))) PMU_IDX_SZ;
 
